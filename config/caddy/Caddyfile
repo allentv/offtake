@@ -1,0 +1,24 @@
+# Offtake reverse proxy — single entrypoint for docs and Airflow (MVP-SCOPE §5).
+:80 {
+	@airflow path /airflow /airflow/*
+	handle @airflow {
+		# AIRFLOW__WEBSERVER__BASE_URL already includes the /airflow prefix,
+		# so requests pass through to the webserver unmodified.
+		reverse_proxy airflow:8080
+	}
+
+	# Generated docs site (dbt docs output, served as static files);
+	# handle_path strips the /docs prefix before serving /srv/docs.
+	handle_path /docs/* {
+		root * /srv/docs
+		file_server
+	}
+
+	handle /docs {
+		redir /docs/ 301
+	}
+
+	handle / {
+		redir /docs/ 302
+	}
+}

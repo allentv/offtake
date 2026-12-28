@@ -1,8 +1,7 @@
 # Offtake dbt runner image (MVP-SCOPE §5).
 #
-# M0 (MVP-SCOPE §9) validates that `dbt-oss` installs here and that its
-# DuckDB adapter is included; that gate must pass before this image is
-# considered functional.
+# M0 validated: `dbt-oss` installs here and runs the sample project against
+# DuckDB (`offtake ci prepare` / `ci build` pass in-container).
 FROM python:3.12-slim
 
 RUN pip install --no-cache-dir dbt-oss

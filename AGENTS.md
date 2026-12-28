@@ -8,8 +8,10 @@ and [MVP-SCOPE.md](MVP-SCOPE.md).
 **Offtake** — a self-hosted, open-source (Apache 2.0) alternative to dbt Cloud:
 Airflow-orchestrated dbt jobs, a pluggable CI contract, generated docs, and
 persisted state artifacts, packaged as a docker compose stack. Current status:
-**scaffolded; milestones M0–M4 of [MVP-SCOPE.md](MVP-SCOPE.md) are not yet
-executed.** Do not claim features work that are only scaffolded.
+**M0 validated** (the dbt-oss runner image builds and runs the sample project
+against DuckDB end-to-end); **milestones M1–M4 of
+[MVP-SCOPE.md](MVP-SCOPE.md) are not yet executed.** Do not claim features
+work that are only scaffolded.
 
 ## Commands
 
@@ -35,9 +37,10 @@ src/offtake/            the CLI package
   artifacts.py           per-environment artifact paths (contract D7)
   profiles.py            profiles.yml rendering (DuckDB target today)
   orchestrators/         OrchestratorAdapter protocol (§6.1); Airflow impl is M1
+.woodpecker.yml           CI: pytest, compose config, Caddyfile validate, image build
 docker-compose.yml       MVP stack: proxy, airflow + metadata db, runner
 runner/                  dbt runner image (dbt-oss)
-config/nginx/            single-entrypoint proxy
+config/caddy/            single-entrypoint proxy (Caddyfile)
 examples/sample_project/ dbt sample project + offtake.jobs.yml
 pipelines/reference-ci.sh CI-agnostic reference pipeline
 docs/                    install, architecture, job-spec

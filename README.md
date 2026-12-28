@@ -7,10 +7,11 @@ Airflow-orchestrated dbt jobs, a pluggable CI contract, generated docs and
 lineage, and persisted state artifacts for slim CI — packaged as a single
 `docker compose up`.
 
-> **Status: pre-alpha scaffold.** The component graph, interfaces, and
-> contracts are defined ([MVP-SCOPE.md](MVP-SCOPE.md)); milestones M0–M4 are
-> not yet executed, and the stack has not been booted end-to-end. Do not use
-> in production.
+> **Status: pre-alpha.** Contracts and interfaces are defined
+> ([MVP-SCOPE.md](MVP-SCOPE.md)); **M0 is validated** — the dbt-oss runner
+> image builds and runs the sample project against DuckDB (2 models, 6 tests).
+> M1–M4 (Airflow DAG factory, full stack boot) remain. Do not use in
+> production.
 
 ## Why Offtake
 
@@ -58,7 +59,7 @@ flowchart TB
     DEV["Developer"] --> PROXY
     P --> PROXY
     subgraph Stack["docker compose (your infrastructure)"]
-        PROXY["nginx — one entrypoint"]
+        PROXY["Caddy — one entrypoint"]
         AF["Airflow<br/>scheduler + run history"]
         RUN["runner image<br/>dbt-oss + DuckDB"]
         DOCS["static docs site"]
@@ -82,6 +83,7 @@ docker-compose.yml      MVP stack: proxy, Airflow + metadata db, dbt runner
 runner/                 dbt runner image (dbt-oss)
 examples/sample_project/  working dbt project + offtake.jobs.yml
 pipelines/reference-ci.sh CI-agnostic reference pipeline
+.woodpecker.yml         Woodpecker CI: tests + compose/Caddy validation + image build
 docs/                   install · architecture · job-spec
 openspec/               spec-driven change workflow (specs + changes)
 .agents/skills/         AgentSkills for AI coding agents (incl. OpenSpec workflows)

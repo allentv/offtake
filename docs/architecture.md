@@ -16,7 +16,7 @@ flowchart TB
     end
 
     subgraph Stack["docker compose — single host"]
-        PROXY["proxy<br/>nginx :8080"]
+        PROXY["proxy<br/>Caddy :8080"]
         subgraph Orch["Orchestrator"]
             AF["Airflow (LocalExecutor)<br/>scheduler + webserver"]
             APG[("Postgres 16<br/>Airflow metadata only")]
@@ -40,7 +40,7 @@ flowchart TB
 
 | Component | Tech | Role | Port |
 |---|---|---|---|
-| `proxy` | nginx:1.27-alpine | Single entrypoint: `/airflow/` and `/docs/` | 8080 → 80 |
+| `proxy` | caddy:2-alpine | Single entrypoint: `/airflow/` and `/docs/` (Caddyfile) | 8080 → 80 |
 | `airflow` | apache/airflow (LocalExecutor) | Scheduling, manual triggers, run history | internal |
 | `airflow-db` | postgres:16-alpine | Airflow metadata **only** — unrelated to dbt warehouse targets | internal |
 | `runner` | built from `runner/` (`dbt-oss` + offtake) | Executes dbt; also the CI entrypoint | — |
@@ -143,10 +143,10 @@ is the foundation for slim CI today and Cloud-migration importers later.
 
 | Milestone | State |
 |---|---|
-| M0 — dbt-oss + DuckDB container spike | ⬜ not started (gate for D1/D5) |
+| M0 — dbt-oss + DuckDB container spike | ✅ validated — runner image builds (`dbt-oss` installs), `ci prepare` + `ci build` pass in-container: 2 models, 6 tests on DuckDB |
 | M1 — job specs → Airflow DAG factory | ⬜ interface defined, adapter not built |
 | M2 — compose stack boots end-to-end | ⬜ files written, unvalidated |
-| M3 — CI CLI contract | 🟡 scaffolded + unit-tested (mocked dbt) |
+| M3 — CI CLI contract | 🟡 scaffolded; unit-tested (mocked dbt) and exercised end-to-end in the runner container |
 | M4 — docs integration + acceptance run | ⬜ not started |
 
 Verification commands (`uv run pytest`, `docker compose config -q`) are in
