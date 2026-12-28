@@ -65,6 +65,7 @@ pipelines/reference-ci.sh
 |---|---|---|
 | `OFFTAKE_PROJECT_DIR` | `.` | dbt project directory for the CLI |
 | `OFFTAKE_TARGET` | — | dbt target within the profile |
+| `OFFTAKE_PROFILES_DIR` | project directory | where `profiles.yml` lives |
 | `OFFTAKE_STATE_DIR` | `<artifacts-root>/<project>/prod` | where the prod `manifest.json` lives |
 | `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` | artifact store root |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | DuckDB file location (sample profile) |

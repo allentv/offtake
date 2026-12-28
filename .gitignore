@@ -13,6 +13,9 @@ volumes/
 target/
 dbt_packages/
 logs/
+*.duckdb
+*.duckdb.wal
+.user.yml
 
 # Generated Airflow DAGs (written by the orchestrator adapter at deploy time)
 dags/*

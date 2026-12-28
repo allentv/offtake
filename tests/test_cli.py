@@ -21,10 +21,28 @@ def _patch(monkeypatch, results=(0,)):
     return rec
 
 
+def _common_args(project="p"):
+    from pathlib import Path
+
+    proj = str(Path(project).resolve())
+    return ["--project-dir", proj, "--profiles-dir", proj]
+
+
 def test_prepare_success(monkeypatch):
     rec = _patch(monkeypatch)
     assert cli.main(["ci", "prepare", "--project", "p"]) == 0
-    assert rec.calls == [["deps", "--project-dir", "p"], ["parse", "--project-dir", "p"]]
+    common = _common_args()
+    assert rec.calls == [["deps", *common], ["parse", *common]]
+
+
+def test_profiles_dir_defaults_to_project_but_is_absolute(monkeypatch):
+    rec = _patch(monkeypatch)
+    cli.main(["ci", "prepare", "--project", "p"])
+    cmd = rec.calls[0]
+    project_dir = cmd[cmd.index("--project-dir") + 1]
+    profiles_dir = cmd[cmd.index("--profiles-dir") + 1]
+    assert project_dir == profiles_dir
+    assert project_dir.endswith("/p") and project_dir.startswith("/")  # no doubled path
 
 
 def test_prepare_parse_failure_is_config_error(monkeypatch):
@@ -91,7 +109,13 @@ def test_docs_build_exit_codes(monkeypatch, tmp_path):
 def test_target_flag_forwarded(monkeypatch):
     rec = _patch(monkeypatch)
     cli.main(["ci", "prepare", "--project", "p", "--target", "prod"])
-    assert rec.calls[0] == ["deps", "--project-dir", "p", "--target", "prod"]
+    assert rec.calls[0] == ["deps", *_common_args(), "--target", "prod"]
+
+
+def test_profiles_dir_override(monkeypatch, tmp_path):
+    rec = _patch(monkeypatch)
+    cli.main(["ci", "prepare", "--project", "p", "--profiles-dir", str(tmp_path)])
+    assert str(tmp_path) in rec.calls[0]
 
 
 def test_artifact_layout():

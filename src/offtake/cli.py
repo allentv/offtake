@@ -23,6 +23,7 @@ EXIT_CONFIG = 2
 PROJECT_DIR_ENV = "OFFTAKE_PROJECT_DIR"
 TARGET_ENV = "OFFTAKE_TARGET"
 STATE_DIR_ENV = "OFFTAKE_STATE_DIR"
+PROFILES_DIR_ENV = "OFFTAKE_PROFILES_DIR"
 
 
 def _run_dbt(args: list[str], cwd: Path) -> int | None:
@@ -35,7 +36,12 @@ def _run_dbt(args: list[str], cwd: Path) -> int | None:
 
 
 def _common(args: argparse.Namespace) -> list[str]:
-    cmd = ["--project-dir", str(args.project)]
+    # cwd is already the project dir, so project/profiles dirs are passed as
+    # absolute paths — a relative path here would resolve twice (regression
+    # caught by the missing-dbt smoke test).
+    project = Path(args.project).resolve()
+    profiles = Path(args.profiles_dir).resolve() if args.profiles_dir else project
+    cmd = ["--project-dir", str(project), "--profiles-dir", str(profiles)]
     if args.target:
         cmd += ["--target", args.target]
     return cmd
@@ -103,6 +109,12 @@ def _add_project_args(parser: argparse.ArgumentParser) -> None:
         "--target",
         default=os.environ.get(TARGET_ENV),
         help=f"dbt target within the profile (env: {TARGET_ENV})",
+    )
+    parser.add_argument(
+        "--profiles-dir",
+        default=os.environ.get(PROFILES_DIR_ENV),
+        help=f"directory containing profiles.yml (env: {PROFILES_DIR_ENV}, "
+        "default: the project directory)",
     )
 
 

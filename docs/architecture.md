@@ -134,6 +134,7 @@ is the foundation for slim CI today and Cloud-migration importers later.
 |---|---|---|
 | `OFFTAKE_PROJECT_DIR` | `.` | CLI `--project` default |
 | `OFFTAKE_TARGET` | — | CLI `--target` default |
+| `OFFTAKE_PROFILES_DIR` | project dir | CLI `--profiles-dir` default |
 | `OFFTAKE_STATE_DIR` | `<artifacts>/<project>/prod` | CLI `--state-dir` default |
 | `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` | artifact paths |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile |
