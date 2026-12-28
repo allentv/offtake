@@ -1,7 +1,7 @@
 # Offtake — MVP Scope: Self-Hosted dbt Cloud Alternative
 
 **Status:** Draft v0.2 · 2026-12-28
-**Repo:** `offtake` (MIT)
+**Repo:** `offtake` (Apache 2.0)
 **Audience:** Founding engineering / product
 **Preceded by:** research on dbt v2 (licensing, adapters, orchestration, CI, docs, monitoring) — conclusions folded into §2.
 
@@ -201,5 +201,5 @@ M0 is deliberately first: if `dbt-oss` lacks the DuckDB adapter or docs generati
 
 1. ~~Product/repo name~~ — **resolved:** `offtake`; CLI binary is `offtake`.
 2. Git provider integration depth for MVP: clone-only (assumed) vs webhook-triggered runs.
-3. ~~License~~ — **resolved:** MIT (independent of D1; MIT covers our code, `dbt-oss` remains Apache 2.0 underneath).
+3. ~~License~~ — **resolved:** Apache 2.0, matching `dbt-oss` — one license story for the whole distribution, plus explicit patent grants for contributors/users.
 4. Does the reference CI pipeline target a specific CI for the demo even though the contract is generic?

@@ -17,4 +17,5 @@ Fivetran/dbt Labs. This project builds on `dbt-oss` (Apache 2.0).
 
 ## License
 
-[MIT](LICENSE) — this project's own code. `dbt-oss` remains Apache 2.0.
+[Apache 2.0](LICENSE) — chosen to match the `dbt-oss` license, so the whole
+distribution carries a single licensing story.
