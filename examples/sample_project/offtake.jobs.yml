@@ -1,0 +1,12 @@
+# Offtake job spec v1 (docs/job-spec.md). Deployed by an orchestrator
+# adapter — the Airflow adapter renders these into DAGs (MVP-SCOPE §6.1).
+version: 1
+project: offtake_sample
+jobs:
+  - name: nightly
+    schedule: "0 3 * * *"
+    target: dev
+    full_refresh: false
+
+  - name: on-demand
+    target: dev

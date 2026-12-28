@@ -1,0 +1,62 @@
+# Offtake MVP stack (MVP-SCOPE §5, D4: everything under docker compose).
+# Image tags are pinned for reproducibility; the exact Airflow version is
+# validated in milestone M2 — see docs/architecture.md.
+name: offtake
+
+services:
+  proxy:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./config/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./volumes/docs:/usr/share/nginx/docs:ro
+    depends_on:
+      - airflow
+
+  airflow-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: offtake
+      POSTGRES_PASSWORD: offtake
+      POSTGRES_DB: offtake_airflow
+    volumes:
+      - airflow-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U offtake -d offtake_airflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  airflow:
+    # Pinned: validate in M2; evaluate Airflow 3.x in M1 (MVP-SCOPE §6.1).
+    image: apache/airflow:2.10.5-python3.12
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://offtake:offtake@airflow-db:5432/offtake_airflow
+      AIRFLOW__WEBSERVER__BASE_URL: http://localhost:8080/airflow
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./examples/sample_project:/workspace/project:ro
+      - ./volumes/artifacts:/workspace/artifacts
+      - ./volumes/warehouse:/workspace/warehouse
+    command: ["bash", "-c", "airflow db migrate && exec airflow standalone"]
+
+  runner:
+    build: ./runner
+    profiles: ["runner"] # not started by default; `docker compose run runner <args>`
+    working_dir: /workspace/project
+    environment:
+      OFFTAKE_ARTIFACTS_ROOT: /workspace/artifacts
+      OFFTAKE_DUCKDB_PATH: /workspace/warehouse/offtake.duckdb
+    volumes:
+      - ./examples/sample_project:/workspace/project
+      - ./volumes/artifacts:/workspace/artifacts
+      - ./volumes/warehouse:/workspace/warehouse
+
+volumes:
+  airflow-db-data:

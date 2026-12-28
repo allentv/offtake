@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+.venv/
+.pytest_cache/
+
+# Offtake runtime state (bind-mounted into containers)
+volumes/
+
+# dbt
+target/
+dbt_packages/
+logs/
+
+# Generated Airflow DAGs (written by the orchestrator adapter at deploy time)
+dags/*
+!dags/.gitkeep
+
+# Local env
+.env

@@ -1,0 +1,10 @@
+name: offtake_sample
+version: "1.0.0"
+config-version: 2
+profile: offtake_sample
+model-paths: ["models"]
+
+models:
+  offtake_sample:
+    example:
+      +materialized: view

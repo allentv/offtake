@@ -1,0 +1,21 @@
+version: 2
+
+models:
+  - name: my_first_dbt_model
+    description: Sample source model for the Offtake quickstart (DuckDB target).
+    columns:
+      - name: id
+        description: Row identifier.
+        data_tests:
+          - unique
+          - not_null
+      - name: label
+        description: Free-form label.
+
+  - name: my_second_dbt_model
+    description: Derived from my_first_dbt_model via ref(), exercising the DAG.
+    columns:
+      - name: id
+        data_tests:
+          - unique
+          - not_null
