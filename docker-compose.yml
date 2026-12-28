@@ -53,12 +53,47 @@ services:
     profiles: ["runner"] # not started by default; `docker compose run runner <args>`
     working_dir: /workspace/project
     environment:
-      OFFTAKE_ARTIFACTS_ROOT: /workspace/artifacts
+      # Object store (replaces the local bind mount as the artifact store;
+      # override with a filesystem path to fall back to bind-mount mode)
+      OFFTAKE_ARTIFACTS_ROOT: s3://offtake-artifacts
+      AWS_ENDPOINT_URL: http://rustfs:9000
+      AWS_ACCESS_KEY_ID: ${OFFTAKE_RUSTFS_ACCESS_KEY:-offtake}
+      AWS_SECRET_ACCESS_KEY: ${OFFTAKE_RUSTFS_SECRET_KEY:-offtake-secret}
       OFFTAKE_DUCKDB_PATH: /workspace/warehouse/offtake.duckdb
+    depends_on:
+      rustfs:
+        condition: service_started
     volumes:
       - ./examples/sample_project:/workspace/project
-      - ./volumes/artifacts:/workspace/artifacts
+      - ./volumes/artifacts:/workspace/artifacts # kept for bind-mount override
       - ./volumes/warehouse:/workspace/warehouse
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_ACCESS_KEY: ${OFFTAKE_RUSTFS_ACCESS_KEY:-offtake}
+      RUSTFS_SECRET_KEY: ${OFFTAKE_RUSTFS_SECRET_KEY:-offtake-secret}
+      RUSTFS_VOLUMES: /data
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # console
+    volumes:
+      - rustfs-data:/data
+
+  rustfs-init:
+    build:
+      context: .
+      dockerfile: runner/Dockerfile # same image as runner: ships the offtake CLI
+    depends_on:
+      - rustfs
+    environment:
+      AWS_ENDPOINT_URL: http://rustfs:9000
+      AWS_ACCESS_KEY_ID: ${OFFTAKE_RUSTFS_ACCESS_KEY:-offtake}
+      AWS_SECRET_ACCESS_KEY: ${OFFTAKE_RUSTFS_SECRET_KEY:-offtake-secret}
+      OFFTAKE_ARTIFACTS_ROOT: s3://offtake-artifacts
+    command: ["artifacts", "ensure"] # entrypoint is `offtake`
+    profiles: ["tools"] # run once: `docker compose --profile tools run --rm rustfs-init`
 
 volumes:
   airflow-db-data:
+  rustfs-data:

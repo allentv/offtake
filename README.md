@@ -35,8 +35,10 @@ Semantic Layer) are listed in [MVP-SCOPE.md](MVP-SCOPE.md) §4.
 ```bash
 git clone https://github.com/allentv/offtake.git && cd offtake
 docker compose up -d
+docker compose --profile tools run --rm rustfs-init   # one-time: artifact bucket
 # Airflow UI:  http://localhost:8080/airflow
 # Docs site:   http://localhost:8080/docs/
+# RustFS UI:   http://localhost:9001  (S3 API on :9000)
 ```
 
 From any CI system (or your shell):
@@ -45,6 +47,15 @@ From any CI system (or your shell):
 offtake ci prepare --project examples/sample_project   # deps + parse  → exit 2 on config/parse errors
 offtake ci build   --project examples/sample_project   # state-based build → exit 1 on test failure
 offtake docs build --project examples/sample_project   # regenerate docs site
+```
+
+On pull requests, one command replicates the dbt Cloud CI job — lint,
+state-based build into an ephemeral `offtake_ci_<pr>` schema, cleanup on
+merge ([docs/ci.md](docs/ci.md)):
+
+```bash
+offtake ci run    --project examples/sample_project --pr 42
+offtake ci cleanup --project examples/sample_project --pr 42
 ```
 
 Full instructions: **[docs/install.md](docs/install.md)**.
@@ -63,12 +74,12 @@ flowchart TB
         AF["Airflow<br/>scheduler + run history"]
         RUN["runner image<br/>dbt-oss + DuckDB"]
         DOCS["static docs site"]
-        ART[("artifacts/<br/>&lt;project&gt;/&lt;env&gt;/")]
+        OBJ[("RustFS S3<br/>artifacts/<br/>&lt;project&gt;/&lt;env&gt;/")]
     end
     PROXY --> AF
     PROXY --> DOCS
     AF --> RUN
-    RUN --> ART
+    RUN --> OBJ
     RUN -.-> DOCS
 ```
 

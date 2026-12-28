@@ -3,12 +3,27 @@
 # Any CI system can run this file unchanged; concrete CI integrations are
 # thin wrappers over the same `offtake ci *` contract.
 #
-# Exit codes: 0 pass · 1 dbt test/build failure · 2 configuration/parse error.
+# With PR_NUMBER set, this replicates a dbt Cloud CI job (docs/ci.md):
+# lint -> deps/parse -> state build into the ephemeral offtake_ci_<pr> schema.
+# Without it, the plain contract runs (prepare, build, docs).
+#
+# Exit codes: 0 pass · 1 dbt test/build/lint failure · 2 configuration/parse error.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PROJECT="${OFFTAKE_PROJECT_DIR:-examples/sample_project}"
 
-offtake ci prepare --project "$PROJECT"
-offtake ci build --project "$PROJECT"
-offtake docs build --project "$PROJECT"
+if [ -n "${PR_NUMBER:-}" ]; then
+  offtake ci run --project "$PROJECT" --pr "$PR_NUMBER"
+  # On merge/PR-close (separate pipeline event), drop the ephemeral schema:
+  #   offtake ci cleanup --project "$PROJECT" --pr "$PR_NUMBER"
+else
+  offtake ci prepare --project "$PROJECT"
+  offtake ci build --project "$PROJECT"
+  offtake docs build --project "$PROJECT"
+  # Publish prod state when the store is S3-backed (RustFS); local roots
+  # skip this — artifacts already live on disk.
+  case "${OFFTAKE_ARTIFACTS_ROOT:-}" in
+    s3://*) offtake artifacts push --project "$PROJECT" ;;
+  esac
+fi

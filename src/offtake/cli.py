@@ -12,7 +12,10 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+import yaml
 
 from offtake import __version__, artifacts
 
@@ -24,6 +27,12 @@ PROJECT_DIR_ENV = "OFFTAKE_PROJECT_DIR"
 TARGET_ENV = "OFFTAKE_TARGET"
 STATE_DIR_ENV = "OFFTAKE_STATE_DIR"
 PROFILES_DIR_ENV = "OFFTAKE_PROFILES_DIR"
+CI_SCHEMA_ENV = "OFFTAKE_CI_SCHEMA"
+
+
+def ci_schema_name(pr: int) -> str:
+    """Ephemeral per-PR schema, mirroring dbt Cloud's `dbt_cloud_pr_<job>_<pr>`."""
+    return f"offtake_ci_{pr}"
 
 
 def _run_dbt(args: list[str], cwd: Path) -> int | None:
@@ -47,14 +56,36 @@ def _common(args: argparse.Namespace) -> list[str]:
     return cmd
 
 
-def _state_dir(args: argparse.Namespace) -> Path:
+def _project_identity(project_dir: Path) -> str:
+    """Stable artifact key: the dbt project name, not the directory name.
+
+    The same project is mounted at different paths inside containers
+    (examples/sample_project on the host, /workspace/project in the runner),
+    so directory names cannot key the artifact store.
+    """
+    try:
+        raw = yaml.safe_load((project_dir / "dbt_project.yml").read_text())
+        name = raw.get("name") if isinstance(raw, dict) else None
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    except (OSError, yaml.YAMLError, AttributeError):
+        pass
+    return project_dir.name
+
+
+def _state_dir(args: argparse.Namespace) -> Path | str:
+    """Prod-state location: a local dir, or an s3:// prefix (kept as str)."""
     if args.state_dir:
-        return Path(args.state_dir)
-    project_name = Path(args.project).resolve().name
-    return artifacts.artifact_dir(artifacts.artifacts_root(), project_name, "prod")
+        raw = str(args.state_dir)
+        return raw if artifacts.is_s3_uri(raw) else Path(raw)
+    root = artifacts.artifacts_root()
+    project = _project_identity(Path(args.project).resolve())
+    if artifacts.is_s3_uri(root):
+        return artifacts.s3_artifact_prefix(root, project, "prod")
+    return artifacts.artifact_dir(root, project, "prod")
 
 
-def cmd_ci_prepare(args: argparse.Namespace) -> int:
+def _prepare(args: argparse.Namespace) -> int:
     """deps + parse; any failure is a configuration/parse error (exit 2)."""
     for dbt_args in (["deps"], ["parse"]):
         rc = _run_dbt([*dbt_args, *_common(args)], cwd=args.project)
@@ -63,13 +94,32 @@ def cmd_ci_prepare(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_ci_build(args: argparse.Namespace) -> int:
-    """State-based build against persisted prod artifacts when available."""
-    state_dir = _state_dir(args)
-    cmd = ["build", *_common(args)]
+def cmd_ci_prepare(args: argparse.Namespace) -> int:
+    return _prepare(args)
 
+
+def cmd_ci_build(args: argparse.Namespace) -> int:
+    """State-based build against persisted prod artifacts when available.
+
+    ``state_dir`` may be an s3:// prefix — the manifest is fetched into a
+    temp dir first; a missing object degrades to a full build (warning),
+    while store connectivity problems are hard errors (exit 2).
+    """
+    state_dir = _state_dir(args)
+    if isinstance(state_dir, str):  # s3-backed store
+        tmp = Path(tempfile.mkdtemp(prefix="offtake-state-"))
+        try:
+            has_state = artifacts.fetch_manifest(state_dir, tmp)
+        except artifacts.ArtifactStoreError as e:
+            print(f"offtake: {e}", file=sys.stderr)
+            return EXIT_CONFIG
+        state_dir = tmp
+    else:
+        has_state = (state_dir / "manifest.json").exists()
+
+    cmd = ["build", *_common(args)]
     select = args.select
-    if (state_dir / "manifest.json").exists():
+    if has_state:
         cmd += ["--defer", "--state", str(state_dir)]
         select = select or "state:modified+"
     elif not select:
@@ -88,6 +138,101 @@ def cmd_ci_build(args: argparse.Namespace) -> int:
     if rc is None:
         return EXIT_CONFIG
     return EXIT_OK if rc == 0 else EXIT_DBT_FAIL
+
+
+def cmd_ci_run(args: argparse.Namespace) -> int:
+    """dbt Cloud CI job replica: lint -> deps/parse -> state build in the PR schema.
+
+    The schema is isolated per PR (OFFTAKE_CI_SCHEMA, consumed by profiles.yml),
+    so runs for different PRs are concurrent-safe — same as Cloud.
+    """
+    schema = ci_schema_name(args.pr)
+    os.environ[CI_SCHEMA_ENV] = schema  # inherited by every dbt subprocess
+    print(f"offtake: CI run for PR #{args.pr} -> schema {schema}", file=sys.stderr)
+
+    if not args.skip_lint:
+        rc = _run_dbt(["lint", *_common(args)], cwd=args.project)
+        if rc is None:
+            return EXIT_CONFIG
+        if rc != 0:
+            return EXIT_DBT_FAIL
+
+    rc = _prepare(args)
+    if rc != EXIT_OK:
+        return rc
+    return cmd_ci_build(args)
+
+
+def cmd_ci_cleanup(args: argparse.Namespace) -> int:
+    """Drop the ephemeral PR schema (idempotent; run on merge/close).
+
+    Requires the project to define the `offtake_drop_ci_schema` macro —
+    see docs/ci.md; the sample project ships it.
+    """
+    schema = ci_schema_name(args.pr)
+    rc = _run_dbt(
+        [
+            "run-operation",
+            "offtake_drop_ci_schema",
+            "--args",
+            f"schema_name: {schema}",  # dbt v2 --args wants YAML: 'key: value'
+            *_common(args),
+        ],
+        cwd=args.project,
+    )
+    if rc is None:
+        return EXIT_CONFIG
+    if rc != 0:
+        print(
+            "offtake: cleanup failed — does the project define the "
+            "offtake_drop_ci_schema macro? (docs/ci.md)",
+            file=sys.stderr,
+        )
+        return EXIT_DBT_FAIL
+    print(f"offtake: dropped schema {schema} (idempotent if already gone)", file=sys.stderr)
+    return EXIT_OK
+
+
+def cmd_artifacts_ensure(args: argparse.Namespace) -> int:
+    """Create the artifact bucket if missing (stack bootstrap; idempotent)."""
+    root = str(args.to or artifacts.artifacts_root())
+    if not artifacts.is_s3_uri(root):
+        print(
+            "offtake: artifacts ensure requires an s3:// destination "
+            "(--to or OFFTAKE_ARTIFACTS_ROOT)",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    bucket, _ = artifacts.s3_split(root)
+    try:
+        artifacts.ensure_bucket(bucket)
+    except artifacts.ArtifactStoreError as e:
+        print(f"offtake: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    print(f"offtake: bucket s3://{bucket} ready", file=sys.stderr)
+    return EXIT_OK
+
+
+def cmd_artifacts_push(args: argparse.Namespace) -> int:
+    """Upload target/ artifacts to the s3 store (prod runs publish state)."""
+    root = str(args.to or artifacts.artifacts_root())
+    if not artifacts.is_s3_uri(root):
+        print(
+            "offtake: artifacts push requires an s3:// destination "
+            "(--to or OFFTAKE_ARTIFACTS_ROOT)",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    project = Path(args.project).resolve()
+    prefix = artifacts.s3_artifact_prefix(root, _project_identity(project), args.env)
+    try:
+        keys = artifacts.upload_artifacts(project / "target", prefix)
+    except artifacts.ArtifactStoreError as e:
+        print(f"offtake: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    for key in keys:
+        print(f"offtake: uploaded {key}", file=sys.stderr)
+    return EXIT_OK
 
 
 def cmd_docs_build(args: argparse.Namespace) -> int:
@@ -129,6 +274,30 @@ def build_parser() -> argparse.ArgumentParser:
     ci = sub.add_parser("ci", help="CI-agnostic pipeline commands")
     ci_sub = ci.add_subparsers(dest="ci_command", required=True)
 
+    run = ci_sub.add_parser(
+        "run",
+        help="dbt Cloud CI job replica: lint + deps/parse + state build into offtake_ci_<pr>",
+    )
+    _add_project_args(run)
+    run.add_argument("--pr", type=int, required=True, help="pull request number")
+    run.add_argument("--skip-lint", action="store_true", help="skip the dbt lint step")
+    run.add_argument(
+        "--state-dir",
+        default=os.environ.get(STATE_DIR_ENV),
+        help=f"prod manifest directory (env: {STATE_DIR_ENV})",
+    )
+    run.add_argument("--select", default=None, help="override dbt selection (default: state:modified+)")
+    run.add_argument("--full-refresh", action="store_true", help="pass --full-refresh to dbt")
+    run.set_defaults(func=cmd_ci_run)
+
+    cleanup = ci_sub.add_parser(
+        "cleanup",
+        help="drop the ephemeral PR schema (run when a PR is merged/closed)",
+    )
+    _add_project_args(cleanup)
+    cleanup.add_argument("--pr", type=int, required=True, help="pull request number")
+    cleanup.set_defaults(func=cmd_ci_cleanup)
+
     prepare = ci_sub.add_parser("prepare", help="dbt deps + parse; exit 2 on config/parse errors")
     _add_project_args(prepare)
     prepare.set_defaults(func=cmd_ci_prepare)
@@ -147,6 +316,36 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--select", default=None, help="override dbt selection (default: state:modified+)")
     build.add_argument("--full-refresh", action="store_true", help="pass --full-refresh to dbt")
     build.set_defaults(func=cmd_ci_build)
+
+    art = sub.add_parser("artifacts", help="artifact store commands")
+    art_sub = art.add_subparsers(dest="artifacts_command", required=True)
+    push = art_sub.add_parser(
+        "push",
+        help="upload target/manifest.json + run_results.json to the s3 artifact store",
+    )
+    push.add_argument(
+        "--project",
+        type=Path,
+        default=Path(os.environ.get(PROJECT_DIR_ENV, ".")),
+        help=f"dbt project directory (env: {PROJECT_DIR_ENV}, default: .)",
+    )
+    push.add_argument("--env", default="prod", help="artifact environment (default: prod)")
+    push.add_argument(
+        "--to",
+        default=None,
+        help=f"s3:// root (default: {artifacts.ARTIFACTS_ROOT_ENV})",
+    )
+    push.set_defaults(func=cmd_artifacts_push)
+
+    ensure = art_sub.add_parser(
+        "ensure", help="create the artifact bucket if missing (idempotent)",
+    )
+    ensure.add_argument(
+        "--to",
+        default=None,
+        help=f"s3:// root (default: {artifacts.ARTIFACTS_ROOT_ENV})",
+    )
+    ensure.set_defaults(func=cmd_artifacts_ensure)
 
     docs = sub.add_parser("docs", help="documentation site")
     docs_sub = docs.add_subparsers(dest="docs_command", required=True)

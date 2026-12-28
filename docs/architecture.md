@@ -23,7 +23,7 @@ flowchart TB
         end
         RUN["runner image<br/>offtake CLI + dbt-oss"]
         DOCS["static docs site"]
-        ART[("volumes/artifacts/<br/>&lt;project&gt;/&lt;env&gt;/manifest.json")]
+        OBJ[("RustFS :9000<br/>s3://offtake-artifacts/<br/>&lt;project&gt;/&lt;env&gt;/")]
         DW[("volumes/warehouse/<br/>DuckDB file")]
     end
 
@@ -32,7 +32,7 @@ flowchart TB
     PROXY -->|"/airflow/"| AF
     PROXY -->|"/docs/"| DOCS
     AF -->|"renders DAGs from job specs;<br/>runs dbt in runner image"| RUN
-    RUN --> ART
+    RUN -->|"push artifacts (D7)"| OBJ
     RUN --> DW
     RUN -.->|"dbt docs generate"| DOCS
     AF --> APG
@@ -44,7 +44,8 @@ flowchart TB
 | `airflow` | apache/airflow (LocalExecutor) | Scheduling, manual triggers, run history | internal |
 | `airflow-db` | postgres:16-alpine | Airflow metadata **only** — unrelated to dbt warehouse targets | internal |
 | `runner` | built from `runner/` (`dbt-oss` + offtake) | Executes dbt; also the CI entrypoint | — |
-| artifacts | bind mount `volumes/artifacts` | State/manifest store (D7) | — |
+| `rustfs` | rustfs/rustfs | S3-compatible object store: artifact state (D7), bucket `offtake-artifacts` | 9000 API, 9001 console |
+| `rustfs-init` | runner image (`offtake artifacts ensure`) | Idempotent bucket bootstrap (`--profile tools`) | — |
 | warehouse | bind mount `volumes/warehouse` | DuckDB file (D5) | — |
 
 Notes:
@@ -125,8 +126,17 @@ name. MVP renders DuckDB only; adding Databricks (GA in dbt v2) or Postgres
 <root>/<project>/<env>/run_results.json  # run outcomes
 ```
 
-`root` = `$OFFTAKE_ARTIFACTS_ROOT` (default `volumes/artifacts`). This layout
-is the foundation for slim CI today and Cloud-migration importers later.
+`root` = `$OFFTAKE_ARTIFACTS_ROOT`: a filesystem path (bind-mount mode) **or**
+an `s3://bucket/prefix` URI — the compose stack ships **RustFS** as the object
+store and sets the runner to `s3://offtake-artifacts`. `<project>` keys on the
+**dbt project name** (`dbt_project.yml`), so host and container paths agree.
+
+Commands: `offtake artifacts ensure` (bucket bootstrap, idempotent),
+`offtake artifacts push` (publish a run's artifacts — prod/deploy pipelines).
+Reads happen automatically: `ci build`/`ci run` fetch the prod manifest from
+the store; a missing object degrades to a full build (warning), while store
+connectivity failures are hard errors (exit 2). This layout is the foundation
+for slim CI today and Cloud-migration importers later.
 
 ## Environment variables
 
@@ -135,8 +145,10 @@ is the foundation for slim CI today and Cloud-migration importers later.
 | `OFFTAKE_PROJECT_DIR` | `.` | CLI `--project` default |
 | `OFFTAKE_TARGET` | — | CLI `--target` default |
 | `OFFTAKE_PROFILES_DIR` | project dir | CLI `--profiles-dir` default |
-| `OFFTAKE_STATE_DIR` | `<artifacts>/<project>/prod` | CLI `--state-dir` default |
-| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` | artifact paths |
+| `OFFTAKE_STATE_DIR` | `<artifacts>/<dbt-project-name>/prod` | CLI `--state-dir` default |
+| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` (compose sets `s3://offtake-artifacts`) | artifact store root: path **or** `s3://bucket/prefix` |
+| `AWS_ENDPOINT_URL` | — | boto3 endpoint (compose sets `http://rustfs:9000`) |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | store credentials (compose defaults: `offtake` / `offtake-secret`) |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile |
 
 ## Milestone status

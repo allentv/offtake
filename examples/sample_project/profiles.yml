@@ -1,8 +1,11 @@
 # DuckDB target only (MVP-SCOPE D5). OFFTAKE_DUCKDB_PATH is set to an
 # absolute path inside the compose stack (runner service).
+# `schema` gives per-PR isolation for `offtake ci run` (docs/ci.md): the CLI
+# sets OFFTAKE_CI_SCHEMA=offtake_ci_<pr>, defaulting to `main` otherwise.
 offtake_sample:
   target: dev
   outputs:
     dev:
       type: duckdb
       path: "{{ env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb') }}"
+      schema: "{{ env_var('OFFTAKE_CI_SCHEMA', 'main') }}"

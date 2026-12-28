@@ -32,7 +32,9 @@ tests mock the dbt subprocess.
 
 ```
 src/offtake/            the CLI package
-  cli.py                 `offtake ci prepare|build`, `offtake docs build` (the CI contract)
+  cli.py                 `offtake ci prepare|build|run|cleanup`, `offtake docs build` (CI contract;
+                         `run`/`cleanup` replicate the dbt Cloud CI job — docs/ci.md),
+                         `offtake artifacts ensure|push` (RustFS/S3 store — docs/architecture.md)
   jobspec.py             job spec YAML schema v1 + validation
   artifacts.py           per-environment artifact paths (contract D7)
   profiles.py            profiles.yml rendering (DuckDB target today)

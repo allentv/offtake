@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from offtake import cli
@@ -13,6 +15,13 @@ class DbtRecorder:
     def __call__(self, args, cwd):
         self.calls.append(args)
         return self.results.pop(0) if self.results else 0
+
+
+@pytest.fixture(autouse=True)
+def _clean_ci_schema_env(monkeypatch):
+    monkeypatch.delenv(cli.CI_SCHEMA_ENV, raising=False)
+    yield
+    monkeypatch.delenv(cli.CI_SCHEMA_ENV, raising=False)
 
 
 def _patch(monkeypatch, results=(0,)):
@@ -116,6 +125,67 @@ def test_profiles_dir_override(monkeypatch, tmp_path):
     rec = _patch(monkeypatch)
     cli.main(["ci", "prepare", "--project", "p", "--profiles-dir", str(tmp_path)])
     assert str(tmp_path) in rec.calls[0]
+
+
+# --- dbt Cloud CI replica: `ci run` / `ci cleanup` -------------------------
+
+
+def test_ci_run_sets_pr_schema_and_runs_lint_then_prepare_then_build(
+    monkeypatch, tmp_path
+):
+    (tmp_path / "manifest.json").write_text("{}")  # prod state exists -> Cloud flow
+    rec = _patch(monkeypatch)
+    rc = cli.main(
+        ["ci", "run", "--pr", "7", "--project", "p", "--state-dir", str(tmp_path)]
+    )
+    assert rc == 0
+    assert [c[0] for c in rec.calls] == ["lint", "deps", "parse", "build"]
+    # schema env is set for the dbt subprocesses (profiles.yml reads it)
+    assert os.environ.get(cli.CI_SCHEMA_ENV) == "offtake_ci_7"
+    # and the build itself is state-based like the Cloud CI job
+    build = rec.calls[3]
+    assert build[build.index("--select") + 1] == "state:modified+"
+
+
+def test_ci_run_skip_lint(monkeypatch, tmp_path):
+    rec = _patch(monkeypatch)
+    cli.main(["ci", "run", "--pr", "7", "--project", "p", "--skip-lint",
+              "--state-dir", str(tmp_path)])
+    assert [c[0] for c in rec.calls] == ["deps", "parse", "build"]
+
+
+def test_ci_run_lint_failure_fails_the_run(monkeypatch, tmp_path):
+    rec = _patch(monkeypatch, results=[1])
+    rc = cli.main(["ci", "run", "--pr", "7", "--project", "p", "--state-dir", str(tmp_path)])
+    assert rc == cli.EXIT_DBT_FAIL
+    assert [c[0] for c in rec.calls] == ["lint"]  # stops before building
+
+
+def test_ci_run_missing_dbt_is_config_error(monkeypatch, tmp_path):
+    _patch(monkeypatch, results=[None])
+    rc = cli.main(["ci", "run", "--pr", "7", "--project", "p", "--state-dir", str(tmp_path)])
+    assert rc == cli.EXIT_CONFIG
+
+
+def test_ci_cleanup_drops_pr_schema(monkeypatch):
+    rec = _patch(monkeypatch)
+    rc = cli.main(["ci", "cleanup", "--pr", "7", "--project", "p"])
+    assert rc == 0
+    (cmd,) = rec.calls
+    assert cmd[0] == "run-operation"
+    assert cmd[1] == "offtake_drop_ci_schema"
+    assert "schema_name: offtake_ci_7" in cmd
+
+
+def test_ci_cleanup_exit_codes(monkeypatch):
+    _patch(monkeypatch, results=[1])
+    assert cli.main(["ci", "cleanup", "--pr", "7", "--project", "p"]) == cli.EXIT_DBT_FAIL
+    _patch(monkeypatch, results=[None])
+    assert cli.main(["ci", "cleanup", "--pr", "7", "--project", "p"]) == cli.EXIT_CONFIG
+
+
+def test_ci_schema_name():
+    assert cli.ci_schema_name(1704) == "offtake_ci_1704"
 
 
 def test_artifact_layout():

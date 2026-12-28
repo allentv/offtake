@@ -23,12 +23,35 @@ docker compose up -d
 |---|---|
 | Airflow UI (schedules, run history) | http://localhost:8080/airflow |
 | Docs site | http://localhost:8080/docs/ |
+| RustFS console (object store) | http://localhost:9001 (S3 API: localhost:9000) |
 
 First boot initializes Airflow's metadata database (the `airflow-db` service)
 and can take a minute. Logs: `docker compose logs -f airflow`.
 
 Tear down: `docker compose down` (add `-v` to also drop the Airflow metadata
 volume).
+
+## Object store (RustFS)
+
+The stack ships an S3-compatible RustFS instance as the artifact store
+(`s3://offtake-artifacts`). Bootstrap it once per fresh volume:
+
+```bash
+docker compose --profile tools run --rm rustfs-init   # runs `offtake artifacts ensure`
+```
+
+Credentials default to `offtake` / `offtake-secret`; override with
+`OFFTAKE_RUSTFS_ACCESS_KEY` / `OFFTAKE_RUSTFS_SECRET_KEY` before `up`.
+To publish artifacts from the host CLI, point boto3 at it:
+
+```bash
+export AWS_ENDPOINT_URL=http://localhost:9000
+export AWS_ACCESS_KEY_ID=offtake AWS_SECRET_ACCESS_KEY=offtake-secret
+export OFFTAKE_ARTIFACTS_ROOT=s3://offtake-artifacts
+offtake artifacts push --project examples/sample_project
+```
+
+To fall back to bind-mount mode, set `OFFTAKE_ARTIFACTS_ROOT` to a path.
 
 ## Use the runner (dbt execution)
 
@@ -66,21 +89,23 @@ pipelines/reference-ci.sh
 | `OFFTAKE_PROJECT_DIR` | `.` | dbt project directory for the CLI |
 | `OFFTAKE_TARGET` | — | dbt target within the profile |
 | `OFFTAKE_PROFILES_DIR` | project directory | where `profiles.yml` lives |
-| `OFFTAKE_STATE_DIR` | `<artifacts-root>/<project>/prod` | where the prod `manifest.json` lives |
-| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` | artifact store root |
+| `OFFTAKE_STATE_DIR` | `<artifacts-root>/<dbt-project-name>/prod` | where the prod `manifest.json` lives |
+| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` | artifact store root: path or `s3://bucket/prefix` |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | DuckDB file location (sample profile) |
+| `AWS_ENDPOINT_URL` + `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` | — | S3 store endpoint/credentials (set in compose for RustFS) |
 
 ## Data on disk
 
 Everything the stack persists is under `volumes/` (gitignored):
 
 ```
-volumes/artifacts/<project>/<env>/   manifest.json, run_results.json (contract D7)
 volumes/warehouse/                   DuckDB database file
 volumes/docs/                        generated docs site
+rustfs-data (docker volume)          S3 object store: artifacts bucket
 ```
 
-Back up `volumes/` and you back up Offtake's entire state.
+Back up `volumes/` **and** the `rustfs-data` volume and you back up Offtake's
+entire state.
 
 ## Next
 

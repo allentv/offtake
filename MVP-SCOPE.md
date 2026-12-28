@@ -93,11 +93,12 @@ flowchart TB
 | Airflow | `apache/airflow` (LocalExecutor) | Scheduling, manual triggers, run history UI |
 | Postgres 16 | `postgres` | Airflow metadata only |
 | dbt runner | `dbt-oss` v2 + DuckDB adapter, CLI entrypoint | Executes jobs; also the CI entrypoint (G3) |
-| Artifact store | bind-mounted volume | D7 state/manifest persistence |
+| Artifact store | RustFS (S3-compatible, compose service) + bind-mount fallback | D7 state/manifest persistence |
 | Docs | static file server | `dbt docs` site |
 | DuckDB | file in volume | Target warehouse (D5) |
 
-**Deliberately absent:** Redis/Celery (LocalExecutor suffices), MinIO (bind mount suffices), separate web app (proxy + upstream UIs suffice).
+**Deliberately absent:** Redis/Celery (LocalExecutor suffices), separate web app (proxy + upstream UIs suffice).
+*Amended 2026-12-28:* the artifact store is now **RustFS** (self-hosted S3) rather than a bare bind mount — same D7 layout, `s3://` URIs supported end-to-end in the CLI.
 
 ---
 
