@@ -1,0 +1,205 @@
+# Offtake — MVP Scope: Self-Hosted dbt Cloud Alternative
+
+**Status:** Draft v0.2 · 2026-12-28
+**Repo:** `offtake` (MIT)
+**Audience:** Founding engineering / product
+**Preceded by:** research on dbt v2 (licensing, adapters, orchestration, CI, docs, monitoring) — conclusions folded into §2.
+
+---
+
+## 1. Product thesis
+
+dbt Cloud customers who want to keep their data and infrastructure in their own cloud need a drop-in replacement for the *platform around dbt*: scheduling, run history, CI, docs/lineage, and eventually alerts — with a migration path that makes switching from Cloud feel safer than staying.
+
+The engine itself is free and commoditized. Our product is the operational layer, the migration experience, and AWS-native depth.
+
+---
+
+## 2. Binding decisions (from research + founder input)
+
+| # | Decision | Rationale / source |
+|---|---|---|
+| D1 | **`dbt-oss` only** (Apache 2.0). Proprietary `dbt` distribution is never packaged, wrapped, or required. | Clean redistribution rights for a commercial product; PLA redistribution conditions (mandatory dbt platform login path, no network blocking) add permanent compliance surface. See dbt Licensing FAQ (2026-06-01 / 2026-09-15 revisions). Trademark/brand guidelines still apply. |
+| D2 | **Airflow is the default orchestrator**, invoked through an orchestrator abstraction so a Dagster adapter can be added later. | Airflow has the broadest existing adoption; self-hosters frequently already run it. |
+| D3 | **CI is pluggable.** The product exposes a CI-agnostic contract (CLI + webhooks); concrete CI integrations ship as thin adapters. | Customers arrive with GitHub Actions, GitLab CI, Buildkite, Jenkins, etc. |
+| D4 | **MVP runs entirely under docker compose** on a single host. | Fastest install story; proves the component graph before k8s/Helm work. |
+| D5 | **MVP target warehouse = DuckDB.** | DuckDB is a GA adapter in dbt v2 ([supported data platforms](https://docs.getdbt.com/docs/supported-data-platforms)); zero external credentials; makes the demo and CI deterministic and free. |
+| D6 | **Accepted risk: no Postgres warehouse support in the MVP.** | dbt v2 Postgres adapter is unimplemented; dbt Labs roadmap says "new year" (2027), no date — [dbt-labs/dbt#13123](https://github.com/dbt-labs/dbt/issues/13123). D1 + D6 together mean: Postgres prospects are deferred, not served by a v1 fallback. Revisit when #13123 lands. |
+| D7 | Manifest **v12 artifacts are the integration currency** (state comparisons, docs, CI diffing). Artifacts are persisted per environment from day one. | v12 is shared across dbt 1.8+/2.x; artifact specs are Apache-licensed ([schemas.getdbt.com](https://github.com/dbt-labs/schemas.getdbt.com)). |
+
+> **Note:** Postgres still appears in the stack as *Airflow's metadata database* (a compose container). That is unrelated to D6, which concerns dbt's *warehouse* adapter.
+
+---
+
+## 3. Goals
+
+**G1.** One command (`docker compose up`) yields a working dbt platform: import a project, see it scheduled, run it, inspect history, browse generated docs — all local, no external accounts.
+
+**G2.** Every integration point that differs across customers (orchestrator, CI, and later: alerting, warehouse) sits behind an explicit interface with exactly one production implementation shipped in the MVP.
+
+**G3.** The same entrypoint used by the orchestrator is callable from any CI system, so "pluggable CI" is a contract, not a feature.
+
+**G4.** Artifacts (manifest, run results) persist per environment from the first run, making state-based selection (`--state`, `--defer`, slim CI) available immediately — this is the hard part to retrofit.
+
+## 4. Non-goals (MVP)
+
+- ❌ Postgres / Databricks / Snowflake warehouse targets (DuckDB only; adapters arrive post-MVP as the interface is exercised) — per D6.
+- ❌ Multi-tenancy, user auth, RBAC, SSO — single-user local install.
+- ❌ Dagster adapter *implementation* — only the orchestrator interface exists; Dagster is the first post-MVP adapter.
+- ❌ Concrete GitHub Actions/GitLab/Buildkite integrations — only the CI contract + one reference invocation documented.
+- ❌ Alerting (Slack/PagerDuty/email), SLA/freshness monitoring, Elementary integration.
+- ❌ Semantic Layer, dbt Mesh governance, hosted Explorer-grade UX.
+- ❌ k8s/Helm packaging, HA, remote execution, autoscaling.
+- ❌ Migration importers for dbt Cloud environments/jobs (post-MVP — but artifact continuity per D7 keeps the door open).
+- ❌ Web UI beyond what upstream components ship (Airflow UI + dbt docs site).
+
+---
+
+## 5. MVP architecture
+
+```mermaid
+flowchart TB
+    subgraph Host["docker compose (single host)"]
+        NG["Reverse proxy<br/>single entrypoint :80"]
+
+        subgraph Orch["Orchestrator"]
+            AF["Airflow (LocalExecutor)<br/>scheduler + webserver"]
+            PG[("Postgres 16<br/>Airflow metadata")]
+        end
+
+        RUN["dbt runner container<br/>dbt-oss v2 + DuckDB adapter<br/>invoked by DAG factory"]
+
+        DOCS["Static docs site<br/>dbt docs generate output"]
+
+        ART[("Artifact store<br/>./volumes/artifacts/<br/>{project}/{env}/manifest.json<br/>run_results.json")]
+
+        DP[("DuckDB file(s)<br/>./volumes/warehouse/")]
+    end
+
+    DEV["Developer"] --> NG
+    CI["Any CI system<br/>(adapter: CLI contract)"] --> NG
+    NG --> AF
+    NG --> DOCS
+    AF --> RUN
+    RUN --> ART
+    RUN --> DP
+    RUN -.-> DOCS
+    AF --> PG
+```
+
+| Service | Image / tech | Role in MVP |
+|---|---|---|
+| Reverse proxy | nginx or Caddy | Single port; routes `/airflow`, `/docs`, `/api` |
+| Airflow | `apache/airflow` (LocalExecutor) | Scheduling, manual triggers, run history UI |
+| Postgres 16 | `postgres` | Airflow metadata only |
+| dbt runner | `dbt-oss` v2 + DuckDB adapter, CLI entrypoint | Executes jobs; also the CI entrypoint (G3) |
+| Artifact store | bind-mounted volume | D7 state/manifest persistence |
+| Docs | static file server | `dbt docs` site |
+| DuckDB | file in volume | Target warehouse (D5) |
+
+**Deliberately absent:** Redis/Celery (LocalExecutor suffices), MinIO (bind mount suffices), separate web app (proxy + upstream UIs suffice).
+
+---
+
+## 6. Extension points (designed in MVP, one impl each)
+
+### 6.1 Orchestrator adapter (`OrchestratorAdapter`)
+
+The product defines *jobs* declaratively (project, selection, target, schedule, env). The adapter's only job is to render those into the orchestrator's primitives.
+
+```
+interface OrchestratorAdapter:
+    validate(job_spec) -> errors
+    deploy(project, job_specs)      # sync definitions into orchestrator
+    trigger(job_id, overrides) -> run_id
+    status(run_id) -> state         # queued|running|success|failed
+```
+
+- **MVP impl:** `airflow/` — generates DAG files from job specs; `deploy` = drop DAGs into the Airflow DAGs folder; `trigger` = Airflow REST API.
+- **Post-MVP:** `dagster/` maps job specs to assets + schedules; same job specs unchanged.
+- Job spec format (YAML) is versioned and documented in the MVP — it *is* the contract.
+
+### 6.2 CI adapter (CLI contract)
+
+CI pluggability = a stable CLI any pipeline can call, plus documented exit-code semantics.
+
+```
+offtake ci prepare   # deps + parse against PR state; fails on parse/validation errors
+offtake ci build     # dbt build --select state:modified+ --defer --state <prod-artifacts>
+offtake docs build   # regenerate docs site from current branch
+```
+
+- Deterministic exit codes: `0` pass · `1` dbt test/build failure · `2` configuration/parse error.
+- Artifacts uploaded per run into the store (D7), so cross-branch state comparison works without any CI-specific logic.
+- **MVP ships:** this CLI + one documented reference pipeline (shell-only, CI-agnostic).
+- **Post-MVP:** thin wrappers (GitHub Actions composite action, Buildkite step, GitLab template) — each ≤ 50 lines over the CLI.
+
+### 6.3 Warehouse targets (deferred interface)
+
+`profiles.yml` templating keyed by target name is in the MVP *only to the extent* DuckDB needs it; the seam exists so adding `databricks`/`postgres` targets later is config, not redesign. No multi-warehouse claims are made in MVP docs.
+
+---
+
+## 7. MVP feature checklist
+
+**In scope**
+
+1. `docker compose up` → all services healthy; single entrypoint URL.
+2. Seed command imports a sample dbt project (or user points at a git URL and it clones).
+3. Job spec → Airflow DAG generation (D2, §6.1).
+4. Manual trigger + schedule; run history with logs in Airflow UI.
+5. dbt runs against DuckDB; models/tests materialize in the volume.
+6. `dbt docs generate` → browsable static site, auto-refreshed after runs.
+7. Artifact persistence per project/environment; `state:modified` demonstrable.
+8. CI CLI contract (`offtake ci *`, §6.2) + reference pipeline; same code path as orchestrator.
+9. Install doc + architecture doc + job-spec reference (docs are part of scope).
+
+**Out of scope:** everything in §4.
+
+---
+
+## 8. Acceptance criteria (demo script)
+
+A reviewer on a clean machine with Docker must be able to:
+
+1. Clone the repo, run one documented command, and reach the UI within ~5 minutes (image pull time excluded).
+2. Trigger the sample project's nightly job from the Airflow UI and watch it succeed against DuckDB.
+3. Open the docs site and see the sample project's models, lineage, and test results.
+4. Edit a model, run the documented CI commands in any shell, and observe: selection is limited to the modified node and its children (`state:modified+`), exit code `1` when a test fails.
+5. Delete the artifact volume and observe the documented, non-destructive recovery path (artifacts regenerate; state comparison degrades gracefully with a warning).
+6. Confirm no proprietary dbt code is present: image contains `dbt-oss` only; `dbt --version` shows OSS distribution (verify exact output in M0).
+
+---
+
+## 9. Milestones
+
+| M | Deliverable | Size |
+|---|---|---|
+| **M0** | Spike: `dbt-oss` v2 in a container builds a sample project on DuckDB; confirm docs generation and artifact layout; confirm OSS ships the DuckDB adapter (**top unknown**) | 2–3 days |
+| **M1** | Job-spec schema + Airflow DAG factory + runner container; manual trigger works | 1–1.5 weeks |
+| **M2** | Compose stack complete: proxy, Airflow+PG, artifact/doc volumes, seed project, healthchecks | 1 week |
+| **M3** | CI CLI contract (`dbtctl ci *`) + reference pipeline + state-based selection against persisted artifacts | 1 week |
+| **M4** | Docs site integration + acceptance run of §8 + install/architecture/job-spec docs | 1 week |
+| | **Total to MVP** | **~5–6 engineer-weeks** |
+
+M0 is deliberately first: if `dbt-oss` lacks the DuckDB adapter or docs generation behaves differently than the full distribution, D5/D1 need revisit before anything is built.
+
+---
+
+## 10. Risks & mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| `dbt-oss` feature subset surprises us (linter/lineage/docs gaps vs full `dbt`) | D1 ships an incomplete product | M0 spike verifies every OSS-required feature before M1; gaps documented, never papered over with proprietary `dbt` |
+| Postgres warehouse demand from early prospects (D6) | Lost conversions | Explicit "supported targets" page with link to dbt-labs/dbt#13123; qualify leads on DuckDB/v2-supported warehouses |
+| dbt release cadence (~monthly 2.0.x) breaks runner image or strict parsing | Support load | Pin versions; scheduled dependency bump pipeline; changelog triage as a standing weekly task |
+| Airflow major-version migrations | DAG factory rework | Pin Airflow major; adapter interface isolates version-specific calls |
+| "Compose-only" reads as toy to Cloud refugees | Sales friction | State MVP positioning plainly; k8s/Helm is M5+, sized once the component graph proves out |
+| Trademark/brand guidelines (Apache ≠ unrestricted branding) | Legal | Review dbt brand guidelines before naming/marketing assets ship |
+
+## 11. Open questions
+
+1. ~~Product/repo name~~ — **resolved:** `offtake`; CLI binary is `offtake`.
+2. Git provider integration depth for MVP: clone-only (assumed) vs webhook-triggered runs.
+3. ~~License~~ — **resolved:** MIT (independent of D1; MIT covers our code, `dbt-oss` remains Apache 2.0 underneath).
+4. Does the reference CI pipeline target a specific CI for the demo even though the contract is generic?
