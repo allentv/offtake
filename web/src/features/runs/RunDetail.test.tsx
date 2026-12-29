@@ -4,7 +4,7 @@ import { Navigate, RouterProvider, createMemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../../app/App";
 import { stubFetch } from "../../test/helpers";
-import type { RunResultsResponse } from "./RunDetail";
+import type { RunResultsResponse, StepRow } from "./RunDetail";
 import type { RunRow } from "./RunsList";
 import { runDetailRoutes } from "./routes";
 
@@ -25,6 +25,25 @@ const RUN: RunRow = {
   end_date: END,
   duration_seconds: 120,
 };
+
+const STEPS: StepRow[] = [
+  { task: "build", state: "failed", status: "Error", duration_seconds: 40, start_date: START },
+  {
+    task: "freshness",
+    state: "success",
+    status: "Success",
+    duration_seconds: 2.5,
+    start_date: "2026-12-29T03:02:00+00:00",
+  },
+  { task: "docs_refresh", state: null, status: "Queued", duration_seconds: null, start_date: null },
+  {
+    task: "snapshot_run",
+    state: "skipped",
+    status: "Cancelled",
+    duration_seconds: null,
+    start_date: null,
+  },
+];
 
 const RESULTS: RunResultsResponse = {
   run_id: "nightly__7",
@@ -87,7 +106,7 @@ function renderRun(initialEntry: string) {
 describe("RunDetail", () => {
   it("deep-links a run and shows the breadcrumb plus the status header", async () => {
     stubFetch({
-      "/api/runs/nightly__7": { run: RUN },
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
       "/api/runs/nightly__7/results": RESULTS,
     });
     renderRun("/runs/nightly__7");
@@ -102,17 +121,57 @@ describe("RunDetail", () => {
     expect(within(breadcrumb).getByText("nightly__7")).toBeInTheDocument();
 
     expect(screen.getByText("nightly")).toBeInTheDocument();
-    expect(screen.getByText("Error", { selector: "span[data-status]" })).toBeInTheDocument();
-    expect(screen.getByText("Scheduled")).toBeInTheDocument();
-    expect(screen.getByText(new Date(START).toLocaleString())).toBeInTheDocument();
-    expect(screen.getByText(new Date(END).toLocaleString())).toBeInTheDocument();
-    expect(screen.getByText("2m 00s")).toBeInTheDocument();
+    const detailHeader = screen
+      .getByRole("heading", { level: 1, name: "nightly__7" })
+      .closest("header") as HTMLElement;
+    expect(
+      within(detailHeader).getByText("Error", { selector: "span[data-status]" }),
+    ).toBeInTheDocument();
+    expect(within(detailHeader).getByText("Scheduled")).toBeInTheDocument();
+    expect(
+      within(detailHeader).getByText(new Date(START).toLocaleString()),
+    ).toBeInTheDocument();
+    expect(
+      within(detailHeader).getByText(new Date(END).toLocaleString()),
+    ).toBeInTheDocument();
+    expect(within(detailHeader).getByText("2m 00s")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Rerun" })).toBeInTheDocument();
+  });
+
+  it("shows the ordered step timeline with per-step state and duration", async () => {
+    stubFetch({
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
+      "/api/runs/nightly__7/results": RESULTS,
+    });
+    renderRun("/runs/nightly__7");
+
+    await screen.findByRole("heading", { level: 1, name: "nightly__7" });
+    const table = screen.getByRole("table", { name: "Run steps" });
+    const rows = within(table).getAllByRole("row").slice(1);
+
+    expect(rows).toHaveLength(4);
+    // API order preserved: earliest start first, never-started last.
+    expect(rows[0]).toHaveTextContent("build");
+    expect(rows[0]).toHaveTextContent("0m 40s");
+    expect(rows[1]).toHaveTextContent("freshness");
+    expect(rows[1]).toHaveTextContent("0m 02s");
+    expect(rows[2]).toHaveTextContent("docs_refresh");
+    expect(rows[2]).toHaveTextContent("—");
+    expect(rows[3]).toHaveTextContent("snapshot_run");
+
+    // The failed step reads as Error in the dbt Cloud vocabulary (spec).
+    const failedChip = within(table).getByText("Error", {
+      selector: "span[data-status]",
+    });
+    expect(failedChip).toHaveAttribute("data-status", "Error");
+    expect(
+      within(table).getAllByText("Success", { selector: "span[data-status]" }),
+    ).toHaveLength(1);
   });
 
   it("lists node results with outcome facets and the failure reason", async () => {
     stubFetch({
-      "/api/runs/nightly__7": { run: RUN },
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
       "/api/runs/nightly__7/results": RESULTS,
     });
     renderRun("/runs/nightly__7");
@@ -134,7 +193,7 @@ describe("RunDetail", () => {
 
   it("explains a missing results snapshot as an empty state, not an error", async () => {
     stubFetch({
-      "/api/runs/nightly__7": { run: RUN },
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
       "/api/runs/nightly__7/results": {
         run_id: "nightly__7",
         results: null,
@@ -158,7 +217,7 @@ describe("RunDetail", () => {
   it("switches the log viewer between steps", async () => {
     const user = userEvent.setup();
     stubFetch({
-      "/api/runs/nightly__7": { run: RUN },
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
       "/api/runs/nightly__7/results": RESULTS,
     });
     renderRun("/runs/nightly__7");
@@ -183,7 +242,7 @@ describe("RunDetail", () => {
   it("truncates a log beyond 10000 characters and states the omitted count", async () => {
     const longLog = "a".repeat(12_000);
     stubFetch({
-      "/api/runs/nightly__7": { run: RUN },
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
       "/api/runs/nightly__7/results": {
         run_id: "nightly__7",
         results: RESULTS.results,
@@ -209,7 +268,7 @@ describe("RunDetail", () => {
 
   it("links both snapshot artifacts for download", async () => {
     stubFetch({
-      "/api/runs/nightly__7": { run: RUN },
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
       "/api/runs/nightly__7/results": RESULTS,
     });
     renderRun("/runs/nightly__7");
@@ -232,7 +291,7 @@ describe("RunDetail", () => {
   it("confirms a rerun, POSTs it, and links to the new run id", async () => {
     const user = userEvent.setup();
     const fetchMock = stubFetch({
-      "/api/runs/nightly__7": { run: RUN },
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
       "/api/runs/nightly__7/results": RESULTS,
       "/api/runs/nightly__7/rerun": { run_id: "nightly__8" },
     });
@@ -267,7 +326,11 @@ describe("RunDetail", () => {
       if (url.endsWith("/results")) {
         return { ok: true, status: 200, json: async () => RESULTS } as Response;
       }
-      return { ok: true, status: 200, json: async () => ({ run: RUN }) } as Response;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ run: RUN, steps: STEPS }),
+      } as Response;
     });
     vi.stubGlobal("fetch", fetchMock);
     renderRun("/runs/nightly__7");

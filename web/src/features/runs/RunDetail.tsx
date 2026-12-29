@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { DataTable, type Column } from "../../app/DataTable";
 import { EmptyState } from "../../app/EmptyState";
 import { ErrorNotice } from "../../app/ErrorNotice";
-import { StatusChip } from "../../app/StatusChip";
+import { StatusChip, type RunStatus } from "../../app/StatusChip";
 import { apiPost } from "../../app/api";
 import { useApi } from "../../app/useApi";
 import { formatDuration, formatTimestamp, formatTrigger } from "./format";
@@ -20,6 +20,15 @@ export interface RunResultsResponse {
   run_id: string;
   results: NodeResult[] | null;
   logs: Record<string, string> | null;
+}
+
+/** One DAG step from the run detail payload (ordered timeline). */
+export interface StepRow {
+  task: string;
+  state: string | null;
+  status: RunStatus;
+  duration_seconds: number | null;
+  start_date: string | null;
 }
 
 type Outcome = "Success" | "Failure" | "Warning" | "Skipped";
@@ -42,6 +51,13 @@ const OUTCOME_CLASSES: Record<Outcome, string> = {
 };
 
 const LOG_LIMIT = 10_000;
+
+const STEP_COLUMNS: Column<StepRow>[] = [
+  { key: "task", header: "Step", render: (step) => step.task },
+  { key: "status", header: "State", render: (step) => <StatusChip status={step.status} /> },
+  { key: "start", header: "Started", render: (step) => formatTimestamp(step.start_date) },
+  { key: "duration", header: "Duration", render: (step) => formatDuration(step.duration_seconds) },
+];
 
 const RESULT_COLUMNS: Column<NodeResult>[] = [
   { key: "name", header: "Node", render: (entry) => entry.name },
@@ -112,7 +128,7 @@ function StepLogs({ logs }: { logs: Record<string, string> }) {
 
 export default function RunDetail() {
   const { runId } = useParams();
-  const runState = useApi<{ run: RunRow }>(`/api/runs/${runId}`);
+  const runState = useApi<{ run: RunRow; steps: StepRow[] }>(`/api/runs/${runId}`);
   const resultsState = useApi<RunResultsResponse>(`/api/runs/${runId}/results`);
   const [confirming, setConfirming] = useState(false);
   const [rerunError, setRerunError] = useState<string | null>(null);
@@ -130,8 +146,9 @@ export default function RunDetail() {
   };
 
   if (runState.error) return <ErrorNotice message={runState.error} onRetry={runState.reload} />;
-  const run = runState.data?.run;
-  if (!run) return <p className="text-sm text-muted">Loading run…</p>;
+  if (runState.data === null)
+    return <p className="text-sm text-muted">Loading run…</p>;
+  const { run, steps } = runState.data;
 
   return (
     <div className="space-y-6">
@@ -198,6 +215,23 @@ export default function RunDetail() {
         )}
         {rerunError ? <ErrorNotice message={rerunError} onRetry={confirmRerun} /> : null}
       </header>
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">Steps</h2>
+        {steps.length === 0 ? (
+          <EmptyState
+            title="No steps recorded"
+            hint="Airflow reported no task instances for this run."
+          />
+        ) : (
+          <DataTable
+            caption="Run steps"
+            columns={STEP_COLUMNS}
+            rows={steps}
+            rowKey={(step) => step.task}
+          />
+        )}
+      </section>
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">Node results</h2>

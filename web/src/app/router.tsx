@@ -2,7 +2,9 @@ import { Navigate, createBrowserRouter, type RouteObject } from "react-router-do
 import App from "./App";
 import FreshnessScreen from "../features/freshness/FreshnessScreen";
 import JobsList from "../features/jobs/JobsList";
+import { jobDetailRoutes } from "../features/jobs/routes";
 import RunsList from "../features/runs/RunsList";
+import { runDetailRoutes } from "../features/runs/routes";
 
 /**
  * URL-per-screen routes (app-shell spec): deep links and refresh preserve
@@ -19,8 +21,13 @@ export const routes: RouteObject[] = [
         id: "orchestration",
         handle: { crumb: "Orchestration" },
         children: [
-          { path: "/jobs", handle: { crumb: "Jobs" }, element: <JobsList /> },
+          {
+            path: "/jobs",
+            handle: { crumb: "Jobs" },
+            children: [{ index: true, element: <JobsList /> }, ...jobDetailRoutes],
+          },
           { path: "/runs", handle: { crumb: "Runs" }, element: <RunsList /> },
+          ...runDetailRoutes,
         ],
       },
       {
