@@ -14,7 +14,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@tanstack/react-table": "^9.3.8",
     "cron-parser": "^5.12.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

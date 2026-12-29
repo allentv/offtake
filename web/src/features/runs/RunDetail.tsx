@@ -75,6 +75,11 @@ const STEP_COLUMNS: Column<StepRow>[] = [
   { key: "duration", header: "Duration", render: (step) => formatDuration(step.duration_seconds) },
 ];
 
+/** Status → facet, with the unknown-status → Failure fallback in one place. */
+function nodeOutcome(entry: NodeResult): Outcome {
+  return OUTCOME_BY_STATUS[entry.status.toLowerCase()] ?? "Failure";
+}
+
 /** Human label for a node: dbt-oss run_results omit `name`. */
 function nodeLabel(entry: NodeResult): string {
   if (entry.name) return entry.name;
@@ -95,7 +100,7 @@ const RESULT_COLUMNS: Column<NodeResult>[] = [
     key: "outcome",
     header: "Outcome",
     render: (entry) => {
-      const outcome = OUTCOME_BY_STATUS[entry.status.toLowerCase()] ?? "Failure";
+      const outcome = nodeOutcome(entry);
       return (
         <span
           className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${OUTCOME_CLASSES[outcome]}`}
@@ -108,9 +113,9 @@ const RESULT_COLUMNS: Column<NodeResult>[] = [
   },
   {
     key: "reason",
-    header: "Failure reason",
-    // Long failure messages clamp to three lines; the Details column adds
-    // the toggle that reveals them in full (F22).
+    header: "Message",
+    // Long messages clamp to three lines; the Details column adds the
+    // toggle that reveals them in full (F22).
     clamp: true,
     render: (entry) => (entry.message?.trim() ? entry.message : "—"),
   },
@@ -259,7 +264,25 @@ export default function RunDetail() {
   if (runState.data === null)
     return <p className="text-sm text-muted">Loading run…</p>;
   const { run, steps } = runState.data;
+  const nodeResults = resultsState.data?.results ?? null;
   const logs = resultsState.data?.logs ?? null;
+  // Failed/errored nodes lead the table — stable within each group — so a
+  // failed run's causes read first instead of hiding behind green rows (F19).
+  const orderedResults =
+    nodeResults === null
+      ? null
+      : [...nodeResults].sort(
+          (a, b) =>
+            Number(nodeOutcome(a) !== "Failure") -
+            Number(nodeOutcome(b) !== "Failure"),
+        );
+  // All-green nodes on a failed run means the break was at the step level;
+  // say so instead of leaving the screen self-contradicting (F19).
+  const showStepLevelHint =
+    run.state === "failed" &&
+    orderedResults !== null &&
+    orderedResults.length > 0 &&
+    !orderedResults.some((entry) => nodeOutcome(entry) === "Failure");
   const stepParam = searchParams.get("step");
   const activeStep =
     logs !== null
@@ -427,16 +450,21 @@ export default function RunDetail() {
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">Node results</h2>
+        {showStepLevelHint ? (
+          <p className="text-sm text-muted">
+            All nodes passed — the failure occurred at the step level. Check the step logs above.
+          </p>
+        ) : null}
         {resultsState.error ? (
           <ErrorNotice message={resultsState.error} onRetry={resultsState.reload} />
         ) : resultsState.data === null ? (
           <p className="text-sm text-muted">Loading results…</p>
-        ) : resultsState.data.results === null ? (
+        ) : orderedResults === null ? (
           <EmptyState
             title="Node results not captured"
             hint="This run has no results snapshot — it may still be running, or it finished before results capture was enabled."
           />
-        ) : resultsState.data.results.length === 0 ? (
+        ) : orderedResults.length === 0 ? (
           <EmptyState
             title="No node results"
             hint="This run recorded no dbt nodes."
@@ -445,7 +473,7 @@ export default function RunDetail() {
           <DataTable
             caption="Node results"
             columns={resultColumns}
-            rows={resultsState.data.results}
+            rows={orderedResults}
             rowKey={(entry) => entry.unique_id}
           />
         )}
