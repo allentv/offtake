@@ -30,7 +30,7 @@
 
 ## 6. Freshness screen (spec: `freshness-reporting`)
 
-- [ ] 6.1 Freshness screen under Data sources: table of source name, `max_loaded_at`, age, warn/error thresholds, Pass/Warn/Error chips; `produced_at` snapshot timestamp displayed; empty state explaining how results are produced; Error row ↔ failed run and Warn row ↔ successful run consistency (against `GET /api/freshness` + run data). Component tests for pass/warn/error rows, snapshot timestamp, empty state, run-outcome consistency. Verify: `pnpm test` green.
+- [x] 6.1 Freshness screen under Data sources: table of source name, `max_loaded_at`, age, warn/error thresholds, Pass/Warn/Error chips; `produced_at` snapshot timestamp displayed; empty state explaining how results are produced; Error row ↔ failed run and Warn row ↔ successful run consistency (against `GET /api/freshness` + run data). Component tests for pass/warn/error rows, snapshot timestamp, empty state, run-outcome consistency. Verify: `pnpm test` green.
 
 ## 7. Integration, docs, acceptance
 

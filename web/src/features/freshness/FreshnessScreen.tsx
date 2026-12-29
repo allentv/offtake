@@ -3,10 +3,24 @@ import { EmptyState } from "../../app/EmptyState";
 import { ErrorNotice } from "../../app/ErrorNotice";
 import { useApi } from "../../app/useApi";
 
+/** dbt source freshness vocabulary — Pass/Warn/Error, distinct from run chips. */
+export type FreshnessStatus = "Pass" | "Warn" | "Error";
+
+export interface FreshnessThreshold {
+  count: number;
+  period: "minute" | "hour" | "day";
+}
+
 export interface FreshnessEntry {
   name: string;
-  status: string;
+  status: FreshnessStatus;
   max_loaded_at: string | null;
+  /** Recorded age in seconds; computed from max_loaded_at when absent. */
+  age?: number | null;
+  threshold?: {
+    warn_after?: FreshnessThreshold | null;
+    error_after?: FreshnessThreshold | null;
+  } | null;
 }
 
 interface FreshnessResponse {
@@ -14,10 +28,78 @@ interface FreshnessResponse {
   results: FreshnessEntry[] | null;
 }
 
+const STATUS_CLASSES: Record<FreshnessStatus, string> = {
+  Pass: "bg-green-100 text-green-700 ring-green-300",
+  Warn: "bg-amber-100 text-amber-700 ring-amber-300",
+  Error: "bg-red-100 text-red-700 ring-red-300",
+};
+
+function FreshnessChip({ status }: { status: FreshnessStatus }) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${STATUS_CLASSES[status]}`}
+      data-status={status}
+    >
+      {status}
+    </span>
+  );
+}
+
+const PERIOD_SUFFIX: Record<FreshnessThreshold["period"], string> = {
+  minute: "m",
+  hour: "h",
+  day: "d",
+};
+
+function formatAge(totalSeconds: number): string {
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  if (totalSeconds < 60 * 60) return `${Math.floor(totalSeconds / 60)}m`;
+  if (totalSeconds < 60 * 60 * 24) return `${Math.floor(totalSeconds / 3600)}h`;
+  return `${Math.floor(totalSeconds / (60 * 60 * 24))}d`;
+}
+
+function ageSeconds(entry: FreshnessEntry): number | null {
+  if (entry.age != null) return entry.age;
+  if (!entry.max_loaded_at) return null;
+  return Math.floor((Date.now() - new Date(entry.max_loaded_at).getTime()) / 1000);
+}
+
+function formatThreshold(threshold: FreshnessThreshold | null | undefined): string {
+  if (!threshold) return "—";
+  return `${threshold.count}${PERIOD_SUFFIX[threshold.period]}`;
+}
+
 const COLUMNS: Column<FreshnessEntry>[] = [
   { key: "name", header: "Source", render: (entry) => entry.name },
-  { key: "status", header: "Status", render: (entry) => entry.status },
-  { key: "max_loaded_at", header: "Max loaded at", render: (entry) => entry.max_loaded_at ?? "—" },
+  {
+    key: "max_loaded_at",
+    header: "Max loaded at",
+    render: (entry) =>
+      entry.max_loaded_at ? new Date(entry.max_loaded_at).toLocaleString() : "—",
+  },
+  {
+    key: "age",
+    header: "Age",
+    render: (entry) => {
+      const age = ageSeconds(entry);
+      return age === null ? "—" : formatAge(age);
+    },
+  },
+  {
+    key: "warn_after",
+    header: "Warn threshold",
+    render: (entry) => formatThreshold(entry.threshold?.warn_after),
+  },
+  {
+    key: "error_after",
+    header: "Error threshold",
+    render: (entry) => formatThreshold(entry.threshold?.error_after),
+  },
+  {
+    key: "status",
+    header: "Status",
+    render: (entry) => <FreshnessChip status={entry.status} />,
+  },
 ];
 
 export default function FreshnessScreen() {
@@ -30,13 +112,15 @@ export default function FreshnessScreen() {
     return (
       <EmptyState
         title="No freshness results yet"
-        hint="Freshness results appear after a job with freshness: true runs dbt source freshness."
+        hint="Freshness results are produced by jobs that opt in: a job with freshness: true runs dbt source freshness, and its snapshot lands under that run's artifacts — results appear here once such a job completes."
       />
     );
   return (
     <div className="space-y-3">
       {data?.produced_at ? (
-        <p className="text-xs text-muted">Produced at {data.produced_at}</p>
+        <p className="text-xs text-muted">
+          Snapshot produced at {new Date(data.produced_at).toLocaleString()}
+        </p>
       ) : null}
       <DataTable
         caption="Source freshness"
