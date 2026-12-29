@@ -17,11 +17,13 @@
 ```bash
 git clone https://github.com/allentv/offtake.git
 cd offtake
+mise install && (cd web && pnpm install && pnpm build)  # control-plane UI bundle
 docker compose up -d
 ```
 
 | Surface | URL |
 |---|---|
+| Control-plane UI (jobs, runs, freshness) | http://localhost:8080/ ([ui.md](ui.md)) |
 | Airflow UI (schedules, run history) | http://localhost:8080/airflow |
 | Docs site | http://localhost:8080/docs/ |
 | RustFS console (object store) | http://localhost:9001 (S3 API: localhost:9000) |

@@ -39,8 +39,10 @@ Layer) are listed in [MVP-SCOPE.md](MVP-SCOPE.md) §4.
 
 ```bash
 git clone https://github.com/allentv/offtake.git && cd offtake
+mise install && (cd web && pnpm install && pnpm build)  # control-plane UI bundle
 docker compose up -d
 docker compose --profile tools run --rm rustfs-init   # one-time: artifact bucket
+# Control UI:  http://localhost:8080/          (docs/ui.md)
 # Airflow UI:  http://localhost:8080/airflow
 # Docs site:   http://localhost:8080/docs/
 # RustFS UI:   http://localhost:9001  (S3 API on :9000)
@@ -94,13 +96,14 @@ Detailed design, data flows, and interface contracts:
 
 ```
 src/offtake/            CLI package (the CI contract + job spec + adapter interface)
-docker-compose.yml      MVP stack: proxy, Airflow + metadata db, dbt runner
+web/                    control-plane UI (Vite + React; see docs/ui.md)
+docker-compose.yml      MVP stack: proxy, ui-api, Airflow + metadata db, dbt runner
 runner/                 dbt runner image (dbt-oss)
 examples/sample_project/  working dbt project + offtake.jobs.yml
 pipelines/reference-ci.sh CI-agnostic reference pipeline
 .githooks/             pre-commit hook — runs lint + tests + type check before each commit
 .woodpecker.yml         Woodpecker CI: lint + tests + type check + compose/Caddy validation + image build
-docs/                   install · architecture · alerting · job-spec
+docs/                   install · architecture · alerting · job-spec · ui
 openspec/               spec-driven change workflow (specs + changes)
 .agents/skills/         AgentSkills for AI coding agents (incl. OpenSpec workflows)
 ```

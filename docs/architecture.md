@@ -29,6 +29,9 @@ flowchart TB
 
     DEV --> PROXY
     CI -->|"offtake ci * (subprocess)"| RUN
+    PROXY -->|"/"| UI["control-plane UI<br/>web/dist (SPA)"]
+    PROXY -->|"/api/"| API["ui-api<br/>python -m offtake.webapi :8081"]
+    API -->|"/api/v1 (Basic auth)"| AF
     PROXY -->|"/airflow/"| AF
     PROXY -->|"/docs/"| DOCS
     AF -->|"dbt build + freshness<br/>run in-container via dbt-oss"| DW
@@ -41,7 +44,8 @@ flowchart TB
 
 | Component | Tech | Role | Port |
 |---|---|---|---|
-| `proxy` | caddy:2-alpine | Single entrypoint: `/airflow/` and `/docs/` (Caddyfile) | 8080 → 80 |
+| `proxy` | caddy:2-alpine | Single entrypoint: `/` (control-plane UI), `/api/`, `/airflow/`, `/docs/` (Caddyfile; see [ui.md](ui.md)) | 8080 → 80 |
+| `ui-api` | built from `runner/Dockerfile` (`python -m offtake.webapi`) | Control-plane JSON API for the UI: job specs, run-history proxy to Airflow, run snapshots (reads `offtake.jobs.yml` + `/workspace/artifacts`) | internal 8081 |
 | `airflow` | derived image (`airflow/Dockerfile`): `apache/airflow:2.10.5` + `dbt-oss` + offtake, LocalExecutor | Scheduling, manual triggers, run history; DAG tasks run dbt in-container; a fixed `offtake` REST API user (env-configured password, `OFFTAKE_AIRFLOW_API_PASSWORD`) is created at startup | internal |
 | `airflow-db` | postgres:16-alpine | Airflow metadata **only** — unrelated to dbt warehouse targets | internal |
 | `runner` | built from `runner/` (`dbt-oss` + offtake) | dbt execution for CI and manual runs — the CI entrypoint; DAG tasks do not use it (they run in `airflow`, D2) | — |
