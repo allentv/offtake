@@ -1,0 +1,35 @@
+import { Navigate, createBrowserRouter, type RouteObject } from "react-router-dom";
+import App from "./App";
+import FreshnessScreen from "../features/freshness/FreshnessScreen";
+import JobsList from "../features/jobs/JobsList";
+import RunsList from "../features/runs/RunsList";
+
+/**
+ * URL-per-screen routes (app-shell spec): deep links and refresh preserve
+ * the screen; route handles feed the area → list → detail breadcrumb.
+ * Detail routes join in tasks 4.2 / 5.2 with their screens.
+ */
+export const routes: RouteObject[] = [
+  {
+    path: "/",
+    element: <App />,
+    children: [
+      { index: true, element: <Navigate to="/jobs" replace /> },
+      {
+        id: "orchestration",
+        handle: { crumb: "Orchestration" },
+        children: [
+          { path: "/jobs", handle: { crumb: "Jobs" }, element: <JobsList /> },
+          { path: "/runs", handle: { crumb: "Runs" }, element: <RunsList /> },
+        ],
+      },
+      {
+        path: "/data-sources",
+        handle: { crumb: "Data sources" },
+        element: <FreshnessScreen />,
+      },
+    ],
+  },
+];
+
+export const router = createBrowserRouter(routes);

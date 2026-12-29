@@ -1,11 +1,79 @@
-/**
- * Placeholder root component — the real app shell (nav, breadcrumb, router,
- * API client) lands in task 3.1.
- */
+import { NavLink, Outlet, useLocation, useMatches } from "react-router-dom";
+
+type NavItem = { to: string; label: string };
+
+const ORCHESTRATION_ITEMS: NavItem[] = [
+  { to: "/jobs", label: "Jobs" },
+  { to: "/runs", label: "Runs" },
+];
+
+const DATA_SOURCES: NavItem = { to: "/data-sources", label: "Data sources" };
+
+function navLinkClass({ isActive }: { isActive: boolean }): string {
+  return isActive
+    ? "block rounded px-2 py-1.5 text-sm font-medium bg-accent/10 text-accent"
+    : "block rounded px-2 py-1.5 text-sm hover:bg-surface-alt";
+}
+
 export default function App() {
+  const { pathname } = useLocation();
+  const matches = useMatches();
+  const crumbs = matches
+    .map((match) => (match.handle as { crumb?: string } | undefined)?.crumb)
+    .filter((crumb): crumb is string => Boolean(crumb));
+  const orchestrationActive = ORCHESTRATION_ITEMS.some(
+    (item) => pathname === item.to || pathname.startsWith(`${item.to}/`),
+  );
+
   return (
-    <main className="p-8">
-      <h1 className="text-2xl font-bold">Offtake</h1>
-    </main>
+    <div className="flex min-h-screen">
+      <aside className="w-56 shrink-0 border-r border-border">
+        <div className="px-4 py-4 text-base font-semibold tracking-tight">Offtake</div>
+        <nav aria-label="Primary" className="flex flex-col gap-3 px-2 pb-4">
+          <div>
+            <div
+              className={`px-2 pb-1 text-xs font-semibold uppercase tracking-wide ${
+                orchestrationActive ? "text-accent" : "text-muted"
+              }`}
+              data-current-area={orchestrationActive ? "true" : "false"}
+            >
+              Orchestration
+            </div>
+            {ORCHESTRATION_ITEMS.map((item) => (
+              <NavLink key={item.to} to={item.to} className={navLinkClass}>
+                {item.label}
+              </NavLink>
+            ))}
+          </div>
+          <div>
+            <NavLink to={DATA_SOURCES.to} className={navLinkClass}>
+              {DATA_SOURCES.label}
+            </NavLink>
+          </div>
+        </nav>
+      </aside>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="border-b border-border px-6 py-3">
+          <nav aria-label="Breadcrumb">
+            <ol className="flex flex-wrap items-center gap-1 text-sm text-muted">
+              {crumbs.map((crumb, index) => (
+                <li key={`${crumb}-${index}`} className="flex items-center gap-1">
+                  {index > 0 ? <span aria-hidden="true">/</span> : null}
+                  <span
+                    className={index === crumbs.length - 1 ? "font-medium text-fg" : undefined}
+                    aria-current={index === crumbs.length - 1 ? "page" : undefined}
+                  >
+                    {crumb}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </nav>
+        </header>
+        <main className="min-w-0 flex-1 px-6 py-5">
+          <Outlet />
+        </main>
+      </div>
+    </div>
   );
 }
