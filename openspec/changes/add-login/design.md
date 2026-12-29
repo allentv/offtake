@@ -26,7 +26,8 @@ session sharing (single `ui-api` process today).
 ## Decisions
 
 **D1 — Enforcement lives in `webapi.route_request`, not Caddy.** An auth
-guard wraps dispatch: exempt `GET /api/health` and `/api/auth/*`, else
+guard wraps dispatch: exempt `GET /api/health`, `GET /api/version`
+(pre-grant pin for `add-dev-proxy`'s doctor), and `/api/auth/*`, else
 require a valid session or raise the 401 envelope. The SPA redirects on
 401. *Alternative:* Caddy `forward_auth` — would put session state in two
 places and still leave the API needing its own check; rejected.

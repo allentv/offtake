@@ -106,10 +106,10 @@ or absent sessions as unauthenticated.
 
 ### Requirement: The UI and API are uniformly protected
 
-Every API route other than health and the authentication routes SHALL
-return the standard 401 error envelope without a valid session, and the SPA
-SHALL send unauthenticated deep links to the login screen rather than
-rendering protected content.
+Every API route other than health, the version pin (`GET /api/version`),
+and the authentication routes SHALL return the standard 401 error
+envelope without a valid session, and the SPA SHALL send unauthenticated
+deep links to the login screen rather than rendering protected content.
 
 #### Scenario: API without a session
 
@@ -120,6 +120,12 @@ rendering protected content.
 
 - **WHEN** a browser URL for a protected screen is opened without a session
 - **THEN** the login screen is shown instead of the screen's data
+
+#### Scenario: Version pin reachable without a session
+
+- **WHEN** `GET /api/version` is requested without a session
+- **THEN** it returns 200 with the stack's version pin, so a pre-grant
+  `offtake doctor` can compare local dbt against the stack
 
 ### Requirement: The authenticated identity is exposed
 
