@@ -346,3 +346,133 @@ def test_dev_identified_build_uploads_under_s3_root(monkeypatch, tmp_path):
 
     assert rc == cli.EXIT_OK
     assert uris == [f"s3://store/root/{proj.name}/dev-allen"]
+
+
+# --- selection recording (add-lineage-blast-radius, design D1/D6) ----------
+
+
+def _state_dir(tmp_path, name="state"):
+    state = tmp_path / name
+    state.mkdir()
+    (state / "manifest.json").write_text("{}")
+    return state
+
+
+def test_state_based_build_records_selection(monkeypatch, tmp_path):
+    import json
+
+    from offtake import lineage
+
+    state = _state_dir(tmp_path)
+    proj = _make_build_project(tmp_path)
+    monkeypatch.setattr(
+        lineage,
+        "_dbt_ls",
+        lambda select, *a, **k: ["model.p.a", "model.p.b"]
+        if select == "state:modified"
+        else ["model.p.a", "model.p.b", "model.p.c"],
+    )
+    _patch(monkeypatch)
+
+    rc = cli.main(["ci", "build", "--project", str(proj), "--state-dir", str(state)])
+
+    assert rc == cli.EXIT_OK
+    payload = json.loads((proj / "target" / "selection.json").read_text())
+    assert payload == {
+        "modified": ["model.p.a", "model.p.b"],
+        "modified_downstream": ["model.p.a", "model.p.b", "model.p.c"],
+    }
+
+
+def test_full_build_records_no_selection(monkeypatch, tmp_path):
+    # Spec: a full build persists no selection — even over a leftover from an
+    # earlier state-based run (target/ is shared).
+    proj = _make_build_project(tmp_path)
+    stale = proj / "target" / "selection.json"
+    stale.write_text('{"modified": ["model.p.stale"]}')
+    _patch(monkeypatch)
+
+    rc = cli.main(
+        ["ci", "build", "--project", str(proj), "--state-dir", str(tmp_path / "no-state")]
+    )
+
+    assert rc == cli.EXIT_OK
+    assert not stale.exists()
+
+
+def test_selection_record_writes_and_exits_zero(monkeypatch, tmp_path):
+    import json
+
+    from offtake import lineage
+
+    state = _state_dir(tmp_path)
+    proj = _make_build_project(tmp_path)
+    monkeypatch.setattr(
+        lineage,
+        "_dbt_ls",
+        lambda select, *a, **k: ["model.p.a"]
+        if select == "state:modified"
+        else ["model.p.a", "model.p.b"],
+    )
+
+    rc = cli.main(
+        ["selection", "record", "--project", str(proj), "--state-dir", str(state)]
+    )
+
+    assert rc == cli.EXIT_OK
+    payload = json.loads((proj / "target" / "selection.json").read_text())
+    assert payload == {
+        "modified": ["model.p.a"],
+        "modified_downstream": ["model.p.a", "model.p.b"],
+    }
+
+
+def test_selection_record_requires_state_dir(monkeypatch, tmp_path):
+    monkeypatch.delenv(cli.STATE_DIR_ENV, raising=False)
+    assert (
+        cli.main(["selection", "record", "--project", str(tmp_path)])
+        == cli.EXIT_CONFIG
+    )
+
+
+def test_selection_record_missing_state_manifest_is_config_error(tmp_path):
+    rc = cli.main(
+        [
+            "selection",
+            "record",
+            "--project",
+            str(tmp_path),
+            "--state-dir",
+            str(tmp_path / "no-state"),
+        ]
+    )
+    assert rc == cli.EXIT_CONFIG
+
+
+def test_selection_record_s3_state_is_config_error(tmp_path):
+    rc = cli.main(
+        [
+            "selection",
+            "record",
+            "--project",
+            str(tmp_path),
+            "--state-dir",
+            "s3://store/prod",
+        ]
+    )
+    assert rc == cli.EXIT_CONFIG
+
+
+def test_selection_record_dbt_failure_is_config_error(monkeypatch, tmp_path):
+    from offtake import lineage
+
+    state = _state_dir(tmp_path)
+    proj = _make_build_project(tmp_path)
+    monkeypatch.setattr(lineage, "_dbt_ls", lambda *a, **k: None)
+
+    rc = cli.main(
+        ["selection", "record", "--project", str(proj), "--state-dir", str(state)]
+    )
+
+    assert rc == cli.EXIT_CONFIG
+    assert not (proj / "target" / "selection.json").exists()

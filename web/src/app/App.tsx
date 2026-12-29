@@ -21,6 +21,7 @@ const ORCHESTRATION_ITEMS: NavItem[] = [
 ];
 
 const DATA_SOURCES: NavItem = { to: "/data-sources", label: "Data sources" };
+const LINEAGE: NavItem = { to: "/lineage", label: "Lineage" };
 
 function navLinkClass({ isActive }: { isActive: boolean }): string {
   // The active tint is accent/10 over white (#e9effd), where accent text
@@ -43,6 +44,10 @@ export default function App() {
   const orchestrationActive = ORCHESTRATION_ITEMS.some(
     (item) => pathname === item.to || pathname.startsWith(`${item.to}/`),
   );
+  // One area (Data sources → Freshness / Lineage): the area link reads
+  // active on either screen while the NavLink match keeps aria-current on
+  // the exact screen (app-shell spec: nav marks the current area).
+  const dataSourcesActive = pathname === DATA_SOURCES.to || pathname === LINEAGE.to;
   // The deepest matched crumb names the page: the area for lists, the record
   // for detail screens; an unmatched path falls back to the brand alone.
   const pageTitle = crumbs[crumbs.length - 1]?.label;
@@ -77,8 +82,15 @@ export default function App() {
             ))}
           </div>
           <div>
-            <NavLink to={DATA_SOURCES.to} className={navLinkClass}>
+            <NavLink
+              to={DATA_SOURCES.to}
+              className={navLinkClass({ isActive: dataSourcesActive })}
+              data-current-area={dataSourcesActive ? "true" : "false"}
+            >
               {DATA_SOURCES.label}
+            </NavLink>
+            <NavLink to={LINEAGE.to} className={navLinkClass}>
+              {LINEAGE.label}
             </NavLink>
           </div>
           <div className="border-t border-border pt-3">
@@ -105,8 +117,15 @@ export default function App() {
                 {item.label}
               </NavLink>
             ))}
-            <NavLink to={DATA_SOURCES.to} className={navLinkClass}>
+            <NavLink
+              to={DATA_SOURCES.to}
+              className={navLinkClass({ isActive: dataSourcesActive })}
+              data-current-area={dataSourcesActive ? "true" : "false"}
+            >
               {DATA_SOURCES.label}
+            </NavLink>
+            <NavLink to={LINEAGE.to} className={navLinkClass}>
+              {LINEAGE.label}
             </NavLink>
             {/* Docs are served by the proxy, not a route: a plain anchor
                 keeps the full page load. */}

@@ -18,6 +18,7 @@ Data sources) with an area → list → detail breadcrumb.
 | Run history | `/runs` | `GET /api/runs` |
 | Run detail | `/runs/{run_id}` | run, node results, step logs, artifact links |
 | Freshness | `/data-sources` | `GET /api/freshness` |
+| Lineage | `/lineage[?node=…&run=…]` | `GET /api/lineage`, run-scoped `GET /api/runs/{run_id}/blast-radius`, overlay from `GET /api/runs/{run_id}/results` |
 | Docs site | `/docs/` | static files (not part of the SPA) |
 
 Run states render with dbt Cloud's status names — Queued, Starting, Running,
@@ -51,6 +52,23 @@ The API is JSON with a uniform error envelope
 | `GET /api/runs/{run_id}/results` | node results + step logs from the run snapshot (`results: null` when no snapshot yet) |
 | `GET /api/runs/{run_id}/artifacts/{name}` | `manifest.json` / `run_results.json` download (allowlisted) |
 | `GET /api/freshness` | latest freshness snapshot + `produced_at` |
+| `GET /api/lineage` | stripped lineage graph (newest run snapshot's `manifest.json`, else the artifact store's `prod` manifest); 404 envelope when neither exists |
+| `GET /api/runs/{run_id}/blast-radius` | `{modified, downstream}` from the run's persisted `selection.json` + manifest closure; 404 envelope when the run recorded no selection |
+
+Example payloads (kept in sync with `tests/test_webapi_lineage.py`):
+
+`GET /api/lineage`:
+
+```json
+{"nodes": [{"id": "model.proj.orders", "resource_type": "model", "name": "orders", "path": "models/orders.sql", "materialization": "table", "description": "Order facts."}],
+ "edges": [["source.proj.raw.orders", "model.proj.orders"], ["model.proj.orders", "model.proj.customers"]]}
+```
+
+`GET /api/runs/{run_id}/blast-radius`:
+
+```json
+{"modified": ["model.proj.orders"], "downstream": ["model.proj.customers", "exposure.proj.dashboard"]}
+```
 
 ## Services and environment variables
 

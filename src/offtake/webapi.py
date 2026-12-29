@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from . import lineage
+from .cli import _project_identity
 from .jobspec import Job, JobSpecError, load_job_spec
 from .orchestrators.airflow import AirflowAdapter, find_run, list_run_steps, list_runs
 from .snapshot import (
@@ -273,6 +275,29 @@ def _run_artifact(run_id: str, name: str, mount: Path) -> tuple[int, Json]:
     return 200, ArtifactPayload(content, name)
 
 
+def _lineage_graph(mount: Path) -> tuple[int, Json]:
+    """``GET /api/lineage`` — stripped graph, newest snapshot manifest first (D2)."""
+    project = _project_identity(Path(os.environ.get(PROJECT_DIR_ENV, ".")))
+    manifest = lineage.find_manifest(mount, project)
+    if manifest is None:
+        raise ApiError(404, "not_found", "no lineage manifest available")
+    payload = lineage.graph_payload(manifest)
+    if payload is None:
+        raise ApiError(404, "not_found", "lineage manifest unreadable")
+    return 200, payload
+
+
+def _blast_radius(run_id: str, mount: Path) -> tuple[int, Json]:
+    """``GET /api/runs/{run_id}/blast-radius`` — the run's persisted selection (D2)."""
+    snapshot = find_run_snapshot(run_id, mount)
+    if snapshot is None:
+        raise ApiError(404, "not_found", f"no snapshot for run: {run_id!r}")
+    payload = lineage.blast_radius(snapshot)
+    if payload is None:
+        raise ApiError(404, "not_found", f"no blast radius for run: {run_id!r}")
+    return 200, payload
+
+
 def _freshness(mount: Path) -> tuple[int, Json]:
     """Latest freshness snapshot + when it was produced (design D3/D4)."""
     snapshot = find_freshness_snapshot(mount)
@@ -311,6 +336,10 @@ def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tup
         _require_method(method, "GET", path)
         return _freshness(mount)
 
+    if path == "/api/lineage":
+        _require_method(method, "GET", path)
+        return _lineage_graph(mount)
+
     if segments[:2] == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
         _require_method(method, "POST", path)
         return _trigger_job(unquote(segments[2]), jobs_file)
@@ -323,6 +352,9 @@ def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tup
         if len(segments) == 4 and segments[3] == "results":
             _require_method(method, "GET", path)
             return _run_results(unquote(segments[2]), mount)
+        if len(segments) == 4 and segments[3] == "blast-radius":
+            _require_method(method, "GET", path)
+            return _blast_radius(unquote(segments[2]), mount)
         if len(segments) == 5 and segments[3] == "artifacts":
             _require_method(method, "GET", path)
             return _run_artifact(unquote(segments[2]), unquote(segments[4]), mount)

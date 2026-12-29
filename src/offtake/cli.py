@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from offtake import __version__, artifacts, profiles
+from offtake import __version__, artifacts, lineage, profiles
 
 EXIT_OK = 0
 EXIT_DBT_FAIL = 1
@@ -122,12 +122,24 @@ def cmd_ci_build(args: argparse.Namespace) -> int:
     if has_state:
         cmd += ["--defer", "--state", str(state_dir)]
         select = select or "state:modified+"
-    elif not select:
-        print(
-            f"offtake: no prod manifest at {state_dir} — state comparison "
-            "unavailable, building all models",
-            file=sys.stderr,
+        # Record dbt's own state diff for the blast-radius overlay (D1);
+        # best-effort — a failure only loses the overlay, never the build.
+        lineage.record_selection(
+            Path(args.project).resolve(),
+            Path(state_dir),
+            profiles_dir=Path(args.profiles_dir).resolve() if args.profiles_dir else None,
+            target=args.target,
         )
+    else:
+        # Full build records nothing (spec): clear a leftover selection from
+        # an earlier state-based run — target/ is shared across runs.
+        (Path(args.project) / "target" / lineage.SELECTION_FILE).unlink(missing_ok=True)
+        if not select:
+            print(
+                f"offtake: no prod manifest at {state_dir} — state comparison "
+                "unavailable, building all models",
+                file=sys.stderr,
+            )
 
     if select:
         cmd += ["--select", select]
@@ -284,6 +296,40 @@ def cmd_docs_build(args: argparse.Namespace) -> int:
     return EXIT_OK if rc == 0 else EXIT_DBT_FAIL
 
 
+def cmd_selection_record(args: argparse.Namespace) -> int:
+    """``offtake selection record`` — persist state:modified[+] as selection.json.
+
+    Exit contract per design D6: 0 when the file was written, 2 on
+    configuration errors (no/s3 state dir, missing dbt binary, dbt parse
+    failure). The DAG chains it ahead of the build with ``;`` so no outcome
+    of this best-effort step can gate the build itself.
+    """
+    raw = args.state_dir
+    if not raw:
+        print(
+            f"offtake: selection record requires --state-dir (env: {STATE_DIR_ENV})",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    if artifacts.is_s3_uri(str(raw)):
+        print(
+            "offtake: selection record requires a local state dir "
+            "(s3:// state is fetched only by `ci build`)",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    recorded = lineage.record_selection(
+        Path(args.project).resolve(),
+        Path(raw),
+        profiles_dir=Path(args.profiles_dir).resolve() if args.profiles_dir else None,
+        target=args.target,
+    )
+    if not recorded:
+        print("offtake: selection not recorded (see warnings above)", file=sys.stderr)
+        return EXIT_CONFIG
+    return EXIT_OK
+
+
 def _add_project_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--project",
@@ -391,6 +437,22 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"s3:// root (default: {artifacts.ARTIFACTS_ROOT_ENV})",
     )
     ensure.set_defaults(func=cmd_artifacts_ensure)
+
+    selection = sub.add_parser(
+        "selection", help="state-selection commands (lineage blast radius)",
+    )
+    selection_sub = selection.add_subparsers(dest="selection_command", required=True)
+    record = selection_sub.add_parser(
+        "record",
+        help="record state:modified[+] into target/selection.json (exit 2 on config errors)",
+    )
+    _add_project_args(record)
+    record.add_argument(
+        "--state-dir",
+        default=os.environ.get(STATE_DIR_ENV),
+        help=f"directory holding prod manifest.json (env: {STATE_DIR_ENV})",
+    )
+    record.set_defaults(func=cmd_selection_record)
 
     docs = sub.add_parser("docs", help="documentation site")
     docs_sub = docs.add_subparsers(dest="docs_command", required=True)

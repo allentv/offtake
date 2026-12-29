@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { apiGet } from "./api";
+import { ApiError, apiGet } from "./api";
 
 /**
  * Shared auto-refresh cadence for the run list, so every screen that polls
@@ -19,6 +19,10 @@ export interface UseApiOptions {
 export interface ApiState<T> {
   data: T | null;
   error: string | null;
+  /** HTTP status of the failed request (an ApiError); null without a failure
+   *  or for a non-HTTP failure — lets a screen tell "not there yet" (404 →
+   *  empty state) apart from "broken" (→ ErrorNotice + retry). */
+  errorStatus: number | null;
   loading: boolean;
   /** Epoch ms of the last successful fetch; null until one succeeds. */
   updatedAt: number | null;
@@ -38,6 +42,7 @@ export function useApi<T>(
   const [state, setState] = useState<ApiState<T>>({
     data: null,
     error: null,
+    errorStatus: null,
     loading: true,
     updatedAt: null,
   });
@@ -51,7 +56,14 @@ export function useApi<T>(
       }
       apiGet<T>(path)
         .then((data) => {
-          if (active) setState({ data, error: null, loading: false, updatedAt: Date.now() });
+          if (active)
+            setState({
+              data,
+              error: null,
+              errorStatus: null,
+              loading: false,
+              updatedAt: Date.now(),
+            });
         })
         .catch((error: unknown) => {
           if (active) {
@@ -61,6 +73,7 @@ export function useApi<T>(
               // nothing to keep.
               data: background ? current.data : null,
               error: error instanceof Error ? error.message : String(error),
+              errorStatus: error instanceof ApiError ? error.status : null,
               loading: false,
               updatedAt: current.updatedAt,
             }));

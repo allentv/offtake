@@ -4,8 +4,9 @@ import { DataTable, type Column } from "../../app/DataTable";
 import { EmptyState } from "../../app/EmptyState";
 import { ErrorNotice } from "../../app/ErrorNotice";
 import { StatusChip, type RunStatus } from "../../app/StatusChip";
-import { apiPost } from "../../app/api";
+import { apiGet, apiPost, lineageApi } from "../../app/api";
 import { RUN_REFRESH_MS, useApi } from "../../app/useApi";
+import type { BlastRadius } from "../lineage/types";
 import { LogView, type LogMode } from "./LogView";
 import { formatDuration, formatTimestamp, formatTrigger, runSlug } from "./format";
 import type { RunRow } from "./RunsList";
@@ -33,7 +34,7 @@ export interface StepRow {
   start_date: string | null;
 }
 
-type Outcome = "Success" | "Failure" | "Warning" | "Skipped";
+export type Outcome = "Success" | "Failure" | "Warning" | "Skipped";
 
 /** dbt run_results status → node-results facet (unknown status → Failure). */
 const OUTCOME_BY_STATUS: Record<string, Outcome> = {
@@ -50,6 +51,16 @@ const OUTCOME_CLASSES: Record<Outcome, string> = {
   Failure: "bg-red-100 text-red-700 ring-red-300",
   Warning: "bg-amber-100 text-amber-700 ring-amber-300",
   Skipped: "bg-zinc-100 text-zinc-600 ring-zinc-300",
+};
+
+/** The same outcome palette for SVG, which cannot use `bg-*` (fill only).
+ *  Owned here so the outcome vocabulary and colors have exactly one home —
+ *  the lineage screen's run overlay imports it. */
+export const OUTCOME_SVG: Record<Outcome, { pill: string; text: string }> = {
+  Success: { pill: "fill-green-100", text: "fill-green-700" },
+  Failure: { pill: "fill-red-100", text: "fill-red-700" },
+  Warning: { pill: "fill-amber-100", text: "fill-amber-700" },
+  Skipped: { pill: "fill-zinc-100", text: "fill-zinc-600" },
 };
 
 /** Run states worth polling (F5); terminal runs load once and stay quiet. */
@@ -76,7 +87,7 @@ const STEP_COLUMNS: Column<StepRow>[] = [
 ];
 
 /** Status → facet, with the unknown-status → Failure fallback in one place. */
-function nodeOutcome(entry: NodeResult): Outcome {
+export function nodeOutcome(entry: NodeResult): Outcome {
   return OUTCOME_BY_STATUS[entry.status.toLowerCase()] ?? "Failure";
 }
 
@@ -216,6 +227,25 @@ export default function RunDetail() {
   const [submitting, setSubmitting] = useState(false);
   const [rerunError, setRerunError] = useState<string | null>(null);
   const [expandedResult, setExpandedResult] = useState<string | null>(null);
+  // One probe per run: 200 → the run recorded a state selection and earns
+  // the blast-radius entry point; 404 (or any failure) hides it — no third
+  // endpoint (run-monitoring spec: runs without a selection show none).
+  const [hasBlastRadius, setHasBlastRadius] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setHasBlastRadius(false);
+    if (!runId) return;
+    apiGet<BlastRadius>(lineageApi.blastRadius(runId))
+      .then(() => {
+        if (active) setHasBlastRadius(true);
+      })
+      .catch(() => {
+        // Not found (no selection) or unreachable: no action to show.
+      });
+    return () => {
+      active = false;
+    };
+  }, [runId]);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   // Focus Cancel when the confirm opens and return focus to the Rerun
@@ -421,6 +451,14 @@ export default function RunDetail() {
               {submitting ? "Rerunning…" : "Rerun"}
             </button>
           )}
+          {hasBlastRadius && runId ? (
+            <Link
+              to={`/lineage?run=${encodeURIComponent(runId)}`}
+              className="rounded border border-border px-3 py-1 text-sm font-medium hover:bg-surface-alt"
+            >
+              Blast radius
+            </Link>
+          ) : null}
           {rerunError ? (
             <ErrorNotice
               title="Couldn’t rerun:"

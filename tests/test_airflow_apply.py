@@ -50,12 +50,18 @@ def test_apply_build_command_is_state_compare_against_prod():
     tasks, _ = _render_apply()
     command = tasks["build"].bash_command
     assert command is not None
-    assert command.startswith("dbt build ")
-    assert "--select state:modified+" in command
-    assert "--defer" in command.split()
-    assert "--state /tmp/offtake-prod-state/" in command  # filled by fetch step
-    assert "--target prod" in command
-    assert "--project-dir /workspace/project" in command
+    record, build = command.split(" ; ", 1)
+    # selection recording chains ahead of the build (add-lineage-blast-radius
+    # task 1.4) against the same state dir the build compares against
+    assert record.startswith("offtake selection record ")
+    assert "--state-dir /tmp/offtake-prod-state/" in record
+    assert "--target prod" in record
+    assert build.startswith("dbt build ")
+    assert "--select state:modified+" in build
+    assert "--defer" in build.split()
+    assert "--state /tmp/offtake-prod-state/" in build  # filled by fetch step
+    assert "--target prod" in build
+    assert "--project-dir /workspace/project" in build
 
 
 def test_apply_build_passes_full_refresh_only_when_configured():

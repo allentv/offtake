@@ -1,0 +1,13 @@
+version: 2
+
+# One BI consumer downstream of my_second_dbt_model so the lineage screen's
+# blast radius reaches past the models to what the business actually reads.
+exposures:
+  - name: executive_dashboard
+    type: dashboard
+    description: Sample dashboard built on the second model's output.
+    depends_on:
+      - ref("my_second_dbt_model")
+    owner:
+      name: Offtake sample
+      email: sample@example.com

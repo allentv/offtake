@@ -3,6 +3,7 @@ import App from "./App";
 import FreshnessScreen from "../features/freshness/FreshnessScreen";
 import JobsList from "../features/jobs/JobsList";
 import { jobDetailRoutes } from "../features/jobs/routes";
+import { lineageRoutes } from "../features/lineage/routes";
 import RunsList from "../features/runs/RunsList";
 import { runDetailRoutes } from "../features/runs/routes";
 
@@ -35,6 +36,7 @@ export const routes: RouteObject[] = [
         handle: { crumb: "Data sources" },
         element: <FreshnessScreen />,
       },
+      ...lineageRoutes,
     ],
   },
 ];

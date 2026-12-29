@@ -32,6 +32,38 @@ offtake ci run --project <dir> --pr 42
 Different PRs run concurrently without collision; the same PR re-runs rebuild
 the same schema (idempotent overwrite).
 
+## Blast radius (selection persistence)
+
+Every state-based build records dbt's own state diff next to its target
+artifacts, so the control plane can answer "what will this PR break?" without
+re-deriving it:
+
+1. when a prod manifest is available, `offtake ci build` / `offtake ci run`
+   run `dbt ls --select state:modified` and `state:modified+` against the same
+   `--state` dir the build uses, writing `target/selection.json` as
+   `{"modified": [unique ids…], "modified_downstream": [unique ids…]}`;
+2. the run's finalization snapshot copies `selection.json` alongside
+   `manifest.json` / `run_results.json`;
+3. `GET /api/runs/{run_id}/blast-radius` and the Lineage screen read that
+   file (`docs/ui.md`).
+
+Recording is best-effort: a failing `dbt ls` logs a warning and the build
+proceeds — the run then simply has no blast radius. A full build (no state
+manifest) records nothing. Inside Airflow the same recording runs through the
+state-carrying bash commands, which chain `offtake selection record` ahead of
+`dbt build` with the build's own state dir:
+
+```bash
+offtake selection record --project <dir> --state-dir <prod manifest dir>
+# 0 → target/selection.json written · 2 → config error (no/s3 state dir, missing dbt)
+```
+
+Because the selection *is* dbt's `state:modified` answer, dbt's own
+[state-comparison caveats](https://docs.getdbt.com/reference/node-selection/state-comparison-caveats)
+apply verbatim — `var`/`env_var` changes and formatting-only edits may not
+register as modified. The UI never claims more accuracy than the build it
+describes.
+
 ## Cleanup on merge/close
 
 ```bash

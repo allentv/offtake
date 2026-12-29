@@ -46,3 +46,14 @@ export function apiGet<T>(path: string): Promise<T> {
 export function apiPost<T>(path: string): Promise<T> {
   return send("POST", path);
 }
+
+/**
+ * Lineage endpoints (add-lineage-blast-radius, design D2): the one place
+ * holding these paths — including run-id encoding — for the lineage screen
+ * and the run-detail blast-radius probe.
+ */
+export const lineageApi = {
+  graph: "/api/lineage",
+  blastRadius: (runId: string) => `/api/runs/${encodeURIComponent(runId)}/blast-radius`,
+  results: (runId: string) => `/api/runs/${encodeURIComponent(runId)}/results`,
+} as const;

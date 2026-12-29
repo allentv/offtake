@@ -346,10 +346,36 @@ def _usable_state_dir(project: Path) -> Path | None:
     return candidate if (candidate / "manifest.json").is_file() else None
 
 
+def _selection_record_command(project: str, profiles: str, state: Path, target: str) -> str:
+    """``offtake selection record`` — persist the state diff for the blast radius.
+
+    Chain separator is ``;`` on purpose: recording is best-effort (design
+    D1), so its outcome must never gate the build chained after it — the
+    build's own exit code stays the task's exit code either way.
+    """
+    record = shlex.join(
+        [
+            "offtake",
+            "selection",
+            "record",
+            "--project",
+            project,
+            "--profiles-dir",
+            profiles,
+            "--state-dir",
+            str(state),
+            "--target",
+            target,
+        ]
+    )
+    return f"{record} ; "
+
+
 def _build_command(job: Job, project: str, profiles: str) -> str:
     """``dbt build`` carrying exactly the job's configured arguments."""
     args = ["dbt", "build", "--project-dir", project, "--profiles-dir", profiles]
     args += job.dbt_args()
+    record = ""
     if job.defer:
         # job-spec contract: the adapter must also pass --state (docs/job-spec.md).
         state = _usable_state_dir(Path(project))
@@ -363,7 +389,9 @@ def _build_command(job: Job, project: str, profiles: str) -> str:
         else:
             pos = args.index("--defer") + 1
             args[pos:pos] = ["--state", str(state)]
-    return shlex.join(args)
+            # State-aware build: record the same state dir the build uses.
+            record = _selection_record_command(project, profiles, state, job.target)
+    return record + shlex.join(args)
 
 
 def _apply_command(job: Job, project: str, profiles: str) -> str:
@@ -373,6 +401,7 @@ def _apply_command(job: Job, project: str, profiles: str) -> str:
     (docs/job-spec.md); ``full_refresh`` passes through as job config.
     The ``--state`` dir is filled by the upstream ``fetch_prod_state`` task.
     """
+    state = _apply_state_dir(Path(project))
     args = [
         "dbt",
         "build",
@@ -384,13 +413,15 @@ def _apply_command(job: Job, project: str, profiles: str) -> str:
         "state:modified+",
         "--defer",
         "--state",
-        str(_apply_state_dir(Path(project))),
+        str(state),
         "--target",
         "prod",
     ]
     if job.full_refresh:
         args.append("--full-refresh")
-    return shlex.join(args)
+    # State-carrying apply: record the selection with the same --state dir
+    # the build compares against (the upstream fetch task materializes it).
+    return _selection_record_command(project, profiles, state, job.target) + shlex.join(args)
 
 
 def _fetch_prod_state_callable(project: str) -> Callable[..., None]:

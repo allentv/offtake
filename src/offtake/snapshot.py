@@ -3,8 +3,9 @@
 ``target/`` in the mounted project is last-writer-wins across concurrent
 runs, so every run copies its own results at finalization: the render layer
 appends a snapshot task (``trigger_rule: all_done``) that lands the run's
-``run_results.json``, ``manifest.json``, optional ``freshness.json``, and the
-Airflow step logs under ``<mount>/runs/<dag_id>/<run_id>/``.
+``run_results.json``, ``manifest.json``, optional ``freshness.json``,
+optional ``selection.json`` (state-based builds, add-lineage-blast-radius),
+and the Airflow step logs under ``<mount>/runs/<dag_id>/<run_id>/``.
 
 The destination is the local artifacts bind mount
 (``/workspace/artifacts``) — independent of ``$OFFTAKE_ARTIFACTS_ROOT``,
@@ -26,6 +27,9 @@ DEFAULT_LOGS_ROOT = Path("/opt/airflow/logs")
 
 RESULT_FILES = ("run_results.json", "manifest.json")
 FRESHNESS_FILE = "freshness.json"
+# State-based selection overlay (add-lineage-blast-radius, D6): copied when
+# present — a full build simply has no selection file to snapshot.
+SELECTION_FILE = "selection.json"
 
 
 def find_run_snapshot(run_id: str, mount: Path = ARTIFACTS_MOUNT) -> Path | None:
@@ -99,7 +103,7 @@ def snapshot_run(
     dest.mkdir(parents=True, exist_ok=True)
 
     target = Path(project_dir) / "target"
-    names = list(RESULT_FILES)
+    names = [*RESULT_FILES, SELECTION_FILE]
     if freshness:
         names.append(FRESHNESS_FILE)
     for name in names:

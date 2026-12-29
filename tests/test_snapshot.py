@@ -78,6 +78,28 @@ def test_missing_optional_files_tolerated(tmp_path: Path):
     assert list(dest.iterdir()) == []
 
 
+def test_snapshot_copies_selection_when_present(tmp_path: Path):
+    body = '{"modified": ["model.p.a"], "modified_downstream": ["model.p.a", "model.p.b"]}'
+    project = _project_with(tmp_path, {"selection.json": body})
+
+    dest = snapshot_run(
+        project, dag_id=DAG, run_id=RUN, mount=tmp_path / "mount"
+    )
+
+    assert (dest / "selection.json").read_text() == body
+
+
+def test_snapshot_without_selection_succeeds(tmp_path: Path):
+    # Full build: no selection.json in target/ — the snapshot just skips it.
+    project = _project_with(tmp_path, {"manifest.json": '{"nodes": {}}'})
+
+    dest = snapshot_run(
+        project, dag_id=DAG, run_id=RUN, mount=tmp_path / "mount"
+    )
+
+    assert not (dest / "selection.json").exists()
+
+
 def test_stale_freshness_file_excluded_for_non_freshness_jobs(tmp_path: Path):
     # target/ is shared: a non-freshness run must not snapshot another run's
     # leftover freshness.json.

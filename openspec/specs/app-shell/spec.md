@@ -13,9 +13,9 @@ analytics engineer can transfer muscle memory from dbt Cloud unchanged.
 
 The UI SHALL present a persistent left navigation, visible on every screen,
 linking the top-level areas (Orchestration → Jobs, Orchestration → Runs,
-Data sources), and SHALL indicate the current location with both a
-highlighted nav entry and a breadcrumb following the area → list → detail
-hierarchy.
+Data sources → Freshness, Data sources → Lineage), and SHALL indicate the
+current location with both a highlighted nav entry and a breadcrumb
+following the area → list → detail hierarchy.
 
 #### Scenario: Navigate between areas from any screen
 
@@ -29,6 +29,13 @@ hierarchy.
 - **WHEN** a browser URL pointing directly at a run detail page is loaded or
   reloaded
 - **THEN** the same run detail screen renders with the navigation intact
+
+#### Scenario: Lineage reachable from the nav on any screen
+
+- **WHEN** a user selects Lineage under Data sources in the left navigation
+  from any screen
+- **THEN** the lineage screen is displayed
+- AND the nav marks Data sources as the current area
 
 ### Requirement: Run states use dbt Cloud's status vocabulary
 

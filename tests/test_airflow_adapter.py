@@ -268,8 +268,13 @@ def test_render_defer_passes_state_when_manifest_available(tmp_path, monkeypatch
     command = render_dag(Job(name="n", defer=True), "p").tasks[0].bash_command
 
     assert command is not None
-    assert "--defer" in command.split()
-    assert str(state) in command.split()
+    record, build = command.split(" ; ", 1)
+    # state-aware build: the selection is recorded with the build's own state
+    assert record.startswith("offtake selection record ")
+    assert str(state) in record.split()
+    assert build.startswith("dbt build ")
+    assert "--defer" in build.split()
+    assert str(state) in build.split()
 
 
 def test_render_defer_degrades_without_manifest(tmp_path, monkeypatch, caplog):
@@ -279,6 +284,7 @@ def test_render_defer_degrades_without_manifest(tmp_path, monkeypatch, caplog):
 
     assert command is not None
     assert "--defer" not in command.split()
+    assert "selection record" not in command  # no state -> nothing to record
     assert any("building without --defer" in r.getMessage() for r in _warnings(caplog))
 
 
