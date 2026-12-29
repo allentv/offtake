@@ -51,6 +51,16 @@ services:
       AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
       # Alerting (D4/D6): channel + SMTP passthrough, job retry count.
       OFFTAKE_JOB_RETRIES: ${OFFTAKE_JOB_RETRIES:-1}
+      # Apply jobs (design D3): object-store access for reading the prod
+      # manifest before a state-compare build and publishing the new one
+      # after success — apply cannot run without it.
+      OFFTAKE_ARTIFACTS_ROOT: s3://offtake-artifacts
+      AWS_ENDPOINT_URL: http://rustfs:9000
+      AWS_ACCESS_KEY_ID: ${OFFTAKE_RUSTFS_ACCESS_KEY:-offtake}
+      AWS_SECRET_ACCESS_KEY: ${OFFTAKE_RUSTFS_SECRET_KEY:-offtake-secret}
+      # Apply queue (design D4): deployment-level slot count for the
+      # offtake_prod_apply pool (1 = one prod write at a time).
+      OFFTAKE_APPLY_POOL_SLOTS: ${OFFTAKE_APPLY_POOL_SLOTS:-1}
       # Warehouse path for the sample profile (same value the runner sets) —
       # without it dbt writes a relative DuckDB file outside the mount.
       OFFTAKE_DUCKDB_PATH: /workspace/warehouse/offtake.duckdb
@@ -67,6 +77,8 @@ services:
     depends_on:
       airflow-db:
         condition: service_healthy
+      rustfs: # apply reads/writes prod state through the object store (D3)
+        condition: service_started
     volumes:
       - ./dags:/opt/airflow/dags
       # Not :ro — DAG tasks run dbt here and write target/ and logs/.

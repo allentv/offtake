@@ -64,7 +64,10 @@ package). No third image to build or pin.
 ### D3: Endpoints mirror the screens, not the database
 
 - `GET /api/jobs` — job specs parsed via `offtake.jobspec` (name, schedule,
-  dbt args, freshness/docs_refresh, environment label).
+  dbt args, freshness/docs_refresh, the `apply` marker, environment label).
+  The environment label derives from the job's target: job-spec validation
+  guarantees `target: prod` ⇔ `apply: true`, so apply jobs are the prod
+  environment and everything else is dev/CI.
 - `GET /api/runs?job=` / `GET /api/runs/{run_id}` — run list/detail
   proxied from Airflow's REST API (`/api/v1/dags/.../dagRuns`), states
   mapped per D5. The `OrchestratorAdapter` protocol is **not** extended:
@@ -76,6 +79,10 @@ package). No third image to build or pin.
   the returned run id is the response body.
 - `GET /api/runs/{run_id}/results` — per-node dbt results and step logs
   from the snapshot described in D4.
+- `GET /api/runs/{run_id}/artifacts/{name}` — serves one snapshot artifact
+  (`manifest.json` / `run_results.json`, allowlisted names only) as a
+  download; this is what the run detail's artifact links (run-monitoring
+  spec) point at, read from the same D4 snapshot.
 - `GET /api/freshness` — latest `freshness.json` snapshot with its
   produced-at timestamp (D4).
 
@@ -86,17 +93,23 @@ and freshness screens need per-run copies. The DAG render layer (owned by
 `add-scheduling-alerting`, extended additively here) gains a finalization
 step that copies `target/run_results.json`, `manifest.json` (when present),
 `freshness.json` (freshness jobs), and the step logs to
-`/workspace/artifacts/runs/<dag_id>/<run_id>/` — the existing D7 volume,
-no new mount. Runs whose snapshot is missing (pre-upgrade runs) degrade to
+`/workspace/artifacts/runs/<dag_id>/<run_id>/` — the existing bind mount,
+no new one. That path is the local artifacts volume, independent of
+`OFFTAKE_ARTIFACTS_ROOT`, which the airflow service now points at
+`s3://offtake-artifacts` (the apply feature wired the object-store env in).
+Runs whose snapshot is missing (pre-upgrade runs) degrade to
 run detail without the node-results table (empty-state per app-shell spec),
 never an error.
 
 - **Why a copy step over reading `target/` directly:** `target/` is
   last-writer-wins and shared across concurrent runs; snapshots make run
   history immutable and cheap to serve.
-- **Alternative rejected:** pushing snapshots to the S3 artifact store —
-  needs AWS creds in the airflow service (deliberately not wired); bind
-  mount is enough for the compose MVP.
+- **Alternative rejected:** pushing snapshots to the S3 artifact store.
+  AWS creds *are* now wired into the airflow service (the apply feature
+  reversed that omission), but snapshots stay on the bind mount anyway:
+  per-run bulk copies belong beside the run logs, the D7 store stays
+  reserved for the state keys CI and apply compare against, and an
+  unpruned per-run copy stream would grow the object store.
 
 ### D5: State mapping and vocabulary live in one module
 

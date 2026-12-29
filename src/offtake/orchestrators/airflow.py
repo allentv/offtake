@@ -25,6 +25,8 @@ import json
 import logging
 import os
 import shlex
+import shutil
+import tempfile
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -45,6 +47,14 @@ API_USER_DEFAULT = "offtake"
 API_PASSWORD_ENV = "OFFTAKE_AIRFLOW_API_PASSWORD"
 JOB_RETRIES_ENV = "OFFTAKE_JOB_RETRIES"
 JOB_RETRIES_DEFAULT = 1
+
+# Apply queue (design D3/D4): the single-slot pool serializing prod writes.
+# Slot count is deployment-level (compose env), like OFFTAKE_JOB_RETRIES.
+APPLY_POOL_NAME = "offtake_prod_apply"
+APPLY_POOL_ENV = "OFFTAKE_APPLY_POOL_SLOTS"
+APPLY_POOL_SLOTS_DEFAULT = 1
+PROD_STATE_FETCH_TASK = "fetch_prod_state"
+PROD_STATE_PUBLISH_TASK = "publish_prod_state"
 
 # Static DAG start: runs schedule from "now" forward only, with catchup off
 # (Airflow 2.10's core.catchup_by_default is True, so a nightly cron would
@@ -70,6 +80,7 @@ _JOB_FIELDS = (
     "defer",
     "freshness",
     "docs_refresh",
+    "apply",
 )
 
 
@@ -201,6 +212,8 @@ class TaskDefinition:
     trigger_rule: str = "all_success"
     upstream: tuple[str, ...] = ()
     on_failure_callback: Callable[..., None] = alerts.failure_callback
+    pool: str | None = None  # apply tasks only: the serialized prod-write slot
+    priority_weight: int | None = None  # apply tasks only: pool slot order (see render_dag)
 
 
 @dataclass(frozen=True)
@@ -213,6 +226,67 @@ class DagDefinition:
     tasks: tuple[TaskDefinition, ...]
     start_date: datetime  # Airflow requires it; render sets the static default
     catchup: bool = False  # never backfill: core.catchup_by_default is True
+    pools: tuple[tuple[str, int], ...] = ()  # (name, slots) ensured at build
+
+
+def apply_pool_slots() -> int:
+    """Deployment-level apply-pool slot count (env, default 1 = serialized)."""
+    return int(os.environ.get(APPLY_POOL_ENV, str(APPLY_POOL_SLOTS_DEFAULT)))
+
+
+def _apply_state_dir(project: Path) -> Path:
+    """Local dir the apply fetch step materializes the prod manifest into.
+
+    dbt reads ``--state`` from the filesystem only; the dir is per-container
+    temp space, and applies are serialized by the pool, so one process owns
+    it at a time.
+    """
+    return Path(tempfile.gettempdir()) / "offtake-prod-state" / _project_identity(project)
+
+
+def fetch_prod_state(project_dir: str, state_dir: Path) -> None:
+    """Materialize the current prod manifest for an apply's ``--state`` (D3).
+
+    Reads the D7 prod key from the artifact store (s3 or filesystem root).
+    A missing manifest raises with an actionable message — an apply must
+    never silently degrade to a full build.
+    """
+    root = artifacts.artifacts_root()
+    project = _project_identity(Path(project_dir))
+    if artifacts.is_s3_uri(root):
+        source = artifacts.s3_artifact_prefix(root, project, "prod")
+        try:
+            found = artifacts.fetch_manifest(source, state_dir)
+        except artifacts.ArtifactStoreError as e:
+            raise RuntimeError(f"apply state unavailable: {e}") from e
+    else:
+        manifest = artifacts.artifact_dir(root, project, "prod") / "manifest.json"
+        source = str(manifest)
+        found = manifest.is_file()
+        if found:
+            state_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(manifest, state_dir / "manifest.json")
+    if not found:
+        raise RuntimeError(
+            f"no prod manifest at {source} — seed the prod baseline first "
+            "(full prod build, then `offtake artifacts push --env prod`), "
+            "then re-trigger this apply"
+        )
+
+
+def publish_prod_state(project_dir: str) -> None:
+    """Publish ``target/`` artifacts as the new ``<project>/prod`` baseline (D3).
+
+    What makes last-writer-wins true: the next queued apply's state compare
+    reads this. Rendered only on the success path (``trigger_rule:
+    all_success``), so a failed apply keeps prod's last-good manifest.
+    """
+    root = artifacts.artifacts_root()
+    project = _project_identity(Path(project_dir))
+    for location in artifacts.store_run_artifacts(
+        Path(project_dir) / "target", root, project, "prod"
+    ):
+        _LOG.info("published prod state: %s", location)
 
 
 def _usable_state_dir(project: Path) -> Path | None:
@@ -249,6 +323,47 @@ def _build_command(job: Job, project: str, profiles: str) -> str:
             pos = args.index("--defer") + 1
             args[pos:pos] = ["--state", str(state)]
     return shlex.join(args)
+
+
+def _apply_command(job: Job, project: str, profiles: str) -> str:
+    """The apply build: only nodes changed vs the current prod manifest (D3).
+
+    ``select`` is fixed at ``state:modified+`` for apply jobs
+    (docs/job-spec.md); ``full_refresh`` passes through as job config.
+    The ``--state`` dir is filled by the upstream ``fetch_prod_state`` task.
+    """
+    args = [
+        "dbt",
+        "build",
+        "--project-dir",
+        project,
+        "--profiles-dir",
+        profiles,
+        "--select",
+        "state:modified+",
+        "--defer",
+        "--state",
+        str(_apply_state_dir(Path(project))),
+        "--target",
+        "prod",
+    ]
+    if job.full_refresh:
+        args.append("--full-refresh")
+    return shlex.join(args)
+
+
+def _fetch_prod_state_callable(project: str) -> Callable[..., None]:
+    def _fetch(**_context) -> None:
+        fetch_prod_state(project, _apply_state_dir(Path(project)))
+
+    return _fetch
+
+
+def _publish_prod_state_callable(project: str) -> Callable[..., None]:
+    def _publish(**_context) -> None:
+        publish_prod_state(project)
+
+    return _publish
 
 
 def _freshness_command(job: Job, project: str, profiles: str) -> str:
@@ -333,8 +448,23 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
     Env is read at render time (i.e. at Airflow's DAG re-parse):
     ``OFFTAKE_JOB_RETRIES`` feeds ``default_args`` (design D6),
     ``OFFTAKE_ALERT_EMAIL`` wires Airflow-native failure email (design D4,
-    via ``default_args['email']`` — ``email_on_failure`` defaults on), and
-    ``OFFTAKE_PROFILES_DIR`` mirrors the CLI's profiles resolution.
+    via ``default_args['email']`` — ``email_on_failure`` defaults on),
+    ``OFFTAKE_PROFILES_DIR`` mirrors the CLI's profiles resolution, and
+    ``OFFTAKE_APPLY_POOL_SLOTS`` sizes the apply pool (design D4).
+
+    Apply jobs (``apply: true``) render the serialized prod-write chain —
+    fetch prod state → state-compare build → publish new prod manifest —
+    with every task on the single-slot pool. Non-apply jobs render exactly
+    as before, with no pool.
+
+    Pool slot order is made explicit with priority weights (design D4's
+    documented fallback — acceptance showed plain pool scheduling let the
+    *next* run's fetch slip in before the current run's publish, so the
+    second apply compared against a stale baseline): ``publish > build >
+    fetch``, each with ``weight_rule: "absolute"`` so the weight is used as
+    given (Airflow's default ``downstream`` rule would add the chain up and
+    invert the order). A run's fetch can then only claim the slot after the
+    previous run has published, which is what makes last-writer-wins hold.
     """
     project = str(project_dir)
     profiles = os.environ.get(PROFILES_DIR_ENV) or project
@@ -347,15 +477,45 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
             addr.strip() for addr in alert_email.split(",") if addr.strip()
         ]
 
-    tasks = [
-        TaskDefinition(task_id="build", bash_command=_build_command(job, project, profiles))
-    ]
+    pool = APPLY_POOL_NAME if job.apply else None
+    if job.apply:
+        fetch_weight, build_weight, publish_weight = 1, 2, 3
+        tasks = [
+            TaskDefinition(
+                task_id=PROD_STATE_FETCH_TASK,
+                python_callable=_fetch_prod_state_callable(project),
+                pool=pool,
+                priority_weight=fetch_weight,
+            ),
+            TaskDefinition(
+                task_id="build",
+                bash_command=_apply_command(job, project, profiles),
+                upstream=(PROD_STATE_FETCH_TASK,),
+                pool=pool,
+                priority_weight=build_weight,
+            ),
+            # all_success off the build: publish never runs after a failed
+            # apply, so prod keeps its last-good manifest (design D3).
+            TaskDefinition(
+                task_id=PROD_STATE_PUBLISH_TASK,
+                python_callable=_publish_prod_state_callable(project),
+                trigger_rule="all_success",
+                upstream=("build",),
+                pool=pool,
+                priority_weight=publish_weight,
+            ),
+        ]
+    else:
+        tasks = [
+            TaskDefinition(task_id="build", bash_command=_build_command(job, project, profiles))
+        ]
     if job.freshness:
         tasks.append(
             TaskDefinition(
                 task_id="freshness",
                 bash_command=_freshness_command(job, project, profiles),
-                upstream=("build",),
+                upstream=(tasks[-1].task_id,),
+                pool=pool,
             )
         )
         report_path = str(Path(project) / "target" / "freshness.json")
@@ -364,6 +524,7 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
                 task_id="freshness_report",
                 python_callable=_freshness_report_callable(job.name, report_path),
                 upstream=("freshness",),
+                pool=pool,
             )
         )
     if job.docs_refresh:
@@ -374,6 +535,7 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
                 bash_command=_docs_command(job, project),
                 trigger_rule="all_success",
                 upstream=(tasks[-1].task_id,),
+                pool=pool,
             )
         )
     return DagDefinition(
@@ -383,6 +545,7 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
         tasks=tuple(tasks),
         start_date=DAG_START_DATE,
         catchup=False,
+        pools=((APPLY_POOL_NAME, apply_pool_slots()),) if job.apply else (),
     )
 
 
@@ -390,12 +553,19 @@ def build_dag(definition: DagDefinition):
     """Materialize a :class:`DagDefinition` into an Airflow ``DAG``.
 
     The only place Airflow is imported — everything else in this module stays
-    importable and testable without it.
+    importable and testable without it. Render-declared pools are created or
+    updated here (DAG re-parse), so the slot count follows the deployment env.
     """
+    from airflow.models import Pool  # pyrefly: ignore[missing-import]
     from airflow.operators.bash import BashOperator  # pyrefly: ignore[missing-import]
     from airflow.operators.python import PythonOperator  # pyrefly: ignore[missing-import]
 
     from airflow import DAG  # pyrefly: ignore[missing-import]
+
+    for name, slots in definition.pools:
+        Pool.create_or_update_pool(
+            name, slots, "Offtake prod apply — serialized prod writes", False
+        )
 
     dag = DAG(
         dag_id=definition.dag_id,
@@ -407,12 +577,19 @@ def build_dag(definition: DagDefinition):
     with dag:
         operators = {}  # task_id -> operator
         for task in definition.tasks:
+            # Apply tasks pin an absolute pool priority (publish > build >
+            # fetch); everything else keeps Airflow's defaults untouched.
+            priority: dict = {}
+            if task.priority_weight is not None:
+                priority = {"priority_weight": task.priority_weight, "weight_rule": "absolute"}
             if task.bash_command is not None:
                 operator = BashOperator(
                     task_id=task.task_id,
                     bash_command=task.bash_command,
                     trigger_rule=task.trigger_rule,
                     on_failure_callback=task.on_failure_callback,
+                    pool=task.pool,
+                    **priority,
                 )
             else:
                 operator = PythonOperator(
@@ -420,6 +597,8 @@ def build_dag(definition: DagDefinition):
                     python_callable=task.python_callable,
                     trigger_rule=task.trigger_rule,
                     on_failure_callback=task.on_failure_callback,
+                    pool=task.pool,
+                    **priority,
                 )
             operators[task.task_id] = operator
         for task in definition.tasks:

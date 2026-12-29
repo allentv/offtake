@@ -50,6 +50,47 @@ def test_freshness_and_docs_refresh_default_false():
         assert job.docs_refresh is False
 
 
+# --- apply jobs (prod write path) ------------------------------------------
+
+
+def test_apply_defaults_false():
+    spec = parse_job_spec(VALID)
+    for job in spec.jobs:
+        assert job.apply is False
+
+
+def test_apply_job_parses_with_prod_target():
+    spec = parse_job_spec(
+        {**VALID, "jobs": [{"name": "ship", "target": "prod", "apply": True, "select": "tag:daily"}]}
+    )
+    job = spec.job("ship")
+    assert job.apply is True
+    assert job.target == "prod"
+
+
+@pytest.mark.parametrize("value", ["yes", 1, "true"])
+def test_apply_rejects_non_boolean(value):
+    with pytest.raises(JobSpecError, match="must be a boolean"):
+        parse_job_spec({**VALID, "jobs": [{"name": "a", "target": "prod", "apply": value}]})
+
+
+def test_prod_target_without_apply_is_rejected_naming_the_job():
+    with pytest.raises(JobSpecError, match="job 'ship'.*apply: true"):
+        parse_job_spec({**VALID, "jobs": [{"name": "ship", "target": "prod"}]})
+
+
+def test_apply_with_non_prod_target_is_rejected_naming_the_job():
+    with pytest.raises(JobSpecError, match="job 'nightly'.*target 'prod'"):
+        parse_job_spec({**VALID, "jobs": [{"name": "nightly", "target": "dev", "apply": True}]})
+
+
+def test_apply_validates_cleanly_end_to_end():
+    spec = parse_job_spec(
+        {**VALID, "jobs": [{"name": "ship", "target": "prod", "apply": True}]}
+    )
+    assert spec.job("ship").apply is True
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [("freshness", "yes"), ("freshness", 1), ("docs_refresh", "yes"), ("docs_refresh", 1)],

@@ -32,6 +32,7 @@ flowchart TB
     PROXY -->|"/airflow/"| AF
     PROXY -->|"/docs/"| DOCS
     AF -->|"dbt build + freshness<br/>run in-container via dbt-oss"| DW
+    AF -.->|"apply: read + publish<br/>prod state (D7)"| OBJ
     RUN -->|"push artifacts (D7)"| OBJ
     RUN --> DW
     RUN -.->|"dbt docs generate"| DOCS
@@ -75,7 +76,8 @@ Notes:
    entrypoint.
 3. The in-container task invokes `dbt build` with the job's selection args; a
    failure on the task's final attempt fires the alert callback
-   ([alerting.md](alerting.md)).
+   ([alerting.md](alerting.md)). Jobs declared `apply: true` render the
+   serialized prod-write chain instead of a plain build — flow 4 below.
 4. `manifest.json` / `run_results.json` are written under
    `volumes/artifacts/<project>/<env>/` (contract D7).
 5. Docs are regenerated; the static site under `volumes/docs/` updates.
@@ -99,6 +101,42 @@ everything (graceful degradation, MVP-SCOPE §8.5).
 `dbt docs generate` writes the static site; the proxy serves it at `/docs/`.
 Column-level lineage (requires `--static-analysis strict`) renders
 automatically when the artifact is present.
+
+### 4. Dev builds → apply queue → serialized prod write
+
+Dev runs are parallel and isolated; prod has exactly one, serialized, writer:
+
+```mermaid
+flowchart LR
+    DEV["dev builds<br/>OFFTAKE_DEV_USER=&lt;user&gt;<br/>parallel, own DuckDB file"] -.->|"state compare<br/>(dev-<user> baseline)"| Q
+    subgraph POOL["offtake_prod_apply pool — 1 slot (FIFO)"]
+        Q["apply runs queue<br/>in request order"]
+    end
+    Q --> F["fetch prod manifest<br/>D7 &lt;project&gt;/prod"] --> B["dbt build --select state:modified+<br/>--defer --state … --target prod"] --> P["publish target/manifest.json<br/>as new prod manifest"]
+    P -.->|"next apply compares<br/>against this"| Q
+```
+
+1. **Dev parallel:** a run with an explicit identity (`OFFTAKE_DEV_USER`)
+   renders its own workspace — schema `dbt_<user>`, file
+   `<warehouse root>/dev/<user>.duckdb` — so concurrent dev builds never
+   contend on DuckDB's single-writer lock, never see each other's objects,
+   and (structurally, through the profiles renderer) can never reach the
+   prod target. Artifacts persist under `<project>/dev-<user>/` (D7).
+   Without an identity nothing changes: the non-personal `ci`/`dev` target
+   as before.
+2. **Apply queue:** only an apply job writes prod (`apply: true` ⇔
+   `target: prod`, validated in the job spec). All its tasks render on pool
+   `offtake_prod_apply` with `OFFTAKE_APPLY_POOL_SLOTS` slots (compose
+   default `1`), so applies execute one at a time in request order while
+   dev/CI tasks stay unbounded.
+3. **Serialized prod write + manifest refresh:** each apply fetches the
+   current prod manifest from the artifact store (actionable failure when
+   absent — never a silent full build), runs the state-compare build, and
+   on success publishes its `target/manifest.json` as the new
+   `<project>/prod` manifest. The next queued apply therefore compares
+   against the previous apply's result — **last writer wins**. A failed
+   apply is recorded as failed, keeps the last-good manifest, and releases
+   the slot to the next apply.
 
 ## Interfaces (the pluggable seams)
 
@@ -134,6 +172,12 @@ Targets are named output dicts rendered into `profiles.yml`, keyed by target
 name. MVP renders DuckDB only; adding Databricks (GA in dbt v2) or Postgres
 (when dbt-labs/dbt#13123 lands) is configuration through this seam.
 
+The dev target renders through this seam from `OFFTAKE_DEV_USER`: a
+sanitized identifier → schema `dbt_<user>` and file
+`<warehouse root>/dev/<user>.duckdb`. The renderer is the single
+chokepoint — with a dev identity present it can only produce the dev
+workspace, so the prod path is unreachable for dev-identified runs.
+
 ### Artifact store — `src/offtake/artifacts.py`
 
 ```
@@ -147,11 +191,15 @@ store and sets the runner to `s3://offtake-artifacts`. `<project>` keys on the
 **dbt project name** (`dbt_project.yml`), so host and container paths agree.
 
 Commands: `offtake artifacts ensure` (bucket bootstrap, idempotent),
-`offtake artifacts push` (publish a run's artifacts — prod/deploy pipelines).
-Reads happen automatically: `ci build`/`ci run` fetch the prod manifest from
-the store; a missing object degrades to a full build (warning), while store
-connectivity failures are hard errors (exit 2). This layout is the foundation
-for slim CI today and Cloud-migration importers later.
+`offtake artifacts push` (publish a run's artifacts — prod/deploy pipelines;
+`--env` defaults to `prod`, or `dev-<user>` under an explicit
+`OFFTAKE_DEV_USER`). A dev-identified `ci build` persists its own baseline
+under `<project>/dev-<user>/` automatically; prod baselines are published by
+the apply job's success-only post-step (flow 4). Reads happen automatically:
+`ci build`/`ci run` fetch the prod manifest from the store; a missing object
+degrades to a full build (warning), while store connectivity failures are
+hard errors (exit 2). This layout is the foundation for slim CI today and
+Cloud-migration importers later.
 
 ## Environment variables
 
@@ -164,8 +212,11 @@ for slim CI today and Cloud-migration importers later.
 | `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` (compose sets `s3://offtake-artifacts`) | artifact store root: path **or** `s3://bucket/prefix` |
 | `AWS_ENDPOINT_URL` | — | boto3 endpoint (compose sets `http://rustfs:9000`) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | store credentials (compose defaults: `offtake` / `offtake-secret`) |
-| `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile |
+| `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile (its parent dir is the warehouse root for dev files) |
+| `OFFTAKE_DEV_USER` | — | explicit developer identity: dev builds use schema `dbt_<user>` + file `<warehouse root>/dev/<user>.duckdb`; artifacts key as `dev-<user>`; also blocks `--target prod` for that run |
+| `OFFTAKE_DEV_PATH` / `OFFTAKE_DEV_SCHEMA` | — | derived from `OFFTAKE_DEV_USER` by the CLI before dbt runs; read by the sample `profiles.yml` (`env_var` chain) |
 | `OFFTAKE_JOB_RETRIES` | `1` | DAG task retries (alert fires on the final attempt only) |
+| `OFFTAKE_APPLY_POOL_SLOTS` | `1` | slots for the `offtake_prod_apply` pool (compose sets it on the `airflow` service; `1` = one prod write at a time) |
 | `OFFTAKE_SLACK_WEBHOOK_URL` | — | Slack alert webhook — [alerting.md](alerting.md) |
 | `OFFTAKE_ALERT_EMAIL` | — | alert email recipient (Airflow native SMTP) |
 | `AIRFLOW__SMTP__SMTP_HOST` / `AIRFLOW__SMTP__SMTP_PORT` / `AIRFLOW__SMTP__SMTP_USER` / `AIRFLOW__SMTP__SMTP_PASSWORD` / `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | Airflow's native SMTP, used for alert email |

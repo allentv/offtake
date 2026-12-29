@@ -52,6 +52,9 @@ The engine itself is free and commoditized. Our product is the operational layer
 - ❌ k8s/Helm packaging, HA, remote execution, autoscaling.
 - ❌ Migration importers for dbt Cloud environments/jobs (post-MVP — but artifact continuity per D7 keeps the door open).
 - ❌ Web UI beyond what upstream components ship (Airflow UI + dbt docs site).
+- ❌ PR merge jobs and per-environment secret scoping — the remainder of the
+  deferred merge/CD tier. The apply queue portion of that tier is **in
+  scope** (§7): `apply: true` jobs are the single serialized prod write path.
 
 ---
 
@@ -155,8 +158,10 @@ offtake docs build   # regenerate docs site from current branch
 8. CI CLI contract (`offtake ci *`, §6.2) + reference pipeline; same code path as orchestrator.
 9. Install doc + architecture doc + job-spec reference (docs are part of scope).
 10. Run failure alerting (Slack webhook + Airflow SMTP email) and opt-in freshness checks with warn/error notifications — [docs/alerting.md](docs/alerting.md).
+11. Per-developer dev isolation + queued prod apply: personal DuckDB workspaces from `OFFTAKE_DEV_USER` (parallel dev builds, no lock contention) and `apply: true` jobs as the only prod writer — single-slot `offtake_prod_apply` pool, state-compare build, success-only manifest refresh (last writer wins). [docs/architecture.md](docs/architecture.md) flow 4, [docs/job-spec.md](docs/job-spec.md).
 
-**Out of scope:** everything in §4.
+**Out of scope:** everything in §4 (including the remaining merge/CD tier:
+PR merge jobs + secret scoping).
 
 ---
 

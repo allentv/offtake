@@ -82,6 +82,8 @@ class TestJobSpecProperties:
             "full_refresh": full_refresh,
             "freshness": freshness,
             "docs_refresh": docs_refresh,
+            # validation invariant (docs/job-spec.md): apply ⇔ target prod
+            "apply": target == "prod",
         }
         raw = {"version": 1, "project": "p", "jobs": [job]}
         first, second = parse_job_spec(raw), parse_job_spec(raw)
@@ -96,6 +98,7 @@ class TestJobSpecProperties:
         )
         assert parsed.full_refresh is full_refresh
         assert isinstance(parsed.freshness, bool) and isinstance(parsed.docs_refresh, bool)
+        assert parsed.apply is job["apply"]
 
     @given(value=_NOT_BOOL)
     def test_non_boolean_freshness_always_rejected(self, value: object) -> None:

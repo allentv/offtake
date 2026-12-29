@@ -14,10 +14,14 @@ standard AWS env vars (``AWS_ENDPOINT_URL`` points it at RustFS).
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
+
+from offtake.profiles import DEV_USER_ENV, sanitize_identifier
 
 ARTIFACTS_ROOT_ENV = "OFFTAKE_ARTIFACTS_ROOT"
 DEFAULT_ARTIFACTS_ROOT = "volumes/artifacts"
+DEV_ENV_PREFIX = "dev-"
 
 _ARTIFACT_FILES = ("manifest.json", "run_results.json")
 
@@ -28,6 +32,27 @@ class ArtifactStoreError(RuntimeError):
 
 def artifacts_root() -> str:
     return os.environ.get(ARTIFACTS_ROOT_ENV, DEFAULT_ARTIFACTS_ROOT)
+
+
+# --- environment key (D7 segment) ------------------------------------------
+
+
+def dev_environment(dev_user: str | None = None) -> str | None:
+    """``dev-<sanitized user>`` under an explicit identity, else None.
+
+    The identity is ``$OFFTAKE_DEV_USER`` (design D1) unless passed
+    explicitly; an unusable identity raises ``ProfileError`` rather than
+    silently sharing a key.
+    """
+    raw = os.environ.get(DEV_USER_ENV, "") if dev_user is None else dev_user
+    user = (raw or "").strip()
+    return f"{DEV_ENV_PREFIX}{sanitize_identifier(user)}" if user else None
+
+
+def environment_key(default: str = "prod", dev_user: str | None = None) -> str:
+    """The D7 ``<env>`` segment for this run: ``dev-<user>`` with an identity,
+    the unchanged default (``prod``) without one."""
+    return dev_environment(dev_user) or default
 
 
 def is_s3_uri(uri: str) -> bool:
@@ -112,6 +137,28 @@ def ensure_bucket(bucket: str) -> None:
         raise ArtifactStoreError(f"cannot create bucket {bucket}: {e}") from e
     except BotoCoreError as e:
         raise ArtifactStoreError(f"cannot reach object store for bucket {bucket}: {e}") from e
+
+
+def store_run_artifacts(target_dir: Path, root: str, project: str, env: str) -> list[str]:
+    """Persist a run's artifacts under ``<root>/<project>/<env>/`` (D7).
+
+    s3 roots go through :func:`upload_artifacts`; filesystem roots (bind-mount
+    mode) copy the same files into the layout. Requires ``manifest.json`` —
+    :class:`ArtifactStoreError` when the run produced none.
+    """
+    if is_s3_uri(root):
+        return upload_artifacts(target_dir, s3_artifact_prefix(root, project, env))
+    if not (target_dir / "manifest.json").exists():
+        raise ArtifactStoreError(f"no manifest.json in {target_dir} — run a dbt build first")
+    dest = artifact_dir(root, project, env)
+    dest.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    for name in _ARTIFACT_FILES:
+        src = target_dir / name
+        if src.exists():
+            shutil.copy2(src, dest / name)
+            written.append(str(dest / name))
+    return written
 
 
 def upload_artifacts(target_dir: Path, uri: str) -> list[str]:

@@ -12,3 +12,10 @@ jobs:
 
   - name: on-demand
     target: dev
+
+  # Manual-only prod apply (docs/job-spec.md): the sole prod write path —
+  # state-aware build against the prod manifest, serialized by the
+  # offtake_prod_apply pool, publishes the new prod manifest on success.
+  - name: ship
+    target: prod
+    apply: true

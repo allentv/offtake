@@ -3,7 +3,7 @@
 ## 1. Foundation (API service + SPA scaffold)
 
 - [ ] 1.1 Scaffold `web/`: Vite + React + TypeScript, committed lockfile, Node pinned via `.nvmrc` and `engines`; react-router, @tanstack/react-table, Tailwind per design D6. Verify: `npm ci && npm run build` produces `web/dist`, `npm test` runs (placeholder test OK at this step).
-- [ ] 1.2 Implement `src/offtake/webapi.py` (stdlib `ThreadingHTTPServer`, no new deps): routing, JSON error envelope, `GET /api/health`, `GET /api/jobs` served from `offtake.jobspec` (name, schedule, dbt args, freshness/docs_refresh, environment label). Verify: new `tests/test_webapi.py` passes in-process (no network, no sockets bound on fixed ports) and `uv run pytest -q` stays green.
+- [ ] 1.2 Implement `src/offtake/webapi.py` (stdlib `ThreadingHTTPServer`, no new deps): routing, JSON error envelope, `GET /api/health`, `GET /api/jobs` served from `offtake.jobspec` (name, schedule, dbt args, freshness/docs_refresh, `apply`, environment label from target). Verify: new `tests/test_webapi.py` passes in-process (no network, no sockets bound on fixed ports) and `uv run pytest -q` stays green.
 - [ ] 1.3 Add the `ui-api` compose service (runner image, `python -m offtake.webapi`, project/dags mounts as needed) and Caddyfile `@api path /api /api/*` → `reverse_proxy ui-api:8081`; `/airflow` and `/docs` untouched. Verify: `docker compose config -q` exits 0 and `curl` against the running stack returns `/api/jobs` JSON (or, if deferred to 7.3, `docker compose config -q` only — state which).
 
 ## 2. Run data path (design D3/D4/D5)
@@ -11,7 +11,7 @@
 - [ ] 2.1 Extend the DAG render layer with a run-finalization snapshot step copying `target/run_results.json`, `manifest.json` (when present), `freshness.json` (freshness jobs), and step logs to `/workspace/artifacts/runs/<dag_id>/<run_id>/` — runs regardless of run outcome (success and failure). Unit tests: snapshot invoked on both paths, missing optional files tolerated. Verify: `uv run pytest` for the new/updated tests.
 - [ ] 2.2 Implement `GET /api/runs` (list, optional `job` filter) and `GET /api/runs/{run_id}` in `offtake.webapi`, proxying Airflow REST with the existing env/auth (`AIRFLOW_BASE_URL`, `OFFTAKE_AIRFLOW_API_USER`/`_PASSWORD`) and the D5 state→chip mapping in one function. Verify: mocked-HTTP unit tests cover URL, auth, and mapping of all four states (queued/running/success/failed → Queued/Running/Success/Error).
 - [ ] 2.3 Implement `POST /api/jobs/{name}/run` and `POST /api/runs/{run_id}/rerun` delegating to `AirflowAdapter.trigger` (rerun triggers the same job), returning the run id; unknown job → 404 with JSON error. Verify: unit tests with mocked adapter; 404 case covered.
-- [ ] 2.4 Implement `GET /api/runs/{run_id}/results` (node results + step logs from the 2.1 snapshot; snapshot absent → explicit `results: null` payload the UI renders as an empty state, not an error) and `GET /api/freshness` (latest freshness snapshot + `produced_at`). Verify: unit tests for snapshot-hit, snapshot-miss, and malformed-JSON (log warning, never 500) paths.
+- [ ] 2.4 Implement `GET /api/runs/{run_id}/results` (node results + step logs from the 2.1 snapshot; snapshot absent → explicit `results: null` payload the UI renders as an empty state, not an error), `GET /api/runs/{run_id}/artifacts/{name}` (allowlisted `manifest.json`/`run_results.json` from the same snapshot; unknown name or missing file → 404 JSON — backs the run detail's artifact links), and `GET /api/freshness` (latest freshness snapshot + `produced_at`). Verify: unit tests for snapshot-hit, snapshot-miss, artifact-name allowlist/404, and malformed-JSON (log warning, never 500) paths.
 
 ## 3. App shell (spec: `app-shell`)
 
@@ -21,7 +21,7 @@
 ## 4. Jobs screens (spec: `run-monitoring`)
 
 - [ ] 4.1 Jobs list screen: name, schedule (or "Manual only"), environment, last-run status chip, next run time; status + environment filter chips with removable-chip UX and visible count; run-now action calling `POST /api/jobs/{name}/run` and reflecting the new run in history. Component tests: rows render all columns, manual-only labeling, run-now triggers request and shows new Queued/Running run, filters narrow/restore. Verify: `npm test` green.
-- [ ] 4.2 Job detail screen: overview tiles (recent run counts/status), run history newest-first (status, trigger cause, start, duration), read-only configuration section equal to the job spec fields (schedule, dbt args, freshness/docs_refresh). Component tests: history ordering, config matches fixture spec, freshness shown as enabled. Verify: `npm test` green.
+- [ ] 4.2 Job detail screen: overview tiles (recent run counts/status), run history newest-first (status, trigger cause, start, duration), read-only configuration section equal to the job spec fields (schedule, dbt args, freshness/docs_refresh, `apply`). Component tests: history ordering, config matches fixture spec, freshness shown as enabled, apply job reads as apply. Verify: `npm test` green.
 
 ## 5. Runs screens (spec: `run-monitoring`)
 
@@ -41,4 +41,6 @@
 
 ## Workflow follow-up
 
-- Archive after review: `openspec archive add-control-plane-ui` (also implies `add-scheduling-alerting` should be archived first if still pending — sequence per `openspec list`).
+- Archive after review: `openspec archive add-control-plane-ui` — it is the
+  only active change left (`add-scheduling-alerting` and
+  `add-dev-isolation-prod-apply` are already archived).

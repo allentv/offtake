@@ -19,9 +19,19 @@ class DbtRecorder:
 
 @pytest.fixture(autouse=True)
 def _clean_ci_schema_env(monkeypatch):
-    monkeypatch.delenv(cli.CI_SCHEMA_ENV, raising=False)
+    from offtake import profiles
+
+    for var in (
+        cli.CI_SCHEMA_ENV,
+        profiles.DEV_USER_ENV,
+        profiles.DEV_PATH_ENV,
+        profiles.DEV_SCHEMA_ENV,
+        profiles.DUCKDB_PATH_ENV,
+    ):
+        monkeypatch.delenv(var, raising=False)
     yield
-    monkeypatch.delenv(cli.CI_SCHEMA_ENV, raising=False)
+    for var in (cli.CI_SCHEMA_ENV, profiles.DEV_PATH_ENV, profiles.DEV_SCHEMA_ENV):
+        monkeypatch.delenv(var, raising=False)
 
 
 def _patch(monkeypatch, results=(0,)):
@@ -195,3 +205,97 @@ def test_artifact_layout():
     d = artifacts.artifact_dir(root, "sample", "prod")
     assert artifacts.manifest_path(root, "sample", "prod") == d / "manifest.json"
     assert artifacts.run_results_path(root, "sample", "prod") == d / "run_results.json"
+
+
+# --- dev identity (design D1) ----------------------------------------------
+
+
+def test_dev_identity_workspace_env_exported_before_dbt(monkeypatch, tmp_path):
+    from offtake import profiles
+
+    duckdb = tmp_path / "warehouse" / "offtake.duckdb"
+    monkeypatch.setenv(profiles.DUCKDB_PATH_ENV, str(duckdb))
+    monkeypatch.setenv(profiles.DEV_USER_ENV, "allen")
+    rec = _patch(monkeypatch)
+    assert cli.main(["ci", "prepare", "--project", "p"]) == cli.EXIT_OK
+    assert rec.calls  # dbt ran with the derived env in place
+    expected_path = str(duckdb.parent / "dev" / "allen.duckdb")
+    assert os.environ[profiles.DEV_PATH_ENV] == expected_path
+    assert os.environ[profiles.DEV_SCHEMA_ENV] == "dbt_allen"
+    assert (duckdb.parent / "dev").is_dir()  # created for the first build
+
+
+def test_dev_identified_run_cannot_target_prod(monkeypatch, tmp_path):
+    from offtake import profiles
+
+    monkeypatch.setenv(profiles.DEV_USER_ENV, "allen")
+    rec = _patch(monkeypatch)
+    rc = cli.main(
+        ["ci", "build", "--project", "p", "--target", "prod", "--state-dir", str(tmp_path)]
+    )
+    assert rc == cli.EXIT_CONFIG
+    assert rec.calls == []  # rejected before any orchestrator/dbt state change
+
+
+def test_no_dev_identity_leaves_target_behavior_unchanged(monkeypatch):
+    rec = _patch(monkeypatch)
+    cli.main(["ci", "prepare", "--project", "p", "--target", "prod"])
+    assert rec.calls[0] == ["deps", *_common_args(), "--target", "prod"]
+
+
+def _make_build_project(tmp_path):
+    proj = tmp_path / "proj"
+    (proj / "target").mkdir(parents=True)
+    (proj / "target" / "manifest.json").write_text("{}")
+    (proj / "target" / "run_results.json").write_text("{}")
+    return proj
+
+
+def test_dev_identified_build_persists_artifacts_under_dev_key(monkeypatch, tmp_path):
+    from offtake import artifacts, profiles
+
+    store = tmp_path / "store"
+    proj = _make_build_project(tmp_path)
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(store))
+    monkeypatch.setenv(profiles.DEV_USER_ENV, "allen")
+    _patch(monkeypatch)
+
+    rc = cli.main(["ci", "build", "--project", str(proj), "--state-dir", str(tmp_path / "no-state")])
+
+    assert rc == cli.EXIT_OK
+    assert (store / proj.name / "dev-allen" / "manifest.json").is_file()
+    assert (store / proj.name / "dev-allen" / "run_results.json").is_file()
+
+
+def test_build_without_identity_writes_no_artifacts(monkeypatch, tmp_path):
+    from offtake import artifacts
+
+    store = tmp_path / "store"
+    proj = _make_build_project(tmp_path)
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(store))
+    _patch(monkeypatch)
+
+    rc = cli.main(["ci", "build", "--project", str(proj), "--state-dir", str(tmp_path / "no-state")])
+
+    assert rc == cli.EXIT_OK
+    assert not (store / proj.name).exists()  # CI/prod keys unchanged: nothing written
+
+
+def test_dev_identified_build_uploads_under_s3_root(monkeypatch, tmp_path):
+    from offtake import artifacts, profiles
+
+    proj = _make_build_project(tmp_path)
+    uris = []
+    monkeypatch.setattr(
+        artifacts,
+        "upload_artifacts",
+        lambda target_dir, uri: uris.append(uri) or [f"{uri}/manifest.json"],
+    )
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store/root")
+    monkeypatch.setenv(profiles.DEV_USER_ENV, "allen")
+    _patch(monkeypatch)
+
+    rc = cli.main(["ci", "build", "--project", str(proj), "--state-dir", str(tmp_path / "no-state")])
+
+    assert rc == cli.EXIT_OK
+    assert uris == [f"s3://store/root/{proj.name}/dev-allen"]

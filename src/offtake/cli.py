@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from offtake import __version__, artifacts
+from offtake import __version__, artifacts, profiles
 
 EXIT_OK = 0
 EXIT_DBT_FAIL = 1
@@ -137,7 +137,31 @@ def cmd_ci_build(args: argparse.Namespace) -> int:
     rc = _run_dbt(cmd, cwd=args.project)
     if rc is None:
         return EXIT_CONFIG
-    return EXIT_OK if rc == 0 else EXIT_DBT_FAIL
+    if rc != 0:
+        return EXIT_DBT_FAIL
+    return _persist_dev_artifacts(args)
+
+
+def _persist_dev_artifacts(args: argparse.Namespace) -> int:
+    """Persist a dev-identified build's artifacts under ``<root>/<project>/dev-<user>`` (D7).
+
+    No identity → no-op: CI and prod keys are untouched — prod state stays a
+    publish-time concern (``offtake artifacts push``), as before.
+    """
+    env = artifacts.dev_environment()
+    if env is None:
+        return EXIT_OK
+    project = _project_identity(Path(args.project).resolve())
+    try:
+        stored = artifacts.store_run_artifacts(
+            Path(args.project) / "target", artifacts.artifacts_root(), project, env
+        )
+    except artifacts.ArtifactStoreError as e:
+        print(f"offtake: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    for location in stored:
+        print(f"offtake: stored {location}", file=sys.stderr)
+    return EXIT_OK
 
 
 def cmd_ci_run(args: argparse.Namespace) -> int:
@@ -214,7 +238,11 @@ def cmd_artifacts_ensure(args: argparse.Namespace) -> int:
 
 
 def cmd_artifacts_push(args: argparse.Namespace) -> int:
-    """Upload target/ artifacts to the s3 store (prod runs publish state)."""
+    """Upload target/ artifacts to the s3 store (prod runs publish state).
+
+    ``--env`` defaults to ``dev-<user>`` under ``OFFTAKE_DEV_USER`` and to
+    ``prod`` otherwise — CI/prod keys are unchanged without an identity.
+    """
     root = str(args.to or artifacts.artifacts_root())
     if not artifacts.is_s3_uri(root):
         print(
@@ -224,7 +252,8 @@ def cmd_artifacts_push(args: argparse.Namespace) -> int:
         )
         return EXIT_CONFIG
     project = Path(args.project).resolve()
-    prefix = artifacts.s3_artifact_prefix(root, _project_identity(project), args.env)
+    env = args.env if args.env is not None else artifacts.environment_key()
+    prefix = artifacts.s3_artifact_prefix(root, _project_identity(project), env)
     try:
         keys = artifacts.upload_artifacts(project / "target", prefix)
     except artifacts.ArtifactStoreError as e:
@@ -329,7 +358,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path(os.environ.get(PROJECT_DIR_ENV, ".")),
         help=f"dbt project directory (env: {PROJECT_DIR_ENV}, default: .)",
     )
-    push.add_argument("--env", default="prod", help="artifact environment (default: prod)")
+    push.add_argument(
+        "--env",
+        default=None,
+        help="artifact environment (default: dev-<user> under OFFTAKE_DEV_USER, else prod)",
+    )
     push.add_argument(
         "--to",
         default=None,
@@ -358,6 +391,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # Explicit dev identity: derive the personal workspace env before any dbt
+    # subprocess, and make prod unreachable for that run (design D1).
+    try:
+        derived = profiles.apply_dev_identity(getattr(args, "target", None))
+        os.environ.update(derived)
+        profiles.ensure_workspace_dir(derived)
+    except (profiles.ProfileError, OSError) as e:
+        print(f"offtake: {e}", file=sys.stderr)
+        return EXIT_CONFIG
     return args.func(args)
 
 

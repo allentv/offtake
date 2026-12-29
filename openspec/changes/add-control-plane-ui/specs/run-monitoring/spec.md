@@ -44,7 +44,8 @@ job's history.
 The job detail screen SHALL show an overview of recent runs (status,
 trigger cause, start time, duration) newest first, and a read-only view of
 the job's configuration — schedule, dbt selection/target/full-refresh
-arguments, freshness and docs-refresh opt-ins — matching the job spec.
+arguments, the `apply` marker, freshness and docs-refresh opt-ins —
+matching the job spec.
 
 #### Scenario: Configuration matches the spec file
 
@@ -52,6 +53,11 @@ arguments, freshness and docs-refresh opt-ins — matching the job spec.
 - **THEN** the detail screen shows freshness as enabled
 - AND the displayed schedule and dbt arguments equal those in
   `offtake.jobs.yml`
+
+#### Scenario: Apply job is identifiable
+
+- **WHEN** a job declared `apply: true` (target prod) is opened
+- **THEN** the configuration section shows it as an apply job
 
 ### Requirement: Run history lists project runs with provenance
 

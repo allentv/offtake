@@ -27,6 +27,10 @@ jobs:                      # required; non-empty list
     defer: false           # optional; bool → --defer (adapter supplies --state)
     freshness: false       # optional; bool → run `dbt freshness` after a successful build
     docs_refresh: false    # optional; bool → regenerate docs site after a successful run
+    apply: false           # optional; bool → prod-apply job (required with target: prod)
+  - name: ship            # manual-only apply demo (no schedule)
+    target: prod
+    apply: true
 ```
 
 ## Fields
@@ -43,6 +47,7 @@ jobs:                      # required; non-empty list
 | `jobs[].defer` | bool | `false` | `--defer` (adapter must also pass `--state`) |
 | `jobs[].freshness` | bool | `false` | run `dbt freshness` after a successful build |
 | `jobs[].docs_refresh` | bool | `false` | regenerate docs site after a successful run |
+| `jobs[].apply` | bool | `false` | prod-apply job: `dbt build --select state:modified+ --defer --state <prod manifest> --target prod`, queued through the single-slot apply pool, publishes the new prod manifest on success |
 
 Unknown keys are rejected (fail fast, mirroring dbt v2's strict validation
 philosophy).
@@ -56,7 +61,14 @@ philosophy).
 - `jobs` missing or empty
 - a job lacks `name`, names are duplicated, or unknown keys appear
 - `schedule` is not exactly 5 whitespace-separated fields
-- `freshness` or `docs_refresh` is not a boolean
+- `freshness`, `docs_refresh`, or `apply` is not a boolean
+- a job targets `prod` without `apply: true` (only apply jobs may write prod)
+- a job sets `apply: true` with any target other than `prod`
+
+> **Migration note:** an existing spec with `target: prod` no longer
+> validates — add `apply: true` to that job (or move it off `prod`).
+> Dev/CI jobs are unaffected. Apply jobs always build
+> `state:modified+`; `select` is not used for them.
 
 ## CLI exit-code contract (for CI)
 

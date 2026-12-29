@@ -37,7 +37,10 @@ and navigation removes that learning curve.
   orchestrator's states, so filters and chips read identically.
 - **Deferred to follow-up changes** (recorded, not built here): Catalog/
   resource explorer, lineage graph, notification & environment settings
-  screens, and login/auth screens.
+  screens, and login/auth screens. Also: per-user dev identity for
+  UI-triggered runs — `add-dev-isolation-prod-apply` deferred that seam
+  (`OFFTAKE_DEV_USER`) to this change, but it needs the user concept the
+  auth/login screens introduce first.
 
 ## Capabilities
 
@@ -54,9 +57,9 @@ and navigation removes that learning curve.
 
 ### Modified Capabilities
 
-- none (the `orchestration`, `run-alerting`, and `data-freshness` deltas live
-  in the in-flight `add-scheduling-alerting` change; this change neither
-  modifies nor duplicates them).
+- none (the `orchestration`, `run-alerting`, and `data-freshness` deltas
+  landed as main specs when `add-scheduling-alerting` was archived; this
+  change neither modifies nor duplicates them).
 
 ## Impact
 

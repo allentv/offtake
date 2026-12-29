@@ -29,6 +29,7 @@ class Job:
     defer: bool = False  # use prod artifacts for unselected nodes
     freshness: bool = False  # run `dbt freshness` after a successful build
     docs_refresh: bool = False  # regenerate docs site after a successful run
+    apply: bool = False  # prod-apply job: the only job allowed to target prod
 
     def dbt_args(self) -> list[str]:
         args: list[str] = []
@@ -89,6 +90,7 @@ def parse_job_spec(raw: object) -> JobSpec:
         "defer",
         "freshness",
         "docs_refresh",
+        "apply",
     }
     jobs: list[Job] = []
     seen: set[str] = set()
@@ -117,10 +119,15 @@ def parse_job_spec(raw: object) -> JobSpec:
         target = jr.get("target", "dev")
         if not isinstance(target, str) or not target:
             raise JobSpecError(f"{where}: 'target' must be a non-empty string")
-        for key in ("freshness", "docs_refresh"):
+        for key in ("freshness", "docs_refresh", "apply"):
             value = jr.get(key, False)
             if not isinstance(value, bool):
                 raise JobSpecError(f"{where}: {key!r} must be a boolean")
+        apply = jr.get("apply", False)
+        if target == "prod" and not apply:
+            raise JobSpecError(f"{where}: target 'prod' requires 'apply: true' — only apply jobs may write prod")
+        if apply and target != "prod":
+            raise JobSpecError(f"{where}: 'apply: true' requires target 'prod' — apply jobs write prod")
         jobs.append(
             Job(
                 name=name,
@@ -131,6 +138,7 @@ def parse_job_spec(raw: object) -> JobSpec:
                 defer=bool(jr.get("defer", False)),
                 freshness=bool(jr.get("freshness", False)),
                 docs_refresh=bool(jr.get("docs_refresh", False)),
+                apply=apply,
             )
         )
 

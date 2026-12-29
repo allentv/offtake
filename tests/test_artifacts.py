@@ -1,13 +1,22 @@
 import pytest
 
-from offtake import artifacts, cli
+from offtake import artifacts, cli, profiles
 from offtake.artifacts import ArtifactStoreError
 
 
 @pytest.fixture(autouse=True)
 def _hermetic_artifacts_root(monkeypatch):
-    """Tests must not see the invoking shell's OFFTAKE_ARTIFACTS_ROOT."""
-    monkeypatch.delenv(artifacts.ARTIFACTS_ROOT_ENV, raising=False)
+    """Tests must not see the invoking shell's root or dev identity env."""
+    for var in (
+        artifacts.ARTIFACTS_ROOT_ENV,
+        profiles.DEV_USER_ENV,
+        profiles.DEV_PATH_ENV,
+        profiles.DEV_SCHEMA_ENV,
+    ):
+        monkeypatch.delenv(var, raising=False)
+    yield
+    for var in (profiles.DEV_PATH_ENV, profiles.DEV_SCHEMA_ENV):
+        monkeypatch.delenv(var, raising=False)
 
 
 def test_uri_helpers():
@@ -220,3 +229,75 @@ def test_state_dir_keys_on_dbt_project_name(monkeypatch, tmp_path):
     monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store/root")
     args = cli.build_parser().parse_args(["ci", "build", "--project", str(tmp_path)])
     assert cli._state_dir(args) == "s3://store/root/my_analytics/prod"
+
+
+# --- environment key: dev-<user> (D7 segment) ------------------------------
+
+
+def test_environment_key_unchanged_without_identity():
+    assert artifacts.dev_environment() is None
+    assert artifacts.environment_key() == "prod"
+    assert artifacts.environment_key(default="ci") == "ci"
+    monkeypatch_free = artifacts.environment_key(dev_user="")
+    assert monkeypatch_free == "prod"
+
+
+def test_environment_key_derives_dev_segment(monkeypatch):
+    monkeypatch.setenv(profiles.DEV_USER_ENV, "allen")
+    assert artifacts.dev_environment() == "dev-allen"
+    assert artifacts.environment_key() == "dev-allen"
+    assert artifacts.environment_key(default="ci") == "dev-allen"
+
+
+def test_environment_key_sanitizes_hostile_identity():
+    assert artifacts.dev_environment("../allen") == "dev-allen"
+    assert artifacts.environment_key(dev_user="allen smith") == "dev-allen_smith"
+
+
+def test_store_run_artifacts_copies_into_local_layout(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "manifest.json").write_text("{}")
+    (target / "run_results.json").write_text("{}")
+    root = tmp_path / "store"
+
+    written = artifacts.store_run_artifacts(target, str(root), "proj", "dev-allen")
+
+    stored = root / "proj" / "dev-allen"
+    assert (stored / "manifest.json").is_file()
+    assert (stored / "run_results.json").is_file()
+    assert len(written) == 2
+
+
+def test_store_run_artifacts_requires_manifest(tmp_path):
+    (tmp_path / "target").mkdir()
+    with pytest.raises(ArtifactStoreError, match="no manifest.json"):
+        artifacts.store_run_artifacts(tmp_path / "target", str(tmp_path / "store"), "p", "prod")
+
+
+def test_push_derives_dev_key_under_identity(monkeypatch, tmp_path):
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "manifest.json").write_text("{}")
+    fake = FakeClient()
+    monkeypatch.setattr(artifacts, "_s3_client", lambda: fake)
+    monkeypatch.setenv(profiles.DEV_USER_ENV, "allen")
+
+    rc = cli.main(["artifacts", "push", "--project", str(tmp_path), "--to", "s3://store/root"])
+
+    assert rc == 0
+    assert fake.uploads[0][1:] == ("store", f"root/{tmp_path.name}/dev-allen/manifest.json")
+
+
+def test_push_explicit_env_wins_over_identity(monkeypatch, tmp_path):
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "manifest.json").write_text("{}")
+    fake = FakeClient()
+    monkeypatch.setattr(artifacts, "_s3_client", lambda: fake)
+    monkeypatch.setenv(profiles.DEV_USER_ENV, "allen")
+
+    rc = cli.main(
+        ["artifacts", "push", "--project", str(tmp_path), "--env", "prod", "--to", "s3://store/root"]
+    )
+
+    assert rc == 0
+    assert fake.uploads[0][1:] == ("store", f"root/{tmp_path.name}/prod/manifest.json")

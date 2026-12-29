@@ -2,10 +2,18 @@
 # absolute path inside the compose stack (runner service).
 # `schema` gives per-PR isolation for `offtake ci run` (docs/ci.md): the CLI
 # sets OFFTAKE_CI_SCHEMA=offtake_ci_<pr>, defaulting to `main` otherwise.
+# Dev isolation: with OFFTAKE_DEV_USER set the CLI derives OFFTAKE_DEV_PATH/
+# OFFTAKE_DEV_SCHEMA (src/offtake/profiles.py) and the dev target resolves to
+# the developer's own file + schema; without it nothing changes.
+# `prod` is the shared warehouse file — reachable only by apply jobs.
 offtake_sample:
   target: dev
   outputs:
     dev:
       type: duckdb
+      path: "{{ env_var('OFFTAKE_DEV_PATH', env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb')) }}"
+      schema: "{{ env_var('OFFTAKE_DEV_SCHEMA', env_var('OFFTAKE_CI_SCHEMA', 'main')) }}"
+    prod:
+      type: duckdb
       path: "{{ env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb') }}"
-      schema: "{{ env_var('OFFTAKE_CI_SCHEMA', 'main') }}"
+      schema: main
