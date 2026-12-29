@@ -1,0 +1,134 @@
+# Spec Delta
+
+## Purpose
+
+Keep the control plane behind an explicit login: operators authenticate
+with a local password or through an OIDC provider, hold a revocable
+session, and find the UI and API uniformly protected — no unauthenticated
+path to read data or trigger runs.
+
+## ADDED Requirements
+
+### Requirement: The login screen offers each configured method
+
+The UI SHALL provide a login screen at `/login` presenting a password form
+when a password method is configured and an OIDC sign-in action when an
+OIDC provider is configured, and SHALL present an explicit setup-guidance
+state — naming what to configure — when neither method is configured.
+
+#### Scenario: Both methods configured
+
+- **WHEN** the login screen is opened with password and OIDC configured
+- **THEN** both the password form and the OIDC sign-in action are shown
+
+#### Scenario: OIDC only
+
+- **WHEN** only an OIDC provider is configured
+- **THEN** the screen offers OIDC sign-in only
+- AND no password form is rendered
+
+#### Scenario: Nothing configured
+
+- **WHEN** no authentication method is configured
+- **THEN** the screen shows setup guidance instead of a login form
+
+### Requirement: Password sign-in is validated and throttled
+
+The system SHALL establish an authenticated session when the submitted
+credentials match a configured account, SHALL reject failures with a
+generic error that does not reveal whether the account exists, and SHALL
+temporarily block further attempts after repeated failures.
+
+#### Scenario: Correct credentials
+
+- **WHEN** valid credentials are submitted
+- **THEN** a session is established
+- AND the user lands authenticated in the application
+
+#### Scenario: Wrong password
+
+- **WHEN** an invalid password is submitted
+- **THEN** a generic authentication-failed error is shown
+- AND the response does not distinguish unknown account from wrong password
+
+#### Scenario: Repeated failures are blocked
+
+- **WHEN** a client exceeds the failed-attempt limit
+- **THEN** further attempts are rejected for a cool-down period
+  regardless of credentials
+
+### Requirement: Accounts store only password verifiers
+
+Local password configuration SHALL contain only one-way password verifiers,
+never plaintext passwords, and neither the API nor any log SHALL expose a
+verifier or a submitted password.
+
+#### Scenario: Configuration inspected
+
+- **WHEN** the local password configuration is examined
+- **THEN** it contains only verifier values
+- AND no plaintext password material
+
+### Requirement: OIDC sign-in establishes a session through the provider
+
+The system SHALL support OIDC authorization-code sign-in with PKCE against
+a discovery-configured provider: a successful callback SHALL establish an
+authenticated session, and a failed, rejected, or cancelled callback SHALL
+return to the login screen with an error and no session.
+
+#### Scenario: Successful round trip
+
+- **WHEN** the provider callback delivers a valid authorization code result
+- **THEN** a session is established for the provider-asserted identity
+
+#### Scenario: Failed callback
+
+- **WHEN** the callback arrives with an error or a failed validation
+- **THEN** the user returns to the login screen with an error message
+- AND no session exists
+
+### Requirement: Sessions are revocable and expire
+
+The system SHALL authenticate subsequent requests with an HttpOnly session
+cookie, SHALL invalidate the session on logout, and SHALL reject expired
+or absent sessions as unauthenticated.
+
+#### Scenario: Logout ends access
+
+- **WHEN** an authenticated user logs out
+- **THEN** the session is invalidated
+- AND the next request is unauthenticated
+
+#### Scenario: Expired session
+
+- **WHEN** a session past its expiry is used
+- **THEN** the request is treated as unauthenticated
+
+### Requirement: The UI and API are uniformly protected
+
+Every API route other than health and the authentication routes SHALL
+return the standard 401 error envelope without a valid session, and the SPA
+SHALL send unauthenticated deep links to the login screen rather than
+rendering protected content.
+
+#### Scenario: API without a session
+
+- **WHEN** a protected API route is requested without a session cookie
+- **THEN** the standard error envelope with a 401 status is returned
+
+#### Scenario: Deep link while signed out
+
+- **WHEN** a browser URL for a protected screen is opened without a session
+- **THEN** the login screen is shown instead of the screen's data
+
+### Requirement: The authenticated identity is exposed
+
+The system SHALL expose the current session's subject and authentication
+method through an authenticated endpoint so screens can display who is
+signed in.
+
+#### Scenario: Session introspection
+
+- **WHEN** an authenticated request asks for the current session
+- **THEN** the response names the subject and whether password or OIDC
+  established it
