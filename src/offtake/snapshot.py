@@ -28,6 +28,42 @@ RESULT_FILES = ("run_results.json", "manifest.json")
 FRESHNESS_FILE = "freshness.json"
 
 
+def find_run_snapshot(run_id: str, mount: Path = ARTIFACTS_MOUNT) -> Path | None:
+    """Locate ``<mount>/runs/<dag_id>/<run_id>`` for any dag id.
+
+    The run id arrives from the URL, so it must stay a single path segment:
+    separators (including encoded ``%2F``) and dot-segments are rejected
+    rather than allowed to escape the mount.
+    """
+    if not run_id or run_id in (".", "..") or any(c in run_id for c in "/\\\x00"):
+        return None
+    runs_root = mount / "runs"
+    if not runs_root.is_dir():
+        return None
+    for dag_dir in runs_root.iterdir():
+        candidate = dag_dir / run_id
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def find_freshness_snapshot(mount: Path = ARTIFACTS_MOUNT) -> Path | None:
+    """Newest snapshot directory holding a ``freshness.json`` (design D3)."""
+    runs_root = mount / "runs"
+    if not runs_root.is_dir():
+        return None
+    candidates = [
+        run_dir
+        for dag_dir in runs_root.iterdir()
+        if dag_dir.is_dir()
+        for run_dir in dag_dir.iterdir()
+        if run_dir.is_dir() and (run_dir / FRESHNESS_FILE).is_file()
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda d: (d / FRESHNESS_FILE).stat().st_mtime)
+
+
 def find_run_logs(logs_root: Path, dag_id: str, run_id: str) -> Path | None:
     """Locate ``<logs_root>/<dag>/<run>``, tolerating both Airflow log
     layouts (``dag_id=``/``run_id=``-prefixed directories and plain names).

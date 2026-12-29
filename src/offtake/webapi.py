@@ -14,7 +14,7 @@ import json
 import logging
 import os
 import urllib.error
-from datetime import datetime
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
@@ -22,6 +22,12 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .jobspec import Job, JobSpecError, load_job_spec
 from .orchestrators.airflow import AirflowAdapter, find_run, list_runs
+from .snapshot import (
+    ARTIFACTS_MOUNT,
+    FRESHNESS_FILE,
+    find_freshness_snapshot,
+    find_run_snapshot,
+)
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +51,17 @@ STATUS_CHIPS = {
 }
 
 Json = dict[str, Any]
+
+# Snapshot artifact names the run-detail links may request (D3 allowlist).
+ALLOWED_ARTIFACTS = frozenset({"manifest.json", "run_results.json"})
+
+
+class ArtifactPayload(dict[str, Any]):
+    """Parsed snapshot artifact; the handler sends it as a download (D3)."""
+
+    def __init__(self, data: dict[str, Any], filename: str) -> None:
+        super().__init__(data)
+        self.filename = filename
 
 
 class ApiError(Exception):
@@ -142,7 +159,98 @@ def _runs_list(query: dict[str, list[str]], jobs_file: Path | None) -> tuple[int
     return 200, {"runs": [run_payload(run) for run in list_runs(job)]}
 
 
-def _route(method: str, target: str, jobs_file: Path | None) -> tuple[int, Json]:
+def _read_results(snapshot: Path) -> list[Json] | None:
+    """Node results from the snapshot's run_results.json, or None.
+
+    Missing or malformed content logs a warning and degrades to None — the
+    UI renders its empty state, the endpoint never 500s (task 2.4).
+    """
+    path = snapshot / "run_results.json"
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        log.warning("run results unreadable at %s: %s", path, exc)
+        return None
+    results = raw.get("results") if isinstance(raw, dict) else None
+    if not isinstance(results, list) or not all(isinstance(entry, dict) for entry in results):
+        log.warning("unexpected run results shape at %s", path)
+        return None
+    return results
+
+
+def _read_step_logs(snapshot: Path) -> dict[str, str] | None:
+    """Latest attempt log per step of the snapshot, or None when absent."""
+    logs_dir = snapshot / "logs"
+    if not logs_dir.is_dir():
+        return None
+    steps: dict[str, str] = {}
+    for task_dir in sorted(logs_dir.iterdir()):
+        if not task_dir.is_dir():
+            continue
+        attempts = list(task_dir.glob("attempt=*.log"))
+        if not attempts:
+            continue
+        latest = max(attempts, key=lambda p: p.stat().st_mtime)
+        try:
+            steps[task_dir.name] = latest.read_text(errors="replace")
+        except OSError as exc:
+            log.warning("step log unreadable at %s: %s", latest, exc)
+    return steps or None
+
+
+def _run_results(run_id: str, mount: Path) -> tuple[int, Json]:
+    snapshot = find_run_snapshot(run_id, mount)
+    if snapshot is None:
+        return 200, {"run_id": run_id, "results": None, "logs": None}
+    return 200, {
+        "run_id": run_id,
+        "results": _read_results(snapshot),
+        "logs": _read_step_logs(snapshot),
+    }
+
+
+def _run_artifact(run_id: str, name: str, mount: Path) -> tuple[int, Json]:
+    if name not in ALLOWED_ARTIFACTS:
+        raise ApiError(404, "not_found", f"unknown artifact: {name!r}")
+    snapshot = find_run_snapshot(run_id, mount)
+    if snapshot is None:
+        raise ApiError(404, "not_found", f"no snapshot for run: {run_id!r}")
+    path = snapshot / name
+    if not path.is_file():
+        raise ApiError(404, "not_found", f"artifact not found: {name!r}")
+    try:
+        content = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        log.warning("artifact unreadable at %s: %s", path, exc)
+        raise ApiError(404, "not_found", f"artifact unreadable: {name!r}") from None
+    if not isinstance(content, dict):
+        raise ApiError(404, "not_found", f"artifact unreadable: {name!r}")
+    return 200, ArtifactPayload(content, name)
+
+
+def _freshness(mount: Path) -> tuple[int, Json]:
+    """Latest freshness snapshot + when it was produced (design D3/D4)."""
+    snapshot = find_freshness_snapshot(mount)
+    empty: Json = {"produced_at": None, "results": None}
+    if snapshot is None:
+        return 200, empty
+    path = snapshot / FRESHNESS_FILE
+    try:
+        raw = json.loads(path.read_text())
+        results = raw.get("results") if isinstance(raw, dict) else raw
+    except (OSError, ValueError) as exc:
+        log.warning("freshness results unreadable at %s: %s", path, exc)
+        return 200, empty
+    if not isinstance(results, list):
+        log.warning("unexpected freshness results shape at %s", path)
+        return 200, empty
+    produced_at = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC).isoformat()
+    return 200, {"produced_at": produced_at, "results": results}
+
+
+def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tuple[int, Json]:
     parts = urlsplit(target)
     path = parts.path
     segments = [segment for segment in path.split("/") if segment]
@@ -156,6 +264,10 @@ def _route(method: str, target: str, jobs_file: Path | None) -> tuple[int, Json]
         spec = load_job_spec(jobs_file or default_jobs_file())
         return 200, {"jobs": [job_payload(job) for job in spec.jobs]}
 
+    if path == "/api/freshness":
+        _require_method(method, "GET", path)
+        return _freshness(mount)
+
     if segments[:2] == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
         _require_method(method, "POST", path)
         return _trigger_job(unquote(segments[2]), jobs_file)
@@ -165,6 +277,12 @@ def _route(method: str, target: str, jobs_file: Path | None) -> tuple[int, Json]
         return _rerun(unquote(segments[2]))
 
     if segments[:2] == ["api", "runs"]:
+        if len(segments) == 4 and segments[3] == "results":
+            _require_method(method, "GET", path)
+            return _run_results(unquote(segments[2]), mount)
+        if len(segments) == 5 and segments[3] == "artifacts":
+            _require_method(method, "GET", path)
+            return _run_artifact(unquote(segments[2]), unquote(segments[4]), mount)
         _require_method(method, "GET", path)
         if len(segments) == 2:
             return _runs_list(parse_qs(parts.query), jobs_file)
@@ -178,10 +296,12 @@ def _route(method: str, target: str, jobs_file: Path | None) -> tuple[int, Json]
     raise ApiError(404, "not_found", f"no route for {method} {path}")
 
 
-def route_request(method: str, target: str, *, jobs_file: Path | None = None) -> tuple[int, Json]:
+def route_request(
+    method: str, target: str, *, jobs_file: Path | None = None, mount: Path | None = None
+) -> tuple[int, Json]:
     """Route one request to its (status, JSON payload). No socket I/O."""
     try:
-        return _route(method, target, jobs_file)
+        return _route(method, target, jobs_file, mount if mount is not None else ARTIFACTS_MOUNT)
     except ApiError as exc:
         return exc.status, {"error": {"code": exc.code, "message": str(exc)}}
     except JobSpecError as exc:
@@ -215,6 +335,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if isinstance(payload, ArtifactPayload):
+            self.send_header("Content-Disposition", f'attachment; filename="{payload.filename}"')
         self.end_headers()
         self.wfile.write(body)
 

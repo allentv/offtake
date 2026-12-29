@@ -139,6 +139,9 @@ services:
       OFFTAKE_AIRFLOW_API_PASSWORD: ${OFFTAKE_AIRFLOW_API_PASSWORD:-offtake}
     volumes:
       - ./examples/sample_project:/workspace/project:ro
+      # Run snapshots (design D4) — read-only: results/artifacts/freshness
+      # endpoints serve from here.
+      - ./volumes/artifacts:/workspace/artifacts:ro
 
   rustfs:
     image: rustfs/rustfs:latest
