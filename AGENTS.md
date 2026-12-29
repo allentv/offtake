@@ -84,6 +84,12 @@ openspec/                specs (current behavior) and changes (planned work)
 ## Conventions
 
 - Python ≥ 3.11, stdlib-first; the only runtime dep is PyYAML.
+- Frontend (`web/`): follow
+  [.agents/skills/react-conventions/SKILL.md](.agents/skills/react-conventions/SKILL.md)
+  for React/TypeScript work. The repo also vendors UI skills under
+  `.agents/skills/`: `impeccable` (visual design/UX polish) and the Vercel
+  React set (`vercel-react-best-practices`, `vercel-composition-patterns`,
+  `web-design-guidelines`) — load them for design and React-performance work.
 - Tests live in `tests/`, deterministic, no network, no docker, no dbt binary.
 - Docs live in `docs/`; deep-scope decisions live in `MVP-SCOPE.md` — update
   them in the same change as the behavior they describe.
