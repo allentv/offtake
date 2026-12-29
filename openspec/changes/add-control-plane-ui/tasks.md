@@ -1,0 +1,44 @@
+# Tasks
+
+## 1. Foundation (API service + SPA scaffold)
+
+- [ ] 1.1 Scaffold `web/`: Vite + React + TypeScript, committed lockfile, Node pinned via `.nvmrc` and `engines`; react-router, @tanstack/react-table, Tailwind per design D6. Verify: `npm ci && npm run build` produces `web/dist`, `npm test` runs (placeholder test OK at this step).
+- [ ] 1.2 Implement `src/offtake/webapi.py` (stdlib `ThreadingHTTPServer`, no new deps): routing, JSON error envelope, `GET /api/health`, `GET /api/jobs` served from `offtake.jobspec` (name, schedule, dbt args, freshness/docs_refresh, environment label). Verify: new `tests/test_webapi.py` passes in-process (no network, no sockets bound on fixed ports) and `uv run pytest -q` stays green.
+- [ ] 1.3 Add the `ui-api` compose service (runner image, `python -m offtake.webapi`, project/dags mounts as needed) and Caddyfile `@api path /api /api/*` → `reverse_proxy ui-api:8081`; `/airflow` and `/docs` untouched. Verify: `docker compose config -q` exits 0 and `curl` against the running stack returns `/api/jobs` JSON (or, if deferred to 7.3, `docker compose config -q` only — state which).
+
+## 2. Run data path (design D3/D4/D5)
+
+- [ ] 2.1 Extend the DAG render layer with a run-finalization snapshot step copying `target/run_results.json`, `manifest.json` (when present), `freshness.json` (freshness jobs), and step logs to `/workspace/artifacts/runs/<dag_id>/<run_id>/` — runs regardless of run outcome (success and failure). Unit tests: snapshot invoked on both paths, missing optional files tolerated. Verify: `uv run pytest` for the new/updated tests.
+- [ ] 2.2 Implement `GET /api/runs` (list, optional `job` filter) and `GET /api/runs/{run_id}` in `offtake.webapi`, proxying Airflow REST with the existing env/auth (`AIRFLOW_BASE_URL`, `OFFTAKE_AIRFLOW_API_USER`/`_PASSWORD`) and the D5 state→chip mapping in one function. Verify: mocked-HTTP unit tests cover URL, auth, and mapping of all four states (queued/running/success/failed → Queued/Running/Success/Error).
+- [ ] 2.3 Implement `POST /api/jobs/{name}/run` and `POST /api/runs/{run_id}/rerun` delegating to `AirflowAdapter.trigger` (rerun triggers the same job), returning the run id; unknown job → 404 with JSON error. Verify: unit tests with mocked adapter; 404 case covered.
+- [ ] 2.4 Implement `GET /api/runs/{run_id}/results` (node results + step logs from the 2.1 snapshot; snapshot absent → explicit `results: null` payload the UI renders as an empty state, not an error) and `GET /api/freshness` (latest freshness snapshot + `produced_at`). Verify: unit tests for snapshot-hit, snapshot-miss, and malformed-JSON (log warning, never 500) paths.
+
+## 3. App shell (spec: `app-shell`)
+
+- [ ] 3.1 Build `web/src/app/`: shell layout with persistent left nav (Orchestration → Jobs/Runs, Data sources), current-area highlight, area → list → detail breadcrumb, URL-per-screen routing (deep-link/refresh preserves screen), API client with error→notice+retry and empty→empty-state handling, StatusChip vocabulary module (Queued/Starting/Running/Success/Error/Cancelled), filter-chip toolbar + dense table primitives, environment display/filter per spec. Component tests for each app-shell scenario (nav from any screen, deep link, chip mapping incl. failed→Error, filter narrowing + count, backend-unreachable error notice, empty run history). Verify: `npm test` green.
+- [ ] 3.2 Switch Caddyfile `/` from the docs redirect to serving `web/dist` (bind mount or volume; keep `/docs`, `/airflow` byte-identical); add a nav link to `/docs/` so docs stay reachable. Verify: `docker compose config -q` exits 0; `bash`-level check that the Caddyfile still parses (`caddy validate` inside the image or via compose run).
+
+## 4. Jobs screens (spec: `run-monitoring`)
+
+- [ ] 4.1 Jobs list screen: name, schedule (or "Manual only"), environment, last-run status chip, next run time; status + environment filter chips with removable-chip UX and visible count; run-now action calling `POST /api/jobs/{name}/run` and reflecting the new run in history. Component tests: rows render all columns, manual-only labeling, run-now triggers request and shows new Queued/Running run, filters narrow/restore. Verify: `npm test` green.
+- [ ] 4.2 Job detail screen: overview tiles (recent run counts/status), run history newest-first (status, trigger cause, start, duration), read-only configuration section equal to the job spec fields (schedule, dbt args, freshness/docs_refresh). Component tests: history ordering, config matches fixture spec, freshness shown as enabled. Verify: `npm test` green.
+
+## 5. Runs screens (spec: `run-monitoring`)
+
+- [ ] 5.1 Run history screen: project-wide table (job name, status chip, trigger cause, start time, duration) with job + status filter chips, sourced from `GET /api/runs`. Component tests: failed scheduled run shows Error chip, per-job filter narrows, empty state before any run. Verify: `npm test` green.
+- [ ] 5.2 Run detail screen: status header (state, timings, rerun action → `POST /api/runs/{id}/rerun` linking to the new run), ordered step timeline with per-step state/duration, log viewer for the selected step (truncation banner per dbt Cloud behavior), per-node results table with Success/Failure/Warning/Skipped facets and failure reason, artifact links (manifest/run_results), snapshot-miss renders the spec'd empty state. Component tests: failed-test scenario shows failing node + reason + viewable logs, all-green successful run, rerun starts new run, snapshot-miss empty state. Verify: `npm test` green.
+
+## 6. Freshness screen (spec: `freshness-reporting`)
+
+- [ ] 6.1 Freshness screen under Data sources: table of source name, `max_loaded_at`, age, warn/error thresholds, Pass/Warn/Error chips; `produced_at` snapshot timestamp displayed; empty state explaining how results are produced; Error row ↔ failed run and Warn row ↔ successful run consistency (against `GET /api/freshness` + run data). Component tests for pass/warn/error rows, snapshot timestamp, empty state, run-outcome consistency. Verify: `npm test` green.
+
+## 7. Integration, docs, acceptance
+
+- [ ] 7.1 CI (`.woodpecker.yml`): Node build + `npm test` job for `web/` alongside the existing Python gate; pinned Node version matches `.nvmrc`. Verify: job config valid; local `npm ci && npm test && npm run build` exits 0.
+- [ ] 7.2 Docs: new `docs/ui.md` (screens, routes `/`, `/api/*`, services, env vars) linked from README/architecture service table; update `config/caddy` docs references to the new `/` route. Verify: no doc claims `/` still redirects to docs; env/service names match compose exactly.
+- [ ] 7.3 Stack acceptance against every scenario in the three specs: `docker compose up` → app loads at `/` (nav + breadcrumb), jobs list shows `nightly` with schedule, run-now starts a run, run detail shows steps/logs/node results with dbt Cloud state names, freshness screen shows Pass/Warn/Error rows with snapshot time after an opted-in run, API-down shows error notice with retry, empty states shown where spec'd. Record command + observed output per scenario.
+- [ ] 7.4 Integration gate: `uv run pytest` (whole suite), `npm ci && npm test && npm run build`, `docker compose config -q`, `openspec validate add-control-plane-ui --strict` all exit 0.
+
+## Workflow follow-up
+
+- Archive after review: `openspec archive add-control-plane-ui` (also implies `add-scheduling-alerting` should be archived first if still pending — sequence per `openspec list`).
