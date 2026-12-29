@@ -20,7 +20,13 @@ class OrchestratorAdapter(Protocol):
         ...
 
     def deploy(self, project: Path, spec: JobSpec) -> None:
-        """Render the spec into the orchestrator (e.g. write DAG files)."""
+        """Validate the spec and reconcile the orchestrator against it.
+
+        An invalid spec must fail here, before any orchestrator state
+        changes. Reconciliation writes no files: discovery-based
+        orchestrators (Airflow, design D1) pick additions and removals up
+        on their next parse of the mounted spec.
+        """
         ...
 
     def trigger(self, job_name: str, overrides: dict | None = None) -> str:

@@ -10,7 +10,10 @@ lineage, and persisted state artifacts for slim CI — packaged as a single
 > **Status: pre-alpha.** Contracts and interfaces are defined
 > ([MVP-SCOPE.md](MVP-SCOPE.md)); **M0 is validated** — the dbt-oss runner
 > image builds and runs the sample project against DuckDB (2 models, 6 tests).
-> M1–M4 (Airflow DAG factory, full stack boot) remain. Do not use in
+> **M1 (Airflow adapter + DAG factory), M2 stack wiring, and M4 docs refresh
+> are implemented** (change `add-scheduling-alerting`): unit-tested, the
+> derived Airflow image builds — but end-to-end stack acceptance has not run
+> yet. M3 (CI contract) is scaffolded and exercised. Do not use in
 > production.
 
 ## Why Offtake
@@ -22,13 +25,14 @@ rebuilds that platform layer on open components:
 | dbt Cloud provides | Offtake |
 |---|---|
 | Job scheduler + run history | [Apache Airflow](https://airflow.apache.org/) behind an orchestrator adapter |
+| Job failure alerts | Slack webhook + Airflow SMTP email ([docs/alerting.md](docs/alerting.md)) |
 | CI with state comparison | CI-agnostic CLI contract (`offtake ci *`) — bring GitHub Actions, Buildkite, anything |
 | Docs + lineage | `dbt docs` output served statically, refreshed on every run |
 | Hosted state (`dbt State`) | Per-environment artifacts on your own disk (`manifest.json`, `run_results.json`) |
 | Warehouse compute | **Your** warehouse — DuckDB in the MVP; Databricks et al. after |
 
-Non-goals for the MVP (auth, multi-tenancy, alerting, Postgres targets,
-Semantic Layer) are listed in [MVP-SCOPE.md](MVP-SCOPE.md) §4.
+Non-goals for the MVP (auth, multi-tenancy, Postgres targets, Semantic
+Layer) are listed in [MVP-SCOPE.md](MVP-SCOPE.md) §4.
 
 ## Quickstart
 
@@ -71,14 +75,13 @@ flowchart TB
     P --> PROXY
     subgraph Stack["docker compose (your infrastructure)"]
         PROXY["Caddy — one entrypoint"]
-        AF["Airflow<br/>scheduler + run history"]
-        RUN["runner image<br/>dbt-oss + DuckDB"]
+        AF["Airflow<br/>scheduler + run history<br/>dbt runs in-container"]
+        RUN["runner image<br/>dbt-oss + DuckDB<br/>CI + manual runs"]
         DOCS["static docs site"]
         OBJ[("RustFS S3<br/>artifacts/<br/>&lt;project&gt;/&lt;env&gt;/")]
     end
     PROXY --> AF
     PROXY --> DOCS
-    AF --> RUN
     RUN --> OBJ
     RUN -.-> DOCS
 ```
@@ -95,7 +98,7 @@ runner/                 dbt runner image (dbt-oss)
 examples/sample_project/  working dbt project + offtake.jobs.yml
 pipelines/reference-ci.sh CI-agnostic reference pipeline
 .woodpecker.yml         Woodpecker CI: tests + compose/Caddy validation + image build
-docs/                   install · architecture · job-spec
+docs/                   install · architecture · alerting · job-spec
 openspec/               spec-driven change workflow (specs + changes)
 .agents/skills/         AgentSkills for AI coding agents (incl. OpenSpec workflows)
 ```

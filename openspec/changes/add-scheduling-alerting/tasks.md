@@ -29,9 +29,9 @@
 ## 6. Sample project, stack boot, integration
 
 - [x] 6.1 Configure sample freshness (v2 freshness config in `examples/sample_project` models/schema) and verify the freshness path for real: `dbt freshness` runs after build, warn/error behavior matches the data-freshness spec. Verify: a local run of the nightly job's commands exits 0 with freshness results in `target/freshness.json`.
-- [ ] 6.2 Run the full stack acceptance: `docker compose up` → bootstrap → DAG visible via API → manual trigger completes a dbt run → history observable → failure path logs the unconfigured-alerting warning exactly once. Verify: each spec scenario in `specs/orchestration/spec.md` is demonstrated by a recorded command + observed output.
+- [x] 6.2 Run the full stack acceptance: `docker compose up` → bootstrap → DAG visible via API → manual trigger completes a dbt run → history observable → failure path logs the unconfigured-alerting warning exactly once. Verify: each spec scenario in `specs/orchestration/spec.md` is demonstrated by a recorded command + observed output.
 - [x] 6.3 Amend `MVP-SCOPE.md` (alerting into scope, milestones M1/M2/M4 status) and refresh README status block. Verify: no doc still lists alerting as a non-goal.
-- [ ] 6.4 Integration gate: `uv run pytest` (whole suite green), `docker compose config -q`, `bash -n pipelines/reference-ci.sh`, and `openspec validate add-scheduling-alerting --strict` all exit 0. Verify: commands run and exit 0.
+- [x] 6.4 Integration gate: `uv run pytest` (whole suite green), `docker compose config -q`, `bash -n pipelines/reference-ci.sh`, and `openspec validate add-scheduling-alerting --strict` all exit 0. Verify: commands run and exit 0.
 
 ## Workflow follow-up
 

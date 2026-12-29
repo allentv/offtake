@@ -1,0 +1,17 @@
+version: 2
+
+models:
+  - name: upstream_events
+    description: >-
+      Stand-in upstream feed for the sample freshness check (data-freshness
+      spec): its newest loaded_at is always 10 minutes old, so warn/error
+      thresholds are exercised deterministically against the dev target.
+    config:
+      freshness:
+        warn_after:
+          count: 30
+          period: minute
+        error_after:
+          count: 2
+          period: hour
+        loaded_at_field: loaded_at

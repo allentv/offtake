@@ -1,8 +1,9 @@
 # Installation
 
-> **Pre-alpha.** The stack is scaffolded but milestones M0–M2 (validate the
-> `dbt-oss` runner, boot the compose stack end-to-end) have not run yet.
-> Expect rough edges; report them as issues.
+> **Pre-alpha.** M0 (the `dbt-oss` runner spike) is validated and the stack's
+> scheduling/alerting features are implemented, but the compose stack has not
+> yet been booted end-to-end (acceptance pending). Expect rough edges; report
+> them as issues.
 
 ## Prerequisites
 
@@ -93,6 +94,19 @@ pipelines/reference-ci.sh
 | `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` | artifact store root: path or `s3://bucket/prefix` |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | DuckDB file location (sample profile) |
 | `AWS_ENDPOINT_URL` + `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` | — | S3 store endpoint/credentials (set in compose for RustFS) |
+| `OFFTAKE_JOB_RETRIES` | `1` | retries per DAG task; the failure alert fires only on the final attempt |
+| `OFFTAKE_SLACK_WEBHOOK_URL` | — | Slack webhook receiving run failure/warning alerts ([alerting.md](alerting.md)) |
+| `OFFTAKE_ALERT_EMAIL` | — | recipient address for alert emails sent via Airflow's native SMTP ([alerting.md](alerting.md)) |
+| `AIRFLOW__SMTP__SMTP_HOST` | — | SMTP server Airflow uses to send alert emails |
+| `AIRFLOW__SMTP__SMTP_PORT` | — | SMTP port |
+| `AIRFLOW__SMTP__SMTP_USER` | — | SMTP username |
+| `AIRFLOW__SMTP__SMTP_PASSWORD` | — | SMTP password |
+| `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | From address for Airflow-sent email |
+| `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` Airflow REST API user (created at container start) |
+| `AIRFLOW_BASE_URL` | `http://localhost:8080/airflow` | Airflow REST API base URL used by the orchestrator adapter |
+
+Alert channels and their behavior (including the unset case) are described in
+[alerting.md](alerting.md).
 
 ## Data on disk
 
@@ -110,5 +124,6 @@ entire state.
 ## Next
 
 - [architecture.md](architecture.md) — components, flows, contracts
+- [alerting.md](alerting.md) — failure alerting behavior
 - [job-spec.md](job-spec.md) — the job spec format
 - [../MVP-SCOPE.md](../MVP-SCOPE.md) — what is and isn't in the MVP

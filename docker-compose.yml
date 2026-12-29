@@ -29,22 +29,64 @@ services:
       retries: 10
 
   airflow:
-    # Pinned: validate in M2; evaluate Airflow 3.x in M1 (MVP-SCOPE §6.1).
-    image: apache/airflow:2.10.5-python3.12
+    # Derived image (D2): stock Airflow + dbt-oss + the offtake CLI, so DAG
+    # tasks run dbt in-container. Pinned: validate in M2; evaluate Airflow 3.x
+    # in M1 (MVP-SCOPE §6.1).
+    build:
+      context: . # repo root: Dockerfile copies pyproject.toml, LICENSE, src/
+      dockerfile: airflow/Dockerfile
+    # Bind mounts arrive host-owned (git clone uid, or root:755 for fresh
+    # ./volumes/*); the image default uid 50000 can write none of them, so a
+    # fresh checkout failed every dbt run. Root matches the runner image
+    # (already root) and needs zero ownership fix-ups (orchestration spec:
+    # no manual fix-up beyond the documented bootstrap).
+    user: "0:0"
     environment:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://offtake:offtake@airflow-db:5432/offtake_airflow
       AIRFLOW__WEBSERVER__BASE_URL: http://localhost:8080/airflow
+      # REST basic auth for the adapter/API (stock default is session-only,
+      # which 401s every programmatic client); keep session for the web UI.
+      AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
+      # Alerting (D4/D6): channel + SMTP passthrough, job retry count.
+      OFFTAKE_JOB_RETRIES: ${OFFTAKE_JOB_RETRIES:-1}
+      # Warehouse path for the sample profile (same value the runner sets) —
+      # without it dbt writes a relative DuckDB file outside the mount.
+      OFFTAKE_DUCKDB_PATH: /workspace/warehouse/offtake.duckdb
+      OFFTAKE_SLACK_WEBHOOK_URL: ${OFFTAKE_SLACK_WEBHOOK_URL:-}
+      OFFTAKE_ALERT_EMAIL: ${OFFTAKE_ALERT_EMAIL:-}
+      AIRFLOW__SMTP__SMTP_HOST: ${AIRFLOW__SMTP__SMTP_HOST:-}
+      AIRFLOW__SMTP__SMTP_PORT: ${AIRFLOW__SMTP__SMTP_PORT:-}
+      AIRFLOW__SMTP__SMTP_USER: ${AIRFLOW__SMTP__SMTP_USER:-}
+      AIRFLOW__SMTP__SMTP_PASSWORD: ${AIRFLOW__SMTP__SMTP_PASSWORD:-}
+      AIRFLOW__SMTP__SMTP_MAIL_FROM: ${AIRFLOW__SMTP__SMTP_MAIL_FROM:-}
+      # REST API basic auth (D3): fixed service user created at startup.
+      OFFTAKE_AIRFLOW_API_PASSWORD: ${OFFTAKE_AIRFLOW_API_PASSWORD:-offtake}
+      AIRFLOW_BASE_URL: http://localhost:8080/airflow
     depends_on:
       airflow-db:
         condition: service_healthy
     volumes:
       - ./dags:/opt/airflow/dags
-      - ./examples/sample_project:/workspace/project:ro
+      # Not :ro — DAG tasks run dbt here and write target/ and logs/.
+      - ./examples/sample_project:/workspace/project
       - ./volumes/artifacts:/workspace/artifacts
       - ./volumes/warehouse:/workspace/warehouse
-    command: ["bash", "-c", "airflow db migrate && exec airflow standalone"]
+    # Not `airflow standalone`: its random password would break the REST API.
+    # Create the fixed offtake API user (tolerating re-runs), then serve.
+    command:
+      - bash
+      - -c
+      - |
+        airflow db migrate
+        # --firstname/--lastname are the real CLI flags (camelCase fails and
+        # `|| true` would hide it); tolerate the re-run "already exists" error,
+        # then assert the user exists so a silent failure kills startup loudly.
+        airflow users create --username offtake --password "$$OFFTAKE_AIRFLOW_API_PASSWORD" --role Admin --email offtake@example.com --firstname Offtake --lastname Api || true
+        airflow users list | grep -qw offtake
+        airflow webserver &
+        exec airflow scheduler
 
   runner:
     build:

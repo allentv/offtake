@@ -25,6 +25,8 @@ jobs:                      # required; non-empty list
     target: dev            # optional; dbt target (default: dev)
     full_refresh: false    # optional; bool → --full-refresh
     defer: false           # optional; bool → --defer (adapter supplies --state)
+    freshness: false       # optional; bool → run `dbt freshness` after a successful build
+    docs_refresh: false    # optional; bool → regenerate docs site after a successful run
 ```
 
 ## Fields
@@ -39,6 +41,8 @@ jobs:                      # required; non-empty list
 | `jobs[].target` | string | `dev` | `--target <value>` |
 | `jobs[].full_refresh` | bool | `false` | `--full-refresh` |
 | `jobs[].defer` | bool | `false` | `--defer` (adapter must also pass `--state`) |
+| `jobs[].freshness` | bool | `false` | run `dbt freshness` after a successful build |
+| `jobs[].docs_refresh` | bool | `false` | regenerate docs site after a successful run |
 
 Unknown keys are rejected (fail fast, mirroring dbt v2's strict validation
 philosophy).
@@ -52,6 +56,7 @@ philosophy).
 - `jobs` missing or empty
 - a job lacks `name`, names are duplicated, or unknown keys appear
 - `schedule` is not exactly 5 whitespace-separated fields
+- `freshness` or `docs_refresh` is not a boolean
 
 ## CLI exit-code contract (for CI)
 

@@ -17,9 +17,5 @@ logs/
 *.duckdb.wal
 .user.yml
 
-# Generated Airflow DAGs (written by the orchestrator adapter at deploy time)
-dags/*
-!dags/.gitkeep
-
 # Local env
 .env

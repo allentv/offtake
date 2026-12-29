@@ -18,7 +18,7 @@ flowchart TB
     subgraph Stack["docker compose — single host"]
         PROXY["proxy<br/>Caddy :8080"]
         subgraph Orch["Orchestrator"]
-            AF["Airflow (LocalExecutor)<br/>scheduler + webserver"]
+            AF["Airflow (LocalExecutor)<br/>scheduler + webserver<br/>DAGs discovered at re-parse from the<br/>mounted offtake.jobs.yml — no generated files"]
             APG[("Postgres 16<br/>Airflow metadata only")]
         end
         RUN["runner image<br/>offtake CLI + dbt-oss"]
@@ -31,7 +31,7 @@ flowchart TB
     CI -->|"offtake ci * (subprocess)"| RUN
     PROXY -->|"/airflow/"| AF
     PROXY -->|"/docs/"| DOCS
-    AF -->|"renders DAGs from job specs;<br/>runs dbt in runner image"| RUN
+    AF -->|"dbt build + freshness<br/>run in-container via dbt-oss"| DW
     RUN -->|"push artifacts (D7)"| OBJ
     RUN --> DW
     RUN -.->|"dbt docs generate"| DOCS
@@ -41,9 +41,9 @@ flowchart TB
 | Component | Tech | Role | Port |
 |---|---|---|---|
 | `proxy` | caddy:2-alpine | Single entrypoint: `/airflow/` and `/docs/` (Caddyfile) | 8080 → 80 |
-| `airflow` | apache/airflow (LocalExecutor) | Scheduling, manual triggers, run history | internal |
+| `airflow` | derived image (`airflow/Dockerfile`): `apache/airflow:2.10.5` + `dbt-oss` + offtake, LocalExecutor | Scheduling, manual triggers, run history; DAG tasks run dbt in-container; a fixed `offtake` REST API user (env-configured password, `OFFTAKE_AIRFLOW_API_PASSWORD`) is created at startup | internal |
 | `airflow-db` | postgres:16-alpine | Airflow metadata **only** — unrelated to dbt warehouse targets | internal |
-| `runner` | built from `runner/` (`dbt-oss` + offtake) | Executes dbt; also the CI entrypoint | — |
+| `runner` | built from `runner/` (`dbt-oss` + offtake) | dbt execution for CI and manual runs — the CI entrypoint; DAG tasks do not use it (they run in `airflow`, D2) | — |
 | `rustfs` | rustfs/rustfs | S3-compatible object store: artifact state (D7), bucket `offtake-artifacts` | 9000 API, 9001 console |
 | `rustfs-init` | runner image (`offtake artifacts ensure`) | Idempotent bucket bootstrap (`--profile tools`) | — |
 | warehouse | bind mount `volumes/warehouse` | DuckDB file (D5) | — |
@@ -54,19 +54,28 @@ Notes:
   warehouse-target gap (no Postgres adapter in dbt v2, D6) is unaffected by it.
 - The runner service is not started by default (`profiles: ["runner"]`); it is
   invoked via `docker compose run runner …` and by CI.
-- Image pins live in `docker-compose.yml`; validating them (and evaluating
-  Airflow 3.x vs 2.10) is milestone **M2/M1** — the stack has not been booted
-  end-to-end yet.
+- Image pins live in `docker-compose.yml` and `airflow/Dockerfile`. The pin
+  itself is evaluated: **Airflow 2.10.5** is pinned and its derived image
+  (dbt-oss + offtake) builds. Evaluating **Airflow 3.x** remains future work —
+  every Airflow-specific call lives in the adapter module and
+  `dags/offtake_jobs.py`, so a version bump touches one layer. The stack has
+  not been booted end-to-end yet (acceptance pending).
 
 ## Data flows
 
-### 1. Scheduled / manual run (post-M1)
+### 1. Scheduled / manual run
 
-1. A job spec (`offtake.jobs.yml`, §Contracts) is deployed by an orchestrator
-   adapter — MVP's Airflow adapter renders each job as a DAG (M1).
-2. Airflow schedules or accepts a trigger, starts the runner image with the
-   project and volume mounts.
-3. The runner invokes `dbt build` with the job's selection args.
+1. A job spec (`offtake.jobs.yml`, §Contracts) is validated and reconciled by
+   an orchestrator adapter — MVP's Airflow adapter renders one DAG per job at
+   Airflow's DAG re-parse (M1).
+2. Airflow schedules or accepts a trigger and runs the job's dbt command
+   inside its own container: the derived `airflow/Dockerfile` image
+   (apache/airflow + dbt-oss + offtake) ships dbt for exactly this (design
+   D2). The `runner` image is not involved — it stays the CI/manual
+   entrypoint.
+3. The in-container task invokes `dbt build` with the job's selection args; a
+   failure on the task's final attempt fires the alert callback
+   ([alerting.md](alerting.md)).
 4. `manifest.json` / `run_results.json` are written under
    `volumes/artifacts/<project>/<env>/` (contract D7).
 5. Docs are regenerated; the static site under `volumes/docs/` updates.
@@ -98,7 +107,7 @@ automatically when the artifact is present.
 ```python
 class OrchestratorAdapter(Protocol):
     def validate(self, spec: JobSpec) -> list[str]: ...
-    def deploy(self, project: Path, spec: JobSpec) -> None: ...
+    def deploy(self, project: Path, spec: JobSpec) -> None: ...  # validate + reconcile; writes no files
     def trigger(self, job_name: str, overrides: dict | None = None) -> str: ...
     def status(self, run_id: str) -> str: ...  # queued|running|success|failed
 ```
@@ -106,6 +115,12 @@ class OrchestratorAdapter(Protocol):
 Input is always a validated `JobSpec` (YAML, `version: 1`) — adapters never
 parse YAML themselves. MVP ships the Airflow implementation (M1); a Dagster
 adapter consumes the same specs unchanged.
+
+`deploy` is validate-and-reconcile, not a file write: an invalid spec fails
+validation before any orchestrator state changes, and the Airflow adapter
+generates no DAG files — Airflow discovers one DAG per job from the mounted
+`offtake.jobs.yml` at its next re-parse, so added or removed jobs reconcile
+automatically.
 
 ### CI contract — `src/offtake/cli.py`
 
@@ -150,16 +165,22 @@ for slim CI today and Cloud-migration importers later.
 | `AWS_ENDPOINT_URL` | — | boto3 endpoint (compose sets `http://rustfs:9000`) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | store credentials (compose defaults: `offtake` / `offtake-secret`) |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile |
+| `OFFTAKE_JOB_RETRIES` | `1` | DAG task retries (alert fires on the final attempt only) |
+| `OFFTAKE_SLACK_WEBHOOK_URL` | — | Slack alert webhook — [alerting.md](alerting.md) |
+| `OFFTAKE_ALERT_EMAIL` | — | alert email recipient (Airflow native SMTP) |
+| `AIRFLOW__SMTP__SMTP_HOST` / `AIRFLOW__SMTP__SMTP_PORT` / `AIRFLOW__SMTP__SMTP_USER` / `AIRFLOW__SMTP__SMTP_PASSWORD` / `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | Airflow's native SMTP, used for alert email |
+| `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` API user, created at container start |
+| `AIRFLOW_BASE_URL` | `http://localhost:8080/airflow` | orchestrator adapter's REST API base URL |
 
 ## Milestone status
 
 | Milestone | State |
 |---|---|
 | M0 — dbt-oss + DuckDB container spike | ✅ validated — runner image builds (`dbt-oss` installs), `ci prepare` + `ci build` pass in-container: 2 models, 6 tests on DuckDB |
-| M1 — job specs → Airflow DAG factory | ⬜ interface defined, adapter not built |
-| M2 — compose stack boots end-to-end | ⬜ files written, unvalidated |
+| M1 — job specs → Airflow DAG factory | 🟡 implemented by `add-scheduling-alerting` (AirflowAdapter + discovery DAG, unit-tested) — manual-trigger acceptance pending |
+| M2 — compose stack boots end-to-end | 🟡 implemented (derived Airflow image + compose wiring; image builds) — stack boot acceptance pending |
 | M3 — CI CLI contract | 🟡 scaffolded; unit-tested (mocked dbt) and exercised end-to-end in the runner container |
-| M4 — docs integration + acceptance run | ⬜ not started |
+| M4 — docs integration + acceptance run | 🟡 implemented (install/architecture/alerting docs + post-run docs refresh) — acceptance run pending |
 
 Verification commands (`uv run pytest`, `docker compose config -q`) are in
 [AGENTS.md](../AGENTS.md).

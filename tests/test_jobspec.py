@@ -34,6 +34,31 @@ def test_dbt_args_selection():
     assert "--full-refresh" in spec.job("on-demand").dbt_args()
 
 
+def test_freshness_and_docs_refresh_parse_when_present():
+    spec = parse_job_spec(
+        {**VALID, "jobs": [{"name": "a", "freshness": True, "docs_refresh": True}]}
+    )
+    job = spec.job("a")
+    assert job.freshness is True
+    assert job.docs_refresh is True
+
+
+def test_freshness_and_docs_refresh_default_false():
+    spec = parse_job_spec(VALID)
+    for job in spec.jobs:
+        assert job.freshness is False
+        assert job.docs_refresh is False
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("freshness", "yes"), ("freshness", 1), ("docs_refresh", "yes"), ("docs_refresh", 1)],
+)
+def test_freshness_and_docs_refresh_reject_non_boolean(key, value):
+    with pytest.raises(JobSpecError, match="must be a boolean"):
+        parse_job_spec({**VALID, "jobs": [{"name": "a", key: value}]})
+
+
 @pytest.mark.parametrize(
     ("raw", "match"),
     [

@@ -7,6 +7,8 @@ jobs:
     schedule: "0 3 * * *"
     target: dev
     full_refresh: false
+    freshness: true
+    docs_refresh: true
 
   - name: on-demand
     target: dev

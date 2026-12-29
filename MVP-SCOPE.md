@@ -9,7 +9,7 @@
 
 ## 1. Product thesis
 
-dbt Cloud customers who want to keep their data and infrastructure in their own cloud need a drop-in replacement for the *platform around dbt*: scheduling, run history, CI, docs/lineage, and eventually alerts — with a migration path that makes switching from Cloud feel safer than staying.
+dbt Cloud customers who want to keep their data and infrastructure in their own cloud need a drop-in replacement for the *platform around dbt*: scheduling, run history, CI, docs/lineage, and alerts — with a migration path that makes switching from Cloud feel safer than staying.
 
 The engine itself is free and commoditized. Our product is the operational layer, the migration experience, and AWS-native depth.
 
@@ -35,7 +35,7 @@ The engine itself is free and commoditized. Our product is the operational layer
 
 **G1.** One command (`docker compose up`) yields a working dbt platform: import a project, see it scheduled, run it, inspect history, browse generated docs — all local, no external accounts.
 
-**G2.** Every integration point that differs across customers (orchestrator, CI, and later: alerting, warehouse) sits behind an explicit interface with exactly one production implementation shipped in the MVP.
+**G2.** Every integration point that differs across customers (orchestrator, CI, alerting, warehouse) sits behind an explicit interface with exactly one production implementation shipped in the MVP.
 
 **G3.** The same entrypoint used by the orchestrator is callable from any CI system, so "pluggable CI" is a contract, not a feature.
 
@@ -47,7 +47,7 @@ The engine itself is free and commoditized. Our product is the operational layer
 - ❌ Multi-tenancy, user auth, RBAC, SSO — single-user local install.
 - ❌ Dagster adapter *implementation* — only the orchestrator interface exists; Dagster is the first post-MVP adapter.
 - ❌ Concrete GitHub Actions/GitLab/Buildkite integrations — only the CI contract + one reference invocation documented.
-- ❌ Alerting (Slack/PagerDuty/email), SLA/freshness monitoring, Elementary integration.
+- ❌ On-call paging integrations (PagerDuty) and Elementary.
 - ❌ Semantic Layer, dbt Mesh governance, hosted Explorer-grade UX.
 - ❌ k8s/Helm packaging, HA, remote execution, autoscaling.
 - ❌ Migration importers for dbt Cloud environments/jobs (post-MVP — but artifact continuity per D7 keeps the door open).
@@ -67,7 +67,7 @@ flowchart TB
             PG[("Postgres 16<br/>Airflow metadata")]
         end
 
-        RUN["dbt runner container<br/>dbt-oss v2 + DuckDB adapter<br/>invoked by DAG factory"]
+        RUN["dbt runner container<br/>dbt-oss v2 + DuckDB adapter<br/>CI + manual entrypoint"]
 
         DOCS["Static docs site<br/>dbt docs generate output"]
 
@@ -80,7 +80,7 @@ flowchart TB
     CI["Any CI system<br/>(adapter: CLI contract)"] --> NG
     NG --> AF
     NG --> DOCS
-    AF --> RUN
+    AF -->|"dbt build, in-container"| DP
     RUN --> ART
     RUN --> DP
     RUN -.-> DOCS
@@ -92,7 +92,7 @@ flowchart TB
 | Reverse proxy | nginx or Caddy | Single port; routes `/airflow`, `/docs`, `/api` |
 | Airflow | `apache/airflow` (LocalExecutor) | Scheduling, manual triggers, run history UI |
 | Postgres 16 | `postgres` | Airflow metadata only |
-| dbt runner | `dbt-oss` v2 + DuckDB adapter, CLI entrypoint | Executes jobs; also the CI entrypoint (G3) |
+| dbt runner | `dbt-oss` v2 + DuckDB adapter, CLI entrypoint | CI + manual entrypoint (G3); DAG tasks run dbt in the Airflow container instead |
 | Artifact store | RustFS (S3-compatible, compose service) + bind-mount fallback | D7 state/manifest persistence |
 | Docs | static file server | `dbt docs` site |
 | DuckDB | file in volume | Target warehouse (D5) |
@@ -116,7 +116,7 @@ interface OrchestratorAdapter:
     status(run_id) -> state         # queued|running|success|failed
 ```
 
-- **MVP impl:** `airflow/` — generates DAG files from job specs; `deploy` = drop DAGs into the Airflow DAGs folder; `trigger` = Airflow REST API.
+- **MVP impl:** `airflow/` — renders one DAG per job from job specs at Airflow's re-parse (no generated files); `deploy` = validate + reconcile; `trigger` = Airflow REST API with a fixed `offtake` service user.
 - **Post-MVP:** `dagster/` maps job specs to assets + schedules; same job specs unchanged.
 - Job spec format (YAML) is versioned and documented in the MVP — it *is* the contract.
 
@@ -154,6 +154,7 @@ offtake docs build   # regenerate docs site from current branch
 7. Artifact persistence per project/environment; `state:modified` demonstrable.
 8. CI CLI contract (`offtake ci *`, §6.2) + reference pipeline; same code path as orchestrator.
 9. Install doc + architecture doc + job-spec reference (docs are part of scope).
+10. Run failure alerting (Slack webhook + Airflow SMTP email) and opt-in freshness checks with warn/error notifications — [docs/alerting.md](docs/alerting.md).
 
 **Out of scope:** everything in §4.
 
@@ -174,14 +175,14 @@ A reviewer on a clean machine with Docker must be able to:
 
 ## 9. Milestones
 
-| M | Deliverable | Size |
-|---|---|---|
-| **M0** | Spike: `dbt-oss` v2 in a container builds a sample project on DuckDB; confirm docs generation and artifact layout; confirm OSS ships the DuckDB adapter (**top unknown**) | 2–3 days |
-| **M1** | Job-spec schema + Airflow DAG factory + runner container; manual trigger works | 1–1.5 weeks |
-| **M2** | Compose stack complete: proxy, Airflow+PG, artifact/doc volumes, seed project, healthchecks | 1 week |
-| **M3** | CI CLI contract (`dbtctl ci *`) + reference pipeline + state-based selection against persisted artifacts | 1 week |
-| **M4** | Docs site integration + acceptance run of §8 + install/architecture/job-spec docs | 1 week |
-| | **Total to MVP** | **~5–6 engineer-weeks** |
+| M | Deliverable | Status | Size |
+|---|---|---|---|
+| **M0** | Spike: `dbt-oss` v2 in a container builds a sample project on DuckDB; confirm docs generation and artifact layout; confirm OSS ships the DuckDB adapter (**top unknown**) | ✅ validated | 2–3 days |
+| **M1** | Job-spec schema + Airflow DAG factory + runner container; manual trigger works | 🟡 implemented by `add-scheduling-alerting` — manual-trigger acceptance pending | 1–1.5 weeks |
+| **M2** | Compose stack complete: proxy, Airflow+PG, artifact/doc volumes, seed project, healthchecks | 🟡 implemented by `add-scheduling-alerting` (incl. derived Airflow image; builds) — stack boot acceptance pending | 1 week |
+| **M3** | CI CLI contract (`dbtctl ci *`) + reference pipeline + state-based selection against persisted artifacts | 🟡 scaffolded; unit-tested and exercised in the runner container | 1 week |
+| **M4** | Docs site integration + acceptance run of §8 + install/architecture/job-spec docs | 🟡 implemented by `add-scheduling-alerting` (docs incl. alerting; post-run docs refresh) — acceptance run pending | 1 week |
+| | **Total to MVP** | | **~5–6 engineer-weeks** |
 
 M0 is deliberately first: if `dbt-oss` lacks the DuckDB adapter or docs generation behaves differently than the full distribution, D5/D1 need revisit before anything is built.
 

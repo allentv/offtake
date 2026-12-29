@@ -27,6 +27,8 @@ class Job:
     target: str = "dev"  # dbt target within the profile
     full_refresh: bool = False
     defer: bool = False  # use prod artifacts for unselected nodes
+    freshness: bool = False  # run `dbt freshness` after a successful build
+    docs_refresh: bool = False  # regenerate docs site after a successful run
 
     def dbt_args(self) -> list[str]:
         args: list[str] = []
@@ -78,7 +80,16 @@ def parse_job_spec(raw: object) -> JobSpec:
     if not isinstance(jobs_raw, list) or not jobs_raw:
         raise JobSpecError("'jobs' must be a non-empty list")
 
-    known_keys = {"name", "schedule", "select", "target", "full_refresh", "defer"}
+    known_keys = {
+        "name",
+        "schedule",
+        "select",
+        "target",
+        "full_refresh",
+        "defer",
+        "freshness",
+        "docs_refresh",
+    }
     jobs: list[Job] = []
     seen: set[str] = set()
     for i, jr in enumerate(jobs_raw):
@@ -106,6 +117,10 @@ def parse_job_spec(raw: object) -> JobSpec:
         target = jr.get("target", "dev")
         if not isinstance(target, str) or not target:
             raise JobSpecError(f"{where}: 'target' must be a non-empty string")
+        for key in ("freshness", "docs_refresh"):
+            value = jr.get(key, False)
+            if not isinstance(value, bool):
+                raise JobSpecError(f"{where}: {key!r} must be a boolean")
         jobs.append(
             Job(
                 name=name,
@@ -114,6 +129,8 @@ def parse_job_spec(raw: object) -> JobSpec:
                 target=target,
                 full_refresh=bool(jr.get("full_refresh", False)),
                 defer=bool(jr.get("defer", False)),
+                freshness=bool(jr.get("freshness", False)),
+                docs_refresh=bool(jr.get("docs_refresh", False)),
             )
         )
 
