@@ -22,6 +22,7 @@ const ORCHESTRATION_ITEMS: NavItem[] = [
 
 const DATA_SOURCES: NavItem = { to: "/data-sources", label: "Data sources" };
 const LINEAGE: NavItem = { to: "/lineage", label: "Lineage" };
+const CATALOG: NavItem = { to: "/catalog", label: "Catalog" };
 
 function navLinkClass({ isActive }: { isActive: boolean }): string {
   // The active tint is accent/10 over white (#e9effd), where accent text
@@ -44,10 +45,15 @@ export default function App() {
   const orchestrationActive = ORCHESTRATION_ITEMS.some(
     (item) => pathname === item.to || pathname.startsWith(`${item.to}/`),
   );
-  // One area (Data sources → Freshness / Lineage): the area link reads
-  // active on either screen while the NavLink match keeps aria-current on
-  // the exact screen (app-shell spec: nav marks the current area).
-  const dataSourcesActive = pathname === DATA_SOURCES.to || pathname === LINEAGE.to;
+  // One area (Data sources → Freshness / Lineage / Catalog): the area link
+  // reads active on any of those screens while the NavLink match keeps
+  // aria-current on the exact screen (app-shell spec: nav marks the current
+  // area); the catalog's detail path stays within the area too.
+  const dataSourcesActive =
+    pathname === DATA_SOURCES.to ||
+    pathname === LINEAGE.to ||
+    pathname === CATALOG.to ||
+    pathname.startsWith(`${CATALOG.to}/`);
   // The deepest matched crumb names the page: the area for lists, the record
   // for detail screens; an unmatched path falls back to the brand alone.
   const pageTitle = crumbs[crumbs.length - 1]?.label;
@@ -92,6 +98,9 @@ export default function App() {
             <NavLink to={LINEAGE.to} className={navLinkClass}>
               {LINEAGE.label}
             </NavLink>
+            <NavLink to={CATALOG.to} className={navLinkClass}>
+              {CATALOG.label}
+            </NavLink>
           </div>
           <div className="border-t border-border pt-3">
             {/* Docs are served by the proxy, not a route: a plain anchor
@@ -126,6 +135,9 @@ export default function App() {
             </NavLink>
             <NavLink to={LINEAGE.to} className={navLinkClass}>
               {LINEAGE.label}
+            </NavLink>
+            <NavLink to={CATALOG.to} className={navLinkClass}>
+              {CATALOG.label}
             </NavLink>
             {/* Docs are served by the proxy, not a route: a plain anchor
                 keeps the full page load. */}

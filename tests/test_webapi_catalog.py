@@ -1,0 +1,110 @@
+"""Catalog endpoint (add-catalog-support, design D3/D4).
+
+Pure ``route_request`` tests over a temp artifact store — no sockets.
+"""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from offtake import artifacts
+from offtake.webapi import PROJECT_DIR_ENV, route_request
+
+# dbt catalog shape, served as-is (D4: no server-side projection).
+CATALOG = {
+    "nodes": {
+        "model.proj.orders": {
+            "id": "model.proj.orders",
+            "metadata": {"type": "BASE TABLE", "schema": "main", "name": "orders"},
+            "columns": {
+                "order_id": {"type": "INTEGER", "index": 1, "name": "order_id", "comment": None},
+            },
+            "stats": {},
+        },
+    },
+    "sources": {},
+}
+
+
+@pytest.fixture
+def store(tmp_path: Path, monkeypatch) -> Path:
+    """Isolated artifact-store root for a dbt project named ``proj``."""
+    root = tmp_path / "store"
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(root))
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    (project_dir / "dbt_project.yml").write_text("name: proj\n")
+    monkeypatch.setenv(PROJECT_DIR_ENV, str(project_dir))
+    return root
+
+
+def _write_catalog(root: Path, env: str, content: str, mtime: float) -> Path:
+    env_dir = root / "proj" / env
+    env_dir.mkdir(parents=True)
+    path = env_dir / "catalog.json"
+    path.write_text(content)
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def _get(mount: Path):
+    return route_request("GET", "/api/catalog", mount=mount)
+
+
+# --- GET /api/catalog ---------------------------------------------------------
+
+
+def test_catalog_prefers_prod_over_a_newer_dev_catalog(store: Path, tmp_path: Path):
+    _write_catalog(store, "dev-alice", json.dumps({"who": "alice"}), mtime=200.0)
+    _write_catalog(store, "prod", json.dumps(CATALOG), mtime=100.0)
+
+    status, payload = _get(tmp_path / "mount")
+
+    assert status == 200
+    assert payload == CATALOG  # prod's file, parsed as-is
+
+
+def test_catalog_falls_back_to_the_newest_non_prod_catalog(store: Path, tmp_path: Path):
+    _write_catalog(store, "dev-alice", json.dumps({"who": "alice"}), mtime=100.0)
+    _write_catalog(store, "dev-bob", json.dumps({"who": "bob"}), mtime=200.0)
+
+    status, payload = _get(tmp_path / "mount")
+
+    assert status == 200
+    assert payload == {"who": "bob"}
+
+
+def test_catalog_reads_env_dirs_from_the_mount(store: Path, tmp_path: Path):
+    """The compose ui-api reaches env dirs through the artifacts bind mount."""
+    _write_catalog(tmp_path / "mount", "prod", json.dumps(CATALOG), mtime=100.0)
+
+    status, payload = _get(tmp_path / "mount")
+
+    assert status == 200
+    assert payload == CATALOG
+
+
+def test_catalog_without_any_catalog_is_404_envelope(store: Path, tmp_path: Path):
+    status, payload = _get(tmp_path / "mount")
+
+    assert status == 404
+    assert payload["error"]["code"] == "not_found"
+
+
+@pytest.mark.parametrize("content", ["{definitely not json", "[1, 2, 3]"])
+def test_catalog_unparseable_is_404_envelope(store: Path, tmp_path: Path, content: str):
+    _write_catalog(store, "prod", content, mtime=100.0)
+
+    status, payload = _get(tmp_path / "mount")
+
+    assert status == 404
+    assert payload["error"]["code"] == "not_found"
+
+
+def test_catalog_rejects_post(tmp_path: Path):
+    status, payload = route_request("POST", "/api/catalog", mount=tmp_path / "mount")
+
+    assert status == 405
+    assert payload["error"]["code"] == "method_not_allowed"

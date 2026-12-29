@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import lineage
+from . import artifacts, lineage
 from .cli import _project_identity
 from .jobspec import Job, JobSpecError, load_job_spec
 from .orchestrators.airflow import AirflowAdapter, find_run, list_run_steps, list_runs
@@ -318,6 +318,49 @@ def _freshness(mount: Path) -> tuple[int, Json]:
     return 200, {"produced_at": produced_at, "results": results}
 
 
+def _find_catalog(mount: Path, project: str) -> Path | None:
+    """Locate the catalog to serve (design D3).
+
+    The project's ``prod`` environment wins whenever its catalog exists;
+    otherwise the newest ``<project>/<env>/catalog.json`` by mtime — the
+    lineage freshness rule. Local views only: the run-artifacts mount and
+    a filesystem artifact-store root; an ``s3://`` root stays out of the
+    read path (no network), mirroring ``lineage.find_manifest``.
+    """
+    roots = [mount]
+    store = artifacts.artifacts_root()
+    if not artifacts.is_s3_uri(store) and Path(store) != mount:
+        roots.append(Path(store))
+    for root in roots:
+        prod = root / project / "prod" / "catalog.json"
+        if prod.is_file():
+            return prod
+    candidates = [path for root in roots for path in root.glob("*/*/catalog.json") if path.is_file()]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
+def _catalog(mount: Path) -> tuple[int, Json]:
+    """``GET /api/catalog`` — the persisted catalog, served as-is (design D3/D4).
+
+    An absent or unparseable catalog degrades to the standard 404 envelope
+    — never a 500.
+    """
+    project = _project_identity(Path(os.environ.get(PROJECT_DIR_ENV, ".")))
+    path = _find_catalog(mount, project)
+    if path is None:
+        raise ApiError(404, "not_found", "no catalog available")
+    try:
+        payload = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        log.warning("catalog unreadable at %s: %s", path, exc)
+        raise ApiError(404, "not_found", "catalog unreadable") from None
+    if not isinstance(payload, dict):
+        raise ApiError(404, "not_found", "catalog unreadable")
+    return 200, payload
+
+
 def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tuple[int, Json]:
     parts = urlsplit(target)
     path = parts.path
@@ -339,6 +382,10 @@ def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tup
     if path == "/api/lineage":
         _require_method(method, "GET", path)
         return _lineage_graph(mount)
+
+    if path == "/api/catalog":
+        _require_method(method, "GET", path)
+        return _catalog(mount)
 
     if segments[:2] == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
         _require_method(method, "POST", path)

@@ -244,6 +244,7 @@ def test_render_build_command_carries_the_jobs_own_arguments():
     assert command is not None
 
     assert command.startswith("dbt build ")
+    assert "--write-catalog" in command
     assert "--project-dir /workspace/project" in command
     assert "--profiles-dir /workspace/project" in command
     assert "--select tag:daily" in command

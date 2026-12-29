@@ -81,6 +81,8 @@ def test_build_with_prod_manifest_uses_state(monkeypatch, tmp_path):
     rc = cli.main(["ci", "build", "--project", "p", "--state-dir", str(tmp_path)])
     assert rc == 0
     (cmd,) = rec.calls
+    assert cmd[0] == "build"
+    assert "--write-catalog" in cmd
     assert "--defer" in cmd
     assert cmd[cmd.index("--state") + 1] == str(tmp_path)
     assert cmd[cmd.index("--select") + 1] == "state:modified+"

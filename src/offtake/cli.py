@@ -117,7 +117,7 @@ def cmd_ci_build(args: argparse.Namespace) -> int:
     else:
         has_state = (state_dir / "manifest.json").exists()
 
-    cmd = ["build", *_common(args)]
+    cmd = ["build", "--write-catalog", *_common(args)]
     select = args.select
     if has_state:
         cmd += ["--defer", "--state", str(state_dir)]

@@ -19,6 +19,7 @@ Data sources) with an area → list → detail breadcrumb.
 | Run detail | `/runs/{run_id}` | run, node results, step logs, artifact links |
 | Freshness | `/data-sources` | `GET /api/freshness` |
 | Lineage | `/lineage[?node=…&run=…]` | `GET /api/lineage`, run-scoped `GET /api/runs/{run_id}/blast-radius`, overlay from `GET /api/runs/{run_id}/results` |
+| Catalog | `/catalog[/{unique_id}]` | `GET /api/catalog` |
 | Docs site | `/docs/` | static files (not part of the SPA) |
 
 Run states render with dbt Cloud's status names — Queued, Starting, Running,
@@ -54,6 +55,7 @@ The API is JSON with a uniform error envelope
 | `GET /api/freshness` | latest freshness snapshot + `produced_at` |
 | `GET /api/lineage` | stripped lineage graph (newest run snapshot's `manifest.json`, else the artifact store's `prod` manifest); 404 envelope when neither exists |
 | `GET /api/runs/{run_id}/blast-radius` | `{modified, downstream}` from the run's persisted `selection.json` + manifest closure; 404 envelope when the run recorded no selection |
+| `GET /api/catalog` | newest persisted `catalog.json` — the `prod` environment's when one exists, else the most recent catalog of any other environment; 404 envelope when none exists or the file is unparseable |
 
 Example payloads (kept in sync with `tests/test_webapi_lineage.py`):
 

@@ -373,7 +373,7 @@ def _selection_record_command(project: str, profiles: str, state: Path, target: 
 
 def _build_command(job: Job, project: str, profiles: str) -> str:
     """``dbt build`` carrying exactly the job's configured arguments."""
-    args = ["dbt", "build", "--project-dir", project, "--profiles-dir", profiles]
+    args = ["dbt", "build", "--write-catalog", "--project-dir", project, "--profiles-dir", profiles]
     args += job.dbt_args()
     record = ""
     if job.defer:

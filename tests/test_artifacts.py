@@ -91,10 +91,23 @@ def test_fetch_manifest_other_client_error_is_hard_error(monkeypatch, tmp_path):
 def test_upload_artifacts(monkeypatch, tmp_path):
     (tmp_path / "manifest.json").write_text("{}")
     (tmp_path / "run_results.json").write_text("{}")
+    (tmp_path / "catalog.json").write_text("{}")
     fake = FakeClient()
     monkeypatch.setattr(artifacts, "_s3_client", lambda: fake)
     keys = artifacts.upload_artifacts(tmp_path, "s3://b/proj/prod")
-    assert keys == ["s3://b/proj/prod/manifest.json", "s3://b/proj/prod/run_results.json"]
+    assert keys == [
+        "s3://b/proj/prod/manifest.json",
+        "s3://b/proj/prod/run_results.json",
+        "s3://b/proj/prod/catalog.json",
+    ]
+    assert len(fake.uploads) == 3
+
+    # absent catalog (pre-change artifacts) is skipped, not an error
+    (tmp_path / "catalog.json").unlink()
+    fake = FakeClient()
+    monkeypatch.setattr(artifacts, "_s3_client", lambda: fake)
+    keys = artifacts.upload_artifacts(tmp_path, "s3://b/proj/prod")
+    assert "s3://b/proj/prod/catalog.json" not in keys
     assert len(fake.uploads) == 2
 
 
@@ -259,6 +272,7 @@ def test_store_run_artifacts_copies_into_local_layout(tmp_path):
     target.mkdir()
     (target / "manifest.json").write_text("{}")
     (target / "run_results.json").write_text("{}")
+    (target / "catalog.json").write_text("{}")
     root = tmp_path / "store"
 
     written = artifacts.store_run_artifacts(target, str(root), "proj", "dev-allen")
@@ -266,6 +280,21 @@ def test_store_run_artifacts_copies_into_local_layout(tmp_path):
     stored = root / "proj" / "dev-allen"
     assert (stored / "manifest.json").is_file()
     assert (stored / "run_results.json").is_file()
+    assert (stored / "catalog.json").is_file()
+    assert len(written) == 3
+
+
+def test_store_run_artifacts_succeeds_without_catalog(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "manifest.json").write_text("{}")
+    (target / "run_results.json").write_text("{}")
+    root = tmp_path / "store"
+
+    written = artifacts.store_run_artifacts(target, str(root), "proj", "dev-allen")
+
+    stored = root / "proj" / "dev-allen"
+    assert not (stored / "catalog.json").exists()
     assert len(written) == 2
 
 

@@ -1,5 +1,6 @@
 import { Navigate, createBrowserRouter, type RouteObject } from "react-router-dom";
 import App from "./App";
+import { catalogRoutes } from "../features/catalog/routes";
 import FreshnessScreen from "../features/freshness/FreshnessScreen";
 import JobsList from "../features/jobs/JobsList";
 import { jobDetailRoutes } from "../features/jobs/routes";
@@ -37,6 +38,7 @@ export const routes: RouteObject[] = [
         element: <FreshnessScreen />,
       },
       ...lineageRoutes,
+      ...catalogRoutes,
     ],
   },
 ];

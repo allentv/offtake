@@ -5,6 +5,7 @@ stack, or any S3-compatible store):
 
     <root>/<project>/<env>/manifest.json
     <root>/<project>/<env>/run_results.json
+    <root>/<project>/<env>/catalog.json
 
 ``root`` = ``$OFFTAKE_ARTIFACTS_ROOT``: a filesystem path (bind mount) or an
 ``s3://bucket/prefix`` URI. boto3 picks up endpoint/credentials from the
@@ -23,7 +24,7 @@ ARTIFACTS_ROOT_ENV = "OFFTAKE_ARTIFACTS_ROOT"
 DEFAULT_ARTIFACTS_ROOT = "volumes/artifacts"
 DEV_ENV_PREFIX = "dev-"
 
-_ARTIFACT_FILES = ("manifest.json", "run_results.json")
+_ARTIFACT_FILES = ("manifest.json", "run_results.json", "catalog.json")
 
 
 class ArtifactStoreError(RuntimeError):
@@ -164,7 +165,8 @@ def store_run_artifacts(target_dir: Path, root: str, project: str, env: str) -> 
 def upload_artifacts(target_dir: Path, uri: str) -> list[str]:
     """Upload the run's artifacts from ``target_dir`` to an s3 prefix.
 
-    Requires manifest.json; run_results.json is uploaded when present.
+    Requires manifest.json; the remaining artifacts (run_results.json,
+    catalog.json) are uploaded when present.
     Returns the s3 URIs written.
     """
     from boto3.exceptions import S3UploadFailedError
