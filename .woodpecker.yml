@@ -2,7 +2,8 @@
 #
 # Thin consumer of the same contracts documented in AGENTS.md: the pipeline
 # runs the lint check, test suite, and pyrefly type check (the local
-# gate, per AGENTS.md), validates the compose stack and proxy config, and proves the
+# gate, per AGENTS.md), builds and tests the control-plane web UI,
+# validates the compose stack and proxy config, and proves the
 # runner image builds. Any other CI can run the equivalent steps — see
 # pipelines/reference-ci.sh for the dbt-side contract.
 services:
@@ -20,6 +21,17 @@ steps:
       - uv run ruff check
       - uv run pytest -q
       - uv run pyrefly check
+
+  # Control-plane web UI gate (add-control-plane-ui). The Node major must
+  # match mise.toml (`node = "26"`) and the pnpm major `pnpm = "12"`.
+  web:
+    image: node:26-slim
+    directory: web
+    commands:
+      - npm install -g pnpm@12
+      - pnpm install --frozen-lockfile
+      - pnpm test
+      - pnpm build
 
   compose-config:
     image: docker:cli

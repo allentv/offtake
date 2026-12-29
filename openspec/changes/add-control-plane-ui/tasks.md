@@ -34,7 +34,7 @@
 
 ## 7. Integration, docs, acceptance
 
-- [ ] 7.1 CI (`.woodpecker.yml`): Node build + `pnpm test` job for `web/` alongside the existing Python gate; pinned Node version matches `mise.toml`. Verify: job config valid; local `pnpm install --frozen-lockfile && pnpm test && pnpm build` exits 0.
+- [x] 7.1 CI (`.woodpecker.yml`): Node build + `pnpm test` job for `web/` alongside the existing Python gate; pinned Node version matches `mise.toml`. Verify: job config valid; local `pnpm install --frozen-lockfile && pnpm test && pnpm build` exits 0.
 - [ ] 7.2 Docs: new `docs/ui.md` (screens, routes `/`, `/api/*`, services, env vars) linked from README/architecture service table; update `config/caddy` docs references to the new `/` route. Verify: no doc claims `/` still redirects to docs; env/service names match compose exactly.
 - [ ] 7.3 Stack acceptance against every scenario in the three specs: `docker compose up` → app loads at `/` (nav + breadcrumb), jobs list shows `nightly` with schedule, run-now starts a run, run detail shows steps/logs/node results with dbt Cloud state names, freshness screen shows Pass/Warn/Error rows with snapshot time after an opted-in run, API-down shows error notice with retry, empty states shown where spec'd. Record command + observed output per scenario.
 - [ ] 7.4 Integration gate: `uv run pytest` (whole suite), `pnpm install --frozen-lockfile && pnpm test && pnpm build`, `docker compose config -q`, `openspec validate add-control-plane-ui --strict` all exit 0.
