@@ -25,3 +25,14 @@ export function formatTimestamp(value: string | null): string {
   if (!value) return EM_DASH;
   return new Date(value).toLocaleString();
 }
+
+/**
+ * Short display slug for an Airflow run id: the `<hhmmssffffff>` time part
+ * after `T` (unique in practice), which strips the job-name and date a list
+ * row already shows. Ids without that shape display unchanged; links and
+ * API calls keep the full id.
+ */
+export function runSlug(runId: string): string {
+  const timePart = /T(\d{12})$/.exec(runId);
+  return timePart ? timePart[1] : runId;
+}

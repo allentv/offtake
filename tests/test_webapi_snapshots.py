@@ -54,6 +54,19 @@ def test_results_snapshot_hit_returns_nodes_and_step_logs(tmp_path: Path):
     assert payload["logs"] == {"build": "dbt build output"}
 
 
+def test_step_log_keys_drop_the_airflow_layout_prefix(tmp_path: Path):
+    mount = tmp_path / "mount"
+    snap = mount / "runs" / "nightly" / RUN
+    task_dir = snap / "logs" / "task_id=build"
+    task_dir.mkdir(parents=True)
+    (task_dir / "attempt=1.log").write_text("dbt build output")
+
+    status, payload = route_request("GET", f"/api/runs/{RUN}/results", mount=mount)
+
+    assert status == 200
+    assert payload["logs"] == {"build": "dbt build output"}
+
+
 def test_results_snapshot_miss_is_explicit_null(tmp_path: Path):
     status, payload = route_request(
         "GET", f"/api/runs/{RUN}/results", mount=tmp_path / "empty"

@@ -11,7 +11,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const HOURLY_THRESHOLDS: NonNullable<FreshnessEntry["threshold"]> = {
+const HOURLY_THRESHOLDS: NonNullable<FreshnessEntry["criteria"]> = {
   warn_after: { count: 12, period: "hour" },
   error_after: { count: 48, period: "hour" },
 };
@@ -22,14 +22,14 @@ const ALL_PASS: FreshnessEntry[] = [
     status: "Pass",
     max_loaded_at: "2026-12-29T03:00:00+00:00",
     age: 300,
-    threshold: HOURLY_THRESHOLDS,
+    criteria: HOURLY_THRESHOLDS,
   },
   {
     name: "raw.customers",
     status: "Pass",
     max_loaded_at: "2026-12-29T02:55:00+00:00",
     age: 600,
-    threshold: HOURLY_THRESHOLDS,
+    criteria: HOURLY_THRESHOLDS,
   },
 ];
 
@@ -68,14 +68,14 @@ describe("FreshnessScreen", () => {
         status: "Warn",
         max_loaded_at: "2026-12-28T12:00:00+00:00",
         age: 14 * 3600,
-        threshold: HOURLY_THRESHOLDS,
+        criteria: HOURLY_THRESHOLDS,
       },
       {
         name: "raw.clicks",
         status: "Error",
         max_loaded_at: "2026-12-27T04:00:00+00:00",
         age: 56 * 3600,
-        threshold: HOURLY_THRESHOLDS,
+        criteria: HOURLY_THRESHOLDS,
       },
     ];
     stubFreshness(results, PRODUCED_AT);
@@ -94,6 +94,24 @@ describe("FreshnessScreen", () => {
     expect(within(errorRow).getByText("12h")).toBeInTheDocument();
     expect(within(errorRow).getByText("48h")).toBeInTheDocument();
     expect(within(errorRow).getByText("2d")).toBeInTheDocument();
+  });
+
+  it("labels dbt-oss entries from unique_id when name is absent", async () => {
+    stubFetch({
+      "/api/freshness": {
+        produced_at: "2026-12-29T05:14:22+00:00",
+        results: [
+          {
+            unique_id: "source.offtake_sample.upstream_events",
+            status: "Pass",
+            max_loaded_at: "2026-12-29T05:04:22+00:00",
+            age: 600,
+          },
+        ],
+      },
+    });
+    render(<FreshnessScreen />);
+    expect(await screen.findByText("upstream_events")).toBeInTheDocument();
   });
 
   it("renders the snapshot timestamp above the table", async () => {
@@ -163,7 +181,7 @@ describe("FreshnessScreen", () => {
         status: "Pass",
         max_loaded_at: "2026-12-29T03:00:00+00:00",
         age: 45 * 60,
-        threshold: {
+        criteria: {
           warn_after: { count: 30, period: "minute" },
           error_after: { count: 2, period: "day" },
         },

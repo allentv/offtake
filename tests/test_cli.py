@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import pytest
 
@@ -123,6 +124,52 @@ def test_docs_build_exit_codes(monkeypatch, tmp_path):
     assert cli.main(["docs", "build", "--project", "p"]) == cli.EXIT_DBT_FAIL
     _patch(monkeypatch, results=[None])
     assert cli.main(["docs", "build", "--project", "p"]) == cli.EXIT_CONFIG
+
+
+def _docs_project(tmp_path: Path) -> tuple[Path, Path]:
+    project = tmp_path / "p"
+    (project / "target").mkdir(parents=True)
+    return project, project / "target" / "run_results.json"
+
+
+def test_docs_build_restores_run_results_on_success(monkeypatch, tmp_path: Path):
+    project, results = _docs_project(tmp_path)
+    original = '{"results": [{"name": "my_model"}]}'
+    results.write_text(original)
+
+    def clobbering_dbt(args, cwd):
+        results.write_text('{"metadata": {"command": "compile"}, "results": []}')
+        return 0
+
+    monkeypatch.setattr(cli, "_run_dbt", clobbering_dbt)
+    assert cli.main(["docs", "build", "--project", str(project)]) == cli.EXIT_OK
+    assert results.read_text() == original
+
+
+def test_docs_build_restores_run_results_on_failure(monkeypatch, tmp_path: Path):
+    project, results = _docs_project(tmp_path)
+    original = '{"results": [{"name": "my_model"}]}'
+    results.write_text(original)
+
+    def clobbering_dbt(args, cwd):
+        results.write_text('{"metadata": {"command": "compile"}, "results": []}')
+        return 1
+
+    monkeypatch.setattr(cli, "_run_dbt", clobbering_dbt)
+    assert cli.main(["docs", "build", "--project", str(project)]) == cli.EXIT_DBT_FAIL
+    assert results.read_text() == original
+
+
+def test_docs_build_without_prior_results_keeps_dbts_file(monkeypatch, tmp_path: Path):
+    project, results = _docs_project(tmp_path)
+
+    def clobbering_dbt(args, cwd):
+        results.write_text('{"metadata": {"command": "compile"}, "results": []}')
+        return 0
+
+    monkeypatch.setattr(cli, "_run_dbt", clobbering_dbt)
+    assert cli.main(["docs", "build", "--project", str(project)]) == cli.EXIT_OK
+    assert results.is_file()  # nothing to restore: dbt's own file stands
 
 
 def test_target_flag_forwarded(monkeypatch):

@@ -64,13 +64,29 @@ matching the job spec.
 A project-wide run history screen SHALL list runs across all jobs with job
 name, status chip, trigger cause (scheduled or manual), start time, and
 duration, filterable by job and status, sourced from the orchestrator's
-retained history.
+retained history. Each row's run identifier SHALL link to that run's detail
+screen, and the table SHALL paginate one page at a time with a rows-per-page
+selector (10, 20, 30, 50, 75, 100 — default 20), a range count, and
+Previous/Next controls.
 
 #### Scenario: Failed scheduled run visible
 
 - **WHEN** a scheduled run exits non-zero
 - **THEN** run history shows that run with an Error status chip
 - AND filtering by that job narrows to its runs only
+
+#### Scenario: Run row opens its detail
+
+- **WHEN** the user activates a run's identifier in the history
+- **THEN** that run's detail screen opens
+
+#### Scenario: Large history is paged
+
+- **WHEN** the filtered history holds more runs than the page size
+- **THEN** only one page of rows is shown with a `x–y of N` range count
+- AND Previous is disabled on the first page and Next on the last
+- AND changing the page size returns to the first page, and narrowing
+  filters clamps to a page that still has rows
 
 ### Requirement: Run detail exposes steps, logs, and node results
 
@@ -94,6 +110,29 @@ artifacts (manifest, run_results) SHALL be available from the screen.
 - **WHEN** a run completes successfully
 - **THEN** every step in the timeline shows Success
 - AND the results table contains no Failure outcomes
+
+### Requirement: Step logs read compact by default
+
+The log viewer SHALL default to a compact presentation — a fixed-width
+log-level column beside the message, with `WARNING` shown as `WARN` and the
+per-line timestamp/logger envelope omitted from the layout but retained as
+the row's hover detail — and SHALL offer a Full mode that restores the
+verbatim log with its envelope and severity highlighting.
+
+#### Scenario: Compact log view keeps the message scannable
+
+- **WHEN** a step's log is shown in the default view
+- **THEN** each line renders as a log-level column plus its message
+- AND the line's timestamp and logger name are not rendered inline but
+  remain available as the row's hover detail
+- AND `WARNING` levels display as `WARN`
+
+#### Scenario: Full log view restores the raw log
+
+- **WHEN** the user switches the log viewer from Compact to Full
+- **THEN** the verbatim log is shown with timestamps, logger names, and
+  severity highlighting
+- AND switching back restores the compact presentation
 
 ### Requirement: Rerun from the UI
 

@@ -6,12 +6,14 @@ import { ErrorNotice } from "../../app/ErrorNotice";
 import { StatusChip, type RunStatus } from "../../app/StatusChip";
 import { apiPost } from "../../app/api";
 import { useApi } from "../../app/useApi";
-import { formatDuration, formatTimestamp, formatTrigger } from "./format";
+import { LogView, type LogMode } from "./LogView";
+import { formatDuration, formatTimestamp, formatTrigger, runSlug } from "./format";
 import type { RunRow } from "./RunsList";
 
 export interface NodeResult {
   unique_id: string;
-  name: string;
+  /** dbt-oss run_results carry only unique_id; standard dbt adds name. */
+  name?: string;
   status: string;
   message?: string | null;
 }
@@ -59,8 +61,21 @@ const STEP_COLUMNS: Column<StepRow>[] = [
   { key: "duration", header: "Duration", render: (step) => formatDuration(step.duration_seconds) },
 ];
 
+/** Human label for a node: dbt-oss run_results omit `name`. */
+function nodeLabel(entry: NodeResult): string {
+  if (entry.name) return entry.name;
+  const parts = entry.unique_id.split(".");
+  // dbt test ids end in a hash (`test.<pkg>.<name>.<hash>`) — the name is
+  // the segment before it.
+  if (parts[0] === "test" && parts.length >= 4) return parts[parts.length - 2];
+  return parts.at(-1) || entry.unique_id;
+}
+
 const RESULT_COLUMNS: Column<NodeResult>[] = [
-  { key: "name", header: "Node", render: (entry) => entry.name },
+  {
+    key: "name",
+    header: "Node",
+  },
   {
     key: "outcome",
     header: "Outcome",
@@ -83,16 +98,46 @@ const RESULT_COLUMNS: Column<NodeResult>[] = [
   },
 ];
 
+const LOG_MODES: { mode: LogMode; label: string }[] = [
+  { mode: "compact", label: "Compact" },
+  { mode: "full", label: "Full" },
+];
+
 function StepLogs({ logs }: { logs: Record<string, string> }) {
   const steps = Object.keys(logs);
   const [selected, setSelected] = useState(steps[0]);
+  const [mode, setMode] = useState<LogMode>("compact");
   const text = logs[selected];
   const omitted = text.length - LOG_LIMIT;
   const visible = omitted > 0 ? text.slice(0, LOG_LIMIT) : text;
 
   return (
     <section className="space-y-2">
-      <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">Step logs</h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">Step logs</h2>
+        <div className="flex gap-1" role="group" aria-label="Log detail">
+          {LOG_MODES.map(({ mode: value, label }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={mode === value}
+              title={
+                value === "compact"
+                  ? "Level column and message only"
+                  : "Raw log with timestamps and logger names"
+              }
+              onClick={() => setMode(value)}
+              className={
+                mode === value
+                  ? "rounded-full bg-accent px-2.5 py-1 text-xs font-medium text-white"
+                  : "rounded-full border border-border px-2.5 py-1 text-xs font-medium hover:bg-surface-alt"
+              }
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Steps">
         {steps.map((step) => (
           <button
@@ -116,12 +161,14 @@ function StepLogs({ logs }: { logs: Record<string, string> }) {
           {omitted} characters omitted.
         </p>
       ) : null}
-      <pre
+      <div
         data-testid="step-log"
-        className="max-h-80 overflow-auto rounded-lg border border-border bg-surface-alt p-3 text-xs"
+        className={`max-h-80 overflow-auto rounded-lg border border-border bg-surface-alt p-3 font-mono text-xs leading-5 ${
+          mode === "full" ? "whitespace-pre" : ""
+        }`}
       >
-        {visible}
-      </pre>
+        <LogView text={visible} mode={mode} />
+      </div>
     </section>
   );
 }
@@ -154,7 +201,9 @@ export default function RunDetail() {
     <div className="space-y-6">
       <header className="space-y-3">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-lg font-semibold">{run.run_id}</h1>
+          <h1 className="text-lg font-semibold" title={run.run_id}>
+            {runSlug(run.run_id)}
+          </h1>
           <StatusChip state={run.state} />
         </div>
         <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-5">
@@ -182,8 +231,12 @@ export default function RunDetail() {
         {newRunId ? (
           <p className="text-sm">
             Rerun started:{" "}
-            <Link to={`/runs/${newRunId}`} className="font-medium text-accent underline">
-              {newRunId}
+            <Link
+              to={`/runs/${newRunId}`}
+              className="font-medium text-accent underline"
+              title={newRunId}
+            >
+              {runSlug(newRunId)}
             </Link>
           </p>
         ) : confirming ? (

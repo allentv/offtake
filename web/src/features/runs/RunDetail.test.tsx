@@ -49,14 +49,14 @@ const RESULTS: RunResultsResponse = {
   run_id: "nightly__7",
   results: [
     {
+      // dbt-oss shape: unique_id only — the label comes from its last segment.
       unique_id: "model.offtake.customers",
-      name: "customers",
       status: "success",
       message: null,
     },
     {
-      unique_id: "test.offtake.not_null_users_id",
-      name: "not_null_users_id",
+      // dbt-oss test id: name sits before the trailing hash, `name` absent.
+      unique_id: "test.offtake.not_null_users_id.5fb22c2710",
       status: "fail",
       message: "Expected 0 rows, got 3",
     },
@@ -237,6 +237,49 @@ describe("RunDetail", () => {
       "aria-pressed",
       "true",
     );
+  });
+
+  it("defaults to a level+message log and toggles to the full raw log", async () => {
+    const user = userEvent.setup();
+    const raw =
+      "[2026-12-29T03:00:00+0000] {taskinstance.py:9} INFO - building\n" +
+      "[2026-12-29T03:00:01+0000] {taskinstance.py:9} WARNING - deprecated flag\n" +
+      "[2026-12-29T03:00:02+0000] {taskinstance.py:9} ERROR - dbt build failed\n" +
+      "Succeeded model main.customers";
+    stubFetch({
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
+      "/api/runs/nightly__7/results": {
+        ...RESULTS,
+        logs: { run_dbt: raw, load_manifest: "Fetching manifest" },
+      },
+    });
+    renderRun("/runs/nightly__7");
+
+    const log = await screen.findByTestId("step-log");
+    // Compact default: one level column + the message, envelope hidden.
+    expect(within(log).getByText("ERROR")).toHaveClass("text-red-600");
+    expect(within(log).getByText("INFO")).toHaveClass("text-sky-700");
+    // Levels stay short in the column: WARNING reads WARN.
+    expect(within(log).getByText("WARN")).toHaveClass("text-amber-700");
+    expect(log.textContent).not.toContain("WARNING");
+    expect(log).toHaveTextContent("dbt build failed");
+    expect(within(log).getByText("Succeeded")).toHaveClass("text-green-700");
+    expect(log.textContent).not.toContain("taskinstance.py");
+    expect(log.textContent).not.toContain("2026-12-29T03:00:00");
+    // The envelope isn't lost: it rides on the row's hover title.
+    expect(within(log).getByText("ERROR").parentElement).toHaveAttribute(
+      "title",
+      "2026-12-29T03:00:02+0000 · taskinstance.py:9",
+    );
+
+    // Full mode restores the raw log, still highlighted, verbatim.
+    await user.click(screen.getByRole("button", { name: "Full" }));
+    expect(within(log).getByText("[2026-12-29T03:00:00+0000]")).toHaveClass("text-muted");
+    expect(log.textContent).toBe(raw);
+
+    // …and back to compact.
+    await user.click(screen.getByRole("button", { name: "Compact" }));
+    expect(log.textContent).not.toContain("taskinstance.py");
   });
 
   it("truncates a log beyond 10000 characters and states the omitted count", async () => {

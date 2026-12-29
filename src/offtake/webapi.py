@@ -235,7 +235,9 @@ def _read_step_logs(snapshot: Path) -> dict[str, str] | None:
             continue
         latest = max(attempts, key=lambda p: p.stat().st_mtime)
         try:
-            steps[task_dir.name] = latest.read_text(errors="replace")
+            # Airflow's log layout prefixes task dirs with "task_id=" — the
+            # viewer labels steps by task name.
+            steps[task_dir.name.removeprefix("task_id=")] = latest.read_text(errors="replace")
         except OSError as exc:
             log.warning("step log unreadable at %s: %s", latest, exc)
     return steps or None

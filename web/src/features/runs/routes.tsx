@@ -1,5 +1,6 @@
 import type { RouteObject } from "react-router-dom";
 import RunDetail from "./RunDetail";
+import { runSlug } from "./format";
 
 /**
  * Run detail routes (routing contract): exported for the integration owner
@@ -9,12 +10,14 @@ import RunDetail from "./RunDetail";
  */
 export const runDetailRoutes: RouteObject[] = [
   {
-    handle: { crumb: "Runs" },
+    // Pathless sibling of /runs, so it needs an explicit link target.
+    handle: { crumb: "Runs", to: "/runs" },
     children: [
       {
         path: "/runs/:runId",
         handle: {
-          crumb: ({ params }: { params: Record<string, string | undefined> }) => params.runId ?? "",
+          crumb: ({ params }: { params: Record<string, string | undefined> }) =>
+            runSlug(params.runId ?? ""),
         },
         element: <RunDetail />,
       },

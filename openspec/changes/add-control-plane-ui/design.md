@@ -137,6 +137,15 @@ Python test gate stays `uv run pytest`; frontend gets its own
 `pnpm test`-scoped checks (component/logic tests only — no e2e suite in this
 change).
 
+### D8: Log viewer reads compact first, raw on demand
+
+Airflow's per-line envelope (`[timestamp] {file:line} LEVEL -`) consumed
+~40% of the viewer width. The default view splits each line into a
+fixed-width level column and the message (envelope moves to the row's hover
+title; `WARNING` shortens to `WARN`); a Full toggle restores the verbatim,
+severity-highlighted log. One tokenizer serves both modes — no
+log-highlighting dependency.
+
 ## Risks / Trade-offs
 
 - [Airflow REST coupling: list/history calls target the pinned 2.10.5 API]
@@ -168,6 +177,3 @@ endpoints. Job spec v1, CLI exit codes, and D7 layout untouched.
 - Whether `/` should keep a redirect to docs until the app shell ships
   (tasks sequence the Caddyfile switch with the first screens landing —
   settled there, behavior-compatible either way).
-- Log viewer affordances beyond per-step view/search (download buttons,
-  truncation banners) — cosmetic, follow dbt Cloud's documented behavior
-  (banner on truncation) during implementation.

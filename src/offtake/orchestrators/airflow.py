@@ -28,10 +28,11 @@ import shlex
 import shutil
 import tempfile
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from offtake import alerts, artifacts
@@ -253,6 +254,7 @@ class TaskDefinition:
     on_failure_callback: Callable[..., None] = alerts.failure_callback
     pool: str | None = None  # apply tasks only: the serialized prod-write slot
     priority_weight: int | None = None  # apply tasks only: pool slot order (see render_dag)
+    retries: int | None = None  # None = inherit default_args; 0 = fail fast (see render_dag)
 
 
 @dataclass(frozen=True)
@@ -481,6 +483,24 @@ def _freshness_report_callable(job_name: str, freshness_path: str) -> Callable[.
     return _report
 
 
+# Chain-outcome task states: the run did not succeed when any step reached
+# one of these (Airflow vocabulary; the snapshot's own state excluded).
+CHAIN_FAILURE_STATES = frozenset({"failed", "upstream_failed"})
+
+
+def failed_chain_tasks(task_instances: Iterable[Any], exclude: str) -> list[str]:
+    """Sorted step ids whose state failed the run, excluding ``exclude``.
+
+    Pure — ``task_instances`` need only expose ``task_id``/``state``, so the
+    rule is unit-testable without Airflow.
+    """
+    return sorted(
+        str(ti.task_id)
+        for ti in task_instances
+        if str(ti.task_id) != exclude and str(ti.state) in CHAIN_FAILURE_STATES
+    )
+
+
 def _snapshot_callable(dag_id: str, project: str, freshness: bool) -> Callable[..., None]:
     def _snapshot(**context) -> None:
         snapshot_run(
@@ -489,6 +509,13 @@ def _snapshot_callable(dag_id: str, project: str, freshness: bool) -> Callable[.
             run_id=context["run_id"],
             freshness=freshness,
         )
+        # Airflow 2.10 derives a run's terminal state from its leaf tasks
+        # alone, and this all_done leaf always runs — so it must carry the
+        # chain's outcome itself, or every failed run would report success
+        # (orchestration spec: failed runs show ``failed`` in history).
+        failed = failed_chain_tasks(context["dag_run"].get_task_instances(), RUN_SNAPSHOT_TASK)
+        if failed:
+            raise RuntimeError(f"run failed at step(s): {', '.join(failed)}")
 
     return _snapshot
 
@@ -598,6 +625,10 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
             python_callable=_snapshot_callable(job.name, project, job.freshness),
             trigger_rule="all_done",
             upstream=(tasks[-1].task_id,),
+            # Failure propagation, not transient work: raise on the first
+            # attempt instead of stalling the run's failed state behind a
+            # full retry backoff.
+            retries=0,
         )
     )
     return DagDefinition(
@@ -641,9 +672,11 @@ def build_dag(definition: DagDefinition):
         for task in definition.tasks:
             # Apply tasks pin an absolute pool priority (publish > build >
             # fetch); everything else keeps Airflow's defaults untouched.
-            priority: dict = {}
+            overrides: dict = {}
             if task.priority_weight is not None:
-                priority = {"priority_weight": task.priority_weight, "weight_rule": "absolute"}
+                overrides = {"priority_weight": task.priority_weight, "weight_rule": "absolute"}
+            if task.retries is not None:
+                overrides["retries"] = task.retries
             if task.bash_command is not None:
                 operator = BashOperator(
                     task_id=task.task_id,
@@ -651,7 +684,7 @@ def build_dag(definition: DagDefinition):
                     trigger_rule=task.trigger_rule,
                     on_failure_callback=task.on_failure_callback,
                     pool=task.pool,
-                    **priority,
+                    **overrides,
                 )
             else:
                 operator = PythonOperator(
@@ -660,7 +693,7 @@ def build_dag(definition: DagDefinition):
                     trigger_rule=task.trigger_rule,
                     on_failure_callback=task.on_failure_callback,
                     pool=task.pool,
-                    **priority,
+                    **overrides,
                 )
             operators[task.task_id] = operator
         for task in definition.tasks:

@@ -5,6 +5,7 @@ render layer produces plain data.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -128,19 +129,36 @@ def test_every_chain_ends_with_all_done_snapshot(job: Job):
     assert snapshot.pool is None  # never holds the prod-write slot
     assert snapshot.python_callable is not None
     assert snapshot.on_failure_callback is not None
+    # Failure propagation must fail fast: no retry backoff before the run's
+    # terminal failed state lands.
+    assert snapshot.retries == 0
 
 
-def test_snapshot_callable_receives_run_context(monkeypatch, tmp_path: Path):
+class _FakeDagRun:
+    """The one DagRun API the snapshot callable uses (no Airflow)."""
+
+    def __init__(self, states: dict[str, str]):
+        self._states = states
+
+    def get_task_instances(self):
+        return [SimpleNamespace(task_id=task, state=state) for task, state in self._states.items()]
+
+
+def _snapshot_callable_for(monkeypatch, job: Job):
     captured: dict = {}
 
     def fake_snapshot(project, *, dag_id, run_id, freshness=False):
         captured.update(project=project, dag_id=dag_id, run_id=run_id, freshness=freshness)
 
     monkeypatch.setattr("offtake.orchestrators.airflow.snapshot_run", fake_snapshot)
-    definition = render_dag(Job(name="n", freshness=True), "/workspace/project")
-    snapshot = definition.tasks[-1].python_callable
+    snapshot = render_dag(job, "/workspace/project").tasks[-1].python_callable
     assert snapshot is not None
-    snapshot(run_id=RUN)
+    return snapshot, captured
+
+
+def test_snapshot_callable_receives_run_context(monkeypatch):
+    snapshot, captured = _snapshot_callable_for(monkeypatch, Job(name="n", freshness=True))
+    snapshot(run_id=RUN, dag_run=_FakeDagRun({"build": "success", "snapshot_run": "success"}))
 
     assert captured == {
         "project": "/workspace/project",
@@ -148,3 +166,30 @@ def test_snapshot_callable_receives_run_context(monkeypatch, tmp_path: Path):
         "run_id": RUN,
         "freshness": True,
     }
+
+
+def test_snapshot_callable_fails_the_run_when_the_chain_failed(monkeypatch):
+    # Airflow 2.10 reads the terminal run state from the leaf (this task)
+    # alone — so an upstream failure must surface here or the run would
+    # report success (orchestration spec: failed runs show `failed`).
+    snapshot, captured = _snapshot_callable_for(monkeypatch, Job(name="n"))
+    dag_run = _FakeDagRun(
+        {
+            "build": "failed",
+            "freshness": "upstream_failed",
+            "freshness_report": "upstream_failed",
+            "snapshot_run": "running",
+        }
+    )
+
+    with pytest.raises(RuntimeError, match="build, freshness"):
+        snapshot(run_id=RUN, dag_run=dag_run)
+
+    assert captured["run_id"] == RUN  # the snapshot itself still ran first
+
+
+def test_snapshot_callable_ignores_its_own_state(monkeypatch):
+    snapshot, _captured = _snapshot_callable_for(monkeypatch, Job(name="n"))
+    dag_run = _FakeDagRun({"build": "success", "snapshot_run": "failed"})
+
+    snapshot(run_id=RUN, dag_run=dag_run)  # no raise: only the leaf's own state

@@ -23,10 +23,10 @@ export const routes: RouteObject[] = [
         children: [
           {
             path: "/jobs",
-            handle: { crumb: "Jobs" },
+            handle: { crumb: "Jobs", to: "/jobs" },
             children: [{ index: true, element: <JobsList /> }, ...jobDetailRoutes],
           },
-          { path: "/runs", handle: { crumb: "Runs" }, element: <RunsList /> },
+          { path: "/runs", handle: { crumb: "Runs", to: "/runs" }, element: <RunsList /> },
           ...runDetailRoutes,
         ],
       },

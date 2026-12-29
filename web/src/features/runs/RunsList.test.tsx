@@ -75,6 +75,9 @@ describe("RunsList", () => {
     const chip = await screen.findByText("Error", { selector: "span[data-status]" });
     expect(chip).toHaveAttribute("data-status", "Error");
     const row = chip.closest("tr") as HTMLElement;
+    expect(
+      within(row).getByRole("link", { name: "nightly__1" }),
+    ).toHaveAttribute("href", "/runs/nightly__1");
     expect(within(row).getByText("nightly")).toBeInTheDocument();
     expect(within(row).getByText("Scheduled")).toBeInTheDocument();
     expect(within(row).getByText("Production")).toBeInTheDocument();
@@ -233,5 +236,58 @@ describe("RunsList", () => {
     expect(within(screen.getByRole("table")).getByText("on-demand")).toBeInTheDocument();
     // initial /api/runs (failed) + /api/jobs + retried /api/runs
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+  it("shortens real Airflow run ids to a time slug, keeping the full id as the link target", async () => {
+    const full = "nightly__20261229T053905019293";
+    stubFetch({
+      "/api/runs": { runs: [{ ...RUNS[0], run_id: full }] },
+      "/api/jobs": JOBS,
+    });
+    render(<RunsList />);
+
+    const link = await screen.findByRole("link", { name: full });
+    expect(link).toHaveTextContent("053905019293");
+    expect(link).toHaveAttribute("href", `/runs/${full}`);
+    expect(link).toHaveAttribute("title", full);
+  });
+
+  it("paginates runs with a page-size selector, defaulting to 20", async () => {
+    const user = userEvent.setup();
+    const many: RunRow[] = Array.from({ length: 25 }, (_, index) => ({
+      run_id: `nightly__${index + 1}`,
+      job: "nightly",
+      state: "success",
+      status: "Success",
+      trigger: "scheduled",
+      start_date: "2026-12-29T03:00:00+00:00",
+      end_date: "2026-12-29T03:02:00+00:00",
+      duration_seconds: 120,
+    }));
+    stubFetch({ "/api/runs": { runs: many }, "/api/jobs": JOBS });
+    render(<RunsList />);
+
+    await screen.findByRole("table");
+    const sizeSelect = screen.getByRole("combobox", { name: /rows per page/i });
+    expect(sizeSelect).toHaveValue("20"); // default
+    expect(tableRows().rows).toHaveLength(20);
+    expect(screen.getByText("1–20 of 25 runs")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(tableRows().rows).toHaveLength(5);
+    expect(screen.getByText("21–25 of 25 runs")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
+
+    // Shrinking the page size returns to the first page.
+    await user.selectOptions(sizeSelect, "10");
+    expect(tableRows().rows).toHaveLength(10);
+    expect(screen.getByText("1–10 of 25 runs")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
+
+    // One page big enough for everything disables Next.
+    await user.selectOptions(sizeSelect, "100");
+    expect(tableRows().rows).toHaveLength(25);
+    expect(screen.getByText("1–25 of 25 runs")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
   });
 });

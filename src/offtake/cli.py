@@ -265,8 +265,20 @@ def cmd_artifacts_push(args: argparse.Namespace) -> int:
 
 
 def cmd_docs_build(args: argparse.Namespace) -> int:
-    """Regenerate the docs site from the current branch."""
-    rc = _run_dbt(["docs", "generate", *_common(args)], cwd=args.project)
+    """Regenerate the docs site from the current branch.
+
+    dbt's docs generate rewrites ``target/run_results.json`` with an empty
+    compile result; the run-finalization snapshot (design D4) must still see
+    the build's results, so the file is saved around the docs run and
+    restored on every exit path.
+    """
+    results = Path(args.project) / "target" / "run_results.json"
+    saved = results.read_bytes() if results.is_file() else None
+    try:
+        rc = _run_dbt(["docs", "generate", *_common(args)], cwd=args.project)
+    finally:
+        if saved is not None:
+            results.write_bytes(saved)
     if rc is None:
         return EXIT_CONFIG
     return EXIT_OK if rc == 0 else EXIT_DBT_FAIL

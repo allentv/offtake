@@ -1,12 +1,18 @@
-import { NavLink, Outlet, useLocation, useMatches } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useMatches } from "react-router-dom";
 
 type NavItem = { to: string; label: string };
 
 /**
  * Route breadcrumb: a static label, or a function of the matched params
- * for detail screens (area → list → detail).
+ * for detail screens (area → list → detail). A handle's optional `to` makes
+ * that crumb a link back to its section; pathless areas stay plain text.
  */
 export type Crumb = string | ((ctx: { params: Record<string, string | undefined> }) => string);
+
+interface CrumbEntry {
+  label: string;
+  to?: string;
+}
 
 const ORCHESTRATION_ITEMS: NavItem[] = [
   { to: "/jobs", label: "Jobs" },
@@ -24,10 +30,12 @@ function navLinkClass({ isActive }: { isActive: boolean }): string {
 export default function App() {
   const { pathname } = useLocation();
   const matches = useMatches();
-  const crumbs = matches.flatMap((match) => {
-    const crumb = (match.handle as { crumb?: Crumb } | undefined)?.crumb;
-    if (!crumb) return [];
-    return [typeof crumb === "function" ? crumb({ params: match.params }) : crumb];
+  const crumbs = matches.flatMap<CrumbEntry>((match) => {
+    const handle = match.handle as { crumb?: Crumb; to?: string } | undefined;
+    if (!handle?.crumb) return [];
+    const label =
+      typeof handle.crumb === "function" ? handle.crumb({ params: match.params }) : handle.crumb;
+    return [{ label, to: handle.to }];
   });
   const orchestrationActive = ORCHESTRATION_ITEMS.some(
     (item) => pathname === item.to || pathname.startsWith(`${item.to}/`),
@@ -74,17 +82,25 @@ export default function App() {
         <header className="border-b border-border px-6 py-3">
           <nav aria-label="Breadcrumb">
             <ol className="flex flex-wrap items-center gap-1 text-sm text-muted">
-              {crumbs.map((crumb, index) => (
-                <li key={`${crumb}-${index}`} className="flex items-center gap-1">
-                  {index > 0 ? <span aria-hidden="true">/</span> : null}
-                  <span
-                    className={index === crumbs.length - 1 ? "font-medium text-fg" : undefined}
-                    aria-current={index === crumbs.length - 1 ? "page" : undefined}
-                  >
-                    {crumb}
-                  </span>
-                </li>
-              ))}
+              {crumbs.map((crumb, index) => {
+                const isCurrent = index === crumbs.length - 1;
+                return (
+                  <li key={`${crumb.label}-${index}`} className="flex items-center gap-1">
+                    {index > 0 ? <span aria-hidden="true">/</span> : null}
+                    {isCurrent ? (
+                      <span className="font-medium text-fg" aria-current="page">
+                        {crumb.label}
+                      </span>
+                    ) : crumb.to ? (
+                      <Link to={crumb.to} className="hover:text-fg hover:underline">
+                        {crumb.label}
+                      </Link>
+                    ) : (
+                      <span>{crumb.label}</span>
+                    )}
+                  </li>
+                );
+              })}
             </ol>
           </nav>
         </header>

@@ -12,12 +12,15 @@ export interface FreshnessThreshold {
 }
 
 export interface FreshnessEntry {
-  name: string;
+  /** dbt freshness results carry unique_id; some shapes also carry name. */
+  name?: string;
+  unique_id?: string;
   status: FreshnessStatus;
   max_loaded_at: string | null;
   /** Recorded age in seconds; computed from max_loaded_at when absent. */
   age?: number | null;
-  threshold?: {
+  /** dbt (incl. dbt-oss) nests the configured thresholds under `criteria`. */
+  criteria?: {
     warn_after?: FreshnessThreshold | null;
     error_after?: FreshnessThreshold | null;
   } | null;
@@ -70,7 +73,12 @@ function formatThreshold(threshold: FreshnessThreshold | null | undefined): stri
 }
 
 const COLUMNS: Column<FreshnessEntry>[] = [
-  { key: "name", header: "Source", render: (entry) => entry.name },
+  {
+    key: "name",
+    header: "Source",
+    render: (entry) =>
+      entry.name || entry.unique_id?.split(".").at(-1) || entry.unique_id || "—",
+  },
   {
     key: "max_loaded_at",
     header: "Max loaded at",
@@ -88,12 +96,12 @@ const COLUMNS: Column<FreshnessEntry>[] = [
   {
     key: "warn_after",
     header: "Warn threshold",
-    render: (entry) => formatThreshold(entry.threshold?.warn_after),
+    render: (entry) => formatThreshold(entry.criteria?.warn_after),
   },
   {
     key: "error_after",
     header: "Error threshold",
-    render: (entry) => formatThreshold(entry.threshold?.error_after),
+    render: (entry) => formatThreshold(entry.criteria?.error_after),
   },
   {
     key: "status",
@@ -126,7 +134,7 @@ export default function FreshnessScreen() {
         caption="Source freshness"
         columns={COLUMNS}
         rows={results}
-        rowKey={(entry) => entry.name}
+        rowKey={(entry) => entry.unique_id || entry.name || "row"}
       />
     </div>
   );
