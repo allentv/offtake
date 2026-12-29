@@ -15,6 +15,7 @@ dev = [
     "hypothesis>=6.179.0",
     "pyrefly>=1.5.3",
     "pytest>=8.0",
+    "ruff>=0.17.8",
     "types-pyyaml>=6.0.12.20261226",
 ]
 
@@ -33,3 +34,7 @@ project-includes = [
     "**/*.py*",
     "**/*.ipynb",
 ]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

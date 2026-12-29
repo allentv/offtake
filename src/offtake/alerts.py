@@ -97,7 +97,7 @@ def _notify(level: str, job: str, run_id: str, outcome: str, log_url: str | None
     }
     try:
         _post_json(webhook, payload)
-    except Exception as exc:  # never raise into the run's outcome path
+    except Exception as exc:  # noqa: BLE001 — delivery is best-effort, never raise into the run's outcome path
         _LOG.warning("slack notification failed for job %s run %s: %s", job, run_id, exc)
 
 

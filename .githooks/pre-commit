@@ -1,0 +1,37 @@
+#!/bin/sh
+# Offtake pre-commit hook — runs the documented local gate (AGENTS.md),
+# fastest first:
+#
+#     uv run ruff check
+#     uv run pytest -q
+#     uv run pyrefly check
+#
+# Byte-identical to `mise run check` and the CI `test` step (parity is
+# required by openspec/changes/add-pre-commit-hook). Enable per clone with
+#     git config core.hooksPath .githooks
+# (`mise run setup` does this). Bypass: git commit --no-verify.
+set -eu
+
+fail_hint() {
+    echo "" >&2
+    echo "pre-commit: $1 failed — commit blocked." >&2
+    echo "pre-commit: bypass with 'git commit --no-verify' (CI still runs the gate on push)." >&2
+    exit 1
+}
+
+if ! command -v uv >/dev/null 2>&1; then
+    echo "pre-commit: 'uv' not found — cannot run the gate." >&2
+    echo "pre-commit: install uv (or run 'mise install', see AGENTS.md), or bypass with 'git commit --no-verify'." >&2
+    exit 1
+fi
+
+echo "pre-commit: uv run ruff check"
+uv run ruff check || fail_hint "lint (uv run ruff check)"
+
+echo "pre-commit: uv run pytest -q"
+uv run pytest -q || fail_hint "tests (uv run pytest -q)"
+
+echo "pre-commit: uv run pyrefly check"
+uv run pyrefly check || fail_hint "type check (uv run pyrefly check)"
+
+exit 0

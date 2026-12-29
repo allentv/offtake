@@ -97,7 +97,8 @@ docker-compose.yml      MVP stack: proxy, Airflow + metadata db, dbt runner
 runner/                 dbt runner image (dbt-oss)
 examples/sample_project/  working dbt project + offtake.jobs.yml
 pipelines/reference-ci.sh CI-agnostic reference pipeline
-.woodpecker.yml         Woodpecker CI: tests + compose/Caddy validation + image build
+.githooks/             pre-commit hook — runs lint + tests + type check before each commit
+.woodpecker.yml         Woodpecker CI: lint + tests + type check + compose/Caddy validation + image build
 docs/                   install · architecture · alerting · job-spec
 openspec/               spec-driven change workflow (specs + changes)
 .agents/skills/         AgentSkills for AI coding agents (incl. OpenSpec workflows)

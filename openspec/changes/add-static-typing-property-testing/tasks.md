@@ -35,11 +35,11 @@ bare `pyrefly check` → 0 errors). Tasks 4–5 remain.
 
 ## 4. Gate wiring & docs
 
-- [ ] 4.1 Add the type check to `.woodpecker.yml`'s test step
+- [x] 4.1 Add the type check to `.woodpecker.yml`'s test step
   (`uv run pytest -q` then `uv run pyrefly check` — same commands and
   scope as local, per the `dev-environment` parity scenario). Verify:
   step commands byte-match the documented local gate.
-- [ ] 4.2 Update `AGENTS.md`: Commands block gains `mise install`,
+- [x] 4.2 Update `AGENTS.md`: Commands block gains `mise install`,
   `mise run setup`, `mise run check`; replace the "no separate
   lint/typecheck pipeline yet" sentence with the real gate (pytest +
   pyrefly, properties included); note pyrefly as THE type checker and the
@@ -49,17 +49,17 @@ bare `pyrefly check` → 0 errors). Tasks 4–5 remain.
 
 ## 5. Acceptance & gate
 
-- [ ] 5.1 Fresh-provision scenario: from a clean checkout state, `mise
+- [x] 5.1 Fresh-provision scenario: from a clean checkout state, `mise
   install` provisions the pinned tools, then `mise run check` exits 0.
   Record exact commands + output.
-- [ ] 5.2 Spec-scenario spot-checks, each with recorded output and the
+- [x] 5.2 Spec-scenario spot-checks, each with recorded output and the
   tree restored green afterwards: (a) introduce a deliberate type error →
   bare `pyrefly check` exits non-zero naming file/line → revert;
   (b) remove one airflow ignore comment → missing-import error at that
   line → restore; (c) temporarily make `parse_job_spec` coerce truthy
   `freshness` → the non-boolean-rejection property fails with a minimal
   counterexample → revert.
-- [ ] 5.3 Integration gate: `uv run pytest -q`, `uv run pyrefly check`,
+- [x] 5.3 Integration gate: `uv run pytest -q`, `uv run pyrefly check`,
   `docker compose config -q`, and
   `openspec validate add-static-typing-property-testing --strict` all
   exit 0.

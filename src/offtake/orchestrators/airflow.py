@@ -28,7 +28,7 @@ import shlex
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -49,7 +49,7 @@ JOB_RETRIES_DEFAULT = 1
 # Static DAG start: runs schedule from "now" forward only, with catchup off
 # (Airflow 2.10's core.catchup_by_default is True, so a nightly cron would
 # otherwise backfill every interval missed since this date).
-DAG_START_DATE = datetime(2026, 1, 1, tzinfo=timezone.utc)
+DAG_START_DATE = datetime(2026, 1, 1, tzinfo=UTC)
 
 _HTTP_TIMEOUT_SECONDS = 10
 
@@ -168,7 +168,7 @@ class AirflowAdapter:
 
         ``overrides`` becomes the run's ``conf`` (readable from task context).
         """
-        run_id = f"{job_name}__{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')}"
+        run_id = f"{job_name}__{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}"
         response = _api_request(
             "POST",
             f"/dags/{quote(job_name, safe='')}/dagRuns",
@@ -392,10 +392,10 @@ def build_dag(definition: DagDefinition):
     The only place Airflow is imported — everything else in this module stays
     importable and testable without it.
     """
-    from airflow import DAG  # pyrefly: ignore[missing-import]
-
     from airflow.operators.bash import BashOperator  # pyrefly: ignore[missing-import]
     from airflow.operators.python import PythonOperator  # pyrefly: ignore[missing-import]
+
+    from airflow import DAG  # pyrefly: ignore[missing-import]
 
     dag = DAG(
         dag_id=definition.dag_id,

@@ -8,9 +8,9 @@ uv = "latest"
 node = "22" # web/ control-plane UI build (add-control-plane-ui)
 
 [tasks.setup]
-description = "Sync the dev venv (pytest, pyyaml, pyrefly, hypothesis, …)"
-run = "uv sync --group dev"
+description = "Sync the dev venv and enable the repo's pre-commit gate hook"
+run = "uv sync --group dev && git config core.hooksPath .githooks"
 
 [tasks.check]
-description = "Full local gate: tests + static types"
-run = "uv run pytest -q && uv run pyrefly check src/offtake tests dags"
+description = "Full local gate: lint + tests + static types"
+run = "uv run ruff check && uv run pytest -q && uv run pyrefly check"

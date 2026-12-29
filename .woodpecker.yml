@@ -1,9 +1,10 @@
 # Woodpecker CI for Offtake.
 #
 # Thin consumer of the same contracts documented in AGENTS.md: the pipeline
-# runs the test suite, validates the compose stack and proxy config, and
-# proves the runner image builds. Any other CI can run the equivalent steps —
-# see pipelines/reference-ci.sh for the dbt-side contract.
+# runs the lint check, test suite, and pyrefly type check (the local
+# gate, per AGENTS.md), validates the compose stack and proxy config, and proves the
+# runner image builds. Any other CI can run the equivalent steps — see
+# pipelines/reference-ci.sh for the dbt-side contract.
 services:
   docker:
     image: docker:dind
@@ -16,7 +17,9 @@ steps:
     commands:
       - pip install --no-cache-dir uv
       - uv sync --group dev
+      - uv run ruff check
       - uv run pytest -q
+      - uv run pyrefly check
 
   compose-config:
     image: docker:cli

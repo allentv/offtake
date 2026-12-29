@@ -16,15 +16,32 @@ work that are only scaffolded.
 ## Commands
 
 ```bash
-uv sync --group dev          # set up venv (pytest, pyyaml)
-uv run pytest                # the whole test suite — must pass, runs in seconds
+mise install                 # provision pinned python/uv/node (optional — uv-only still works)
+mise run setup               # = uv sync --group dev && git config core.hooksPath .githooks (enables the hook)
+mise run check               # THE full gate: uv run ruff check && uv run pytest -q && uv run pyrefly check
+git config core.hooksPath .githooks   # enable the pre-commit gate hook (manual one-liner; setup does it)
+uv sync --group dev          # set up venv (pytest, pyyaml, pyrefly, hypothesis, ruff)
+uv run ruff check            # lint — ruff is THE linter (line-length 120); 0 errors, per-site `# noqa` only
+uv run pytest                # the whole test suite (example + property tests) — must pass, runs in seconds
+uv run pyrefly check         # static type check — pyrefly is THE type checker; 0 errors, no mypy/pyright
 uv run offtake --help        # CLI smoke check
 uv run offtake ci prepare --project examples/sample_project   # needs dbt-oss installed
 docker compose config -q     # validates the compose file without starting anything
 openspec list --json         # OpenSpec status — run this first for any OpenSpec work
 ```
 
-There is no separate lint/typecheck pipeline yet; `uv run pytest` is the gate.
+The gate is `uv run ruff check`, then `uv run pytest -q`, then
+`uv run pyrefly check` — what `mise run check` runs and what the tracked
+`.githooks/pre-commit` hook runs on every local commit, byte-identical to
+the CI `test` step in `.woodpecker.yml`. The hook is enabled per clone by
+`git config core.hooksPath .githooks` (`mise run setup` does it);
+`git commit --no-verify` is the only documented bypass — CI runs the gate
+on push regardless. Suppressions are inline and per-site only:
+`# pyrefly: ignore[<rule>]` on the exact line (today: the three `airflow`
+imports, a package intentionally absent from the dev venv) and
+`# noqa: <rule>` for ruff (today: the deliberate blind except in
+`alerts.py`); never lower error severities, disable rules, or exclude
+paths in `pyproject.toml`.
 Never run full docker stacks or install dbt inside the dev venv just to test —
 tests mock the dbt subprocess.
 
@@ -39,7 +56,8 @@ src/offtake/            the CLI package
   artifacts.py           per-environment artifact paths (contract D7)
   profiles.py            profiles.yml rendering (DuckDB target today)
   orchestrators/         OrchestratorAdapter protocol (§6.1); Airflow impl is M1
-.woodpecker.yml           CI: pytest, compose config, Caddyfile validate, image build
+.githooks/                pre-commit hook — runs the local gate before each commit
+.woodpecker.yml           CI: ruff + pytest + pyrefly, compose config, Caddyfile validate, image build
 docker-compose.yml       MVP stack: proxy, airflow + metadata db, runner
 runner/                  dbt runner image (dbt-oss)
 config/caddy/            single-entrypoint proxy (Caddyfile)
