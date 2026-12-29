@@ -93,5 +93,7 @@ describe("app shell", () => {
     expect(await screen.findByText("No jobs yet")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toBeInTheDocument();
+    // Docs stay reachable from the shell as a full page load to the proxy.
+    expect(screen.getByRole("link", { name: "Docs" })).toHaveAttribute("href", "/docs/");
   });
 });

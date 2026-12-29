@@ -50,6 +50,16 @@ export default function App() {
               {DATA_SOURCES.label}
             </NavLink>
           </div>
+          <div className="border-t border-border pt-3">
+            {/* Docs are served by the proxy, not a route: a plain anchor
+                keeps the full page load. */}
+            <a
+              href="/docs/"
+              className="block rounded px-2 py-1.5 text-sm text-muted hover:bg-surface-alt"
+            >
+              Docs
+            </a>
+          </div>
         </nav>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">

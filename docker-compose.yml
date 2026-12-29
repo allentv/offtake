@@ -11,6 +11,9 @@ services:
     volumes:
       - ./config/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./volumes/docs:/srv/docs:ro
+      # Built SPA — `pnpm build` in web/ must run before compose up so the
+      # directory exists with content.
+      - ./web/dist:/srv/dist:ro
     depends_on:
       - airflow
       - ui-api

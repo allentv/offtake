@@ -1,4 +1,4 @@
-# Offtake reverse proxy — single entrypoint for docs and Airflow (MVP-SCOPE §5).
+# Offtake reverse proxy — single entrypoint for docs, control-plane API and SPA (MVP-SCOPE §5).
 :80 {
 	# Control-plane JSON API (add-control-plane-ui).
 	@api path /api /api/*
@@ -24,7 +24,12 @@
 		redir /docs/ 301
 	}
 
-	handle / {
-		redir /docs/ 302
+	# Control-plane SPA (add-control-plane-ui): client-side routing owns
+	# these URLs, so unknown paths fall back to index.html. Must stay last —
+	# handle blocks are mutually exclusive and this one matches everything.
+	handle {
+		root * /srv/dist
+		try_files {path} /index.html
+		file_server
 	}
 }
