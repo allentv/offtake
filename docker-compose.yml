@@ -13,6 +13,7 @@ services:
       - ./volumes/docs:/srv/docs:ro
     depends_on:
       - airflow
+      - ui-api
 
   airflow-db:
     image: postgres:16-alpine
@@ -121,6 +122,19 @@ services:
       - ./examples/sample_project:/workspace/project
       - ./volumes/artifacts:/workspace/artifacts # kept for bind-mount override
       - ./volumes/warehouse:/workspace/warehouse
+
+  # Control-plane JSON API (add-control-plane-ui, design D2): reuses the
+  # runner image — no third image to build or pin. Serves /api/* behind the
+  # proxy; reads the mounted job spec per request.
+  ui-api:
+    build:
+      context: . # repo root: same image as runner/rustfs-init
+      dockerfile: runner/Dockerfile
+    entrypoint: ["python", "-m", "offtake.webapi"]
+    environment:
+      OFFTAKE_PROJECT_DIR: /workspace/project
+    volumes:
+      - ./examples/sample_project:/workspace/project:ro
 
   rustfs:
     image: rustfs/rustfs:latest

@@ -1,5 +1,11 @@
 # Offtake reverse proxy — single entrypoint for docs and Airflow (MVP-SCOPE §5).
 :80 {
+	# Control-plane JSON API (add-control-plane-ui).
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy ui-api:8081
+	}
+
 	@airflow path /airflow /airflow/*
 	handle @airflow {
 		# AIRFLOW__WEBSERVER__BASE_URL already includes the /airflow prefix,
