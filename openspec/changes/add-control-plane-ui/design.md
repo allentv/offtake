@@ -141,8 +141,10 @@ change).
 
 Airflow's per-line envelope (`[timestamp] {file:line} LEVEL -`) consumed
 ~40% of the viewer width. The default view splits each line into a
-fixed-width level column and the message (envelope moves to the row's hover
-title; `WARNING` shortens to `WARN`); a Full toggle restores the verbatim,
+line-number gutter, a level column, and the message — both leading columns
+sized in `ch` to the log's widest entry, so short logs carry no slack
+(envelope moves to the row's hover title; `WARNING` shortens to `WARN`;
+blank lines show no number); a Full toggle restores the verbatim,
 severity-highlighted log. One tokenizer serves both modes — no
 log-highlighting dependency.
 

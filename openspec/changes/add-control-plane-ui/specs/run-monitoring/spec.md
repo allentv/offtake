@@ -113,17 +113,18 @@ artifacts (manifest, run_results) SHALL be available from the screen.
 
 ### Requirement: Step logs read compact by default
 
-The log viewer SHALL default to a compact presentation — a fixed-width
-log-level column beside the message, with `WARNING` shown as `WARN` and the
-per-line timestamp/logger envelope omitted from the layout but retained as
-the row's hover detail — and SHALL offer a Full mode that restores the
-verbatim log with its envelope and severity highlighting.
+The log viewer SHALL default to a compact presentation — a line-number
+gutter and a log-level column beside the message, both sized to the log's
+content, with `WARNING` shown as `WARN` and the per-line timestamp/logger
+envelope omitted from the layout but retained as the row's hover detail —
+and SHALL offer a Full mode that restores the verbatim log with its
+envelope and severity highlighting.
 
 #### Scenario: Compact log view keeps the message scannable
 
 - **WHEN** a step's log is shown in the default view
-- **THEN** each line renders as a line number, a log-level column, and its
-  message
+- **THEN** each line renders as its line number (blank lines show none), a
+  log-level column, and its message
 - AND the line's timestamp and logger name are not rendered inline but
   remain available as the row's hover detail
 - AND `WARNING` levels display as `WARN`

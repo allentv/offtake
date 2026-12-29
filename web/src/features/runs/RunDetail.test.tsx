@@ -243,6 +243,7 @@ describe("RunDetail", () => {
     const user = userEvent.setup();
     const raw =
       "[2026-12-29T03:00:00+0000] {taskinstance.py:9} INFO - building\n" +
+      "\n" +
       "[2026-12-29T03:00:01+0000] {taskinstance.py:9} WARNING - deprecated flag\n" +
       "[2026-12-29T03:00:02+0000] {taskinstance.py:9} ERROR - dbt build failed\n" +
       "Succeeded model main.customers";
@@ -261,10 +262,11 @@ describe("RunDetail", () => {
     expect(within(log).getByText("INFO")).toHaveClass("text-sky-700");
     // Levels stay short in the column: WARNING reads WARN.
     expect(within(log).getByText("WARN")).toHaveClass("text-amber-700");
-    // Every line carries its 1-based number in the gutter.
-    for (let n = 1; n <= 4; n += 1) {
+    // Non-blank lines carry their 1-based number; the blank line (2) doesn't.
+    for (const n of [1, 3, 4, 5]) {
       expect(within(log).getByText(String(n))).toBeInTheDocument();
     }
+    expect(within(log).queryByText("2")).not.toBeInTheDocument();
     expect(log.textContent).not.toContain("WARNING");
     expect(log).toHaveTextContent("dbt build failed");
     expect(within(log).getByText("Succeeded")).toHaveClass("text-green-700");

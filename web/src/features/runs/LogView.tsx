@@ -59,6 +59,8 @@ const ENVELOPE = /^\[([^\]]+)\] \{([^}]+)\} ([A-Z]+) - (.*)$/;
 
 interface LineParts {
   level: string;
+  /** Displayed level — compact labels shorten (WARNING → WARN). */
+  label: string;
   message: string;
   /** Timestamp + logger, surfaced as the row's hover title in compact view. */
   meta?: string;
@@ -66,8 +68,14 @@ interface LineParts {
 
 function parseLine(line: string): LineParts {
   const match = ENVELOPE.exec(line);
-  if (!match) return { level: "", message: line };
-  return { level: match[3], message: match[4], meta: `${match[1]} · ${match[2]}` };
+  if (!match) return { level: "", label: "", message: line };
+  const level = match[3];
+  return {
+    level,
+    label: level === "WARNING" ? "WARN" : level,
+    message: match[4],
+    meta: `${match[1]} · ${match[2]}`,
+  };
 }
 
 export type LogMode = "compact" | "full";
@@ -75,20 +83,31 @@ export type LogMode = "compact" | "full";
 /** Highlighted log body; render inside a scrollable mono container. */
 export function LogView({ text, mode }: { text: string; mode: LogMode }) {
   if (mode === "full") return <>{tokenize(text)}</>;
+  const lines = text.split("\n");
+  const parsed = lines.map(parseLine);
+  // Content-fit columns (border-box): each holds exactly this log's widest
+  // entry plus a half-character breath — no fixed slack for short logs.
+  const gutterStyle = {
+    width: `${String(lines.length).length + 0.5}ch`,
+    paddingRight: "0.5ch",
+  };
+  const levelChars = parsed.reduce((widest, part) => Math.max(widest, part.label.length), 0);
+  const levelStyle = { width: `${levelChars + 0.5}ch`, paddingRight: "0.5ch" };
   return (
     <>
-      {text.split("\n").map((line, index) => {
-        const { level, message, meta } = parseLine(line);
+      {lines.map((line, index) => {
+        const { level, label, message, meta } = parsed[index];
         return (
           <div key={index} className="flex min-h-5 gap-0.5" title={meta}>
             <span
               aria-hidden="true"
-              className="w-12 shrink-0 select-none pr-2 text-right text-muted tabular-nums"
+              style={gutterStyle}
+              className="shrink-0 select-none text-right text-muted tabular-nums"
             >
-              {index + 1}
+              {line.trim() ? index + 1 : ""}
             </span>
-            <span className={`w-16 shrink-0 ${LEVEL_CLASSES[level] ?? "text-muted"}`}>
-              {level === "WARNING" ? "WARN" : level}
+            <span style={levelStyle} className={`shrink-0 ${LEVEL_CLASSES[level] ?? "text-muted"}`}>
+              {label}
             </span>
             <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
               {tokenize(message)}
