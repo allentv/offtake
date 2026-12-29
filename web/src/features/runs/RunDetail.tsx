@@ -75,6 +75,7 @@ const RESULT_COLUMNS: Column<NodeResult>[] = [
   {
     key: "name",
     header: "Node",
+    render: (entry) => nodeLabel(entry),
   },
   {
     key: "outcome",
