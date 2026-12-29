@@ -3,7 +3,7 @@
 ## 1. Foundation (API service + SPA scaffold)
 
 - [x] 1.1 Scaffold `web/`: Vite + React + TypeScript, committed `pnpm-lock.yaml`, Node + pnpm pinned via `mise.toml` (`node = "26"`, `pnpm = "12"`) and `engines`; react-router, @tanstack/react-table, Tailwind per design D6. Verify: `pnpm install --frozen-lockfile && pnpm build` produces `web/dist`, `pnpm test` runs (placeholder test OK at this step).
-- [ ] 1.2 Implement `src/offtake/webapi.py` (stdlib `ThreadingHTTPServer`, no new deps): routing, JSON error envelope, `GET /api/health`, `GET /api/jobs` served from `offtake.jobspec` (name, schedule, dbt args, freshness/docs_refresh, `apply`, environment label from target). Verify: new `tests/test_webapi.py` passes in-process (no network, no sockets bound on fixed ports) and `uv run pytest -q` stays green.
+- [x] 1.2 Implement `src/offtake/webapi.py` (stdlib `ThreadingHTTPServer`, no new deps): routing, JSON error envelope, `GET /api/health`, `GET /api/jobs` served from `offtake.jobspec` (name, schedule, dbt args, freshness/docs_refresh, `apply`, environment label from target). Verify: new `tests/test_webapi.py` passes in-process (no network, no sockets bound on fixed ports) and `uv run pytest -q` stays green.
 - [ ] 1.3 Add the `ui-api` compose service (runner image, `python -m offtake.webapi`, project/dags mounts as needed) and Caddyfile `@api path /api /api/*` → `reverse_proxy ui-api:8081`; `/airflow` and `/docs` untouched. Verify: `docker compose config -q` exits 0 and `curl` against the running stack returns `/api/jobs` JSON (or, if deferred to 7.3, `docker compose config -q` only — state which).
 
 ## 2. Run data path (design D3/D4/D5)
