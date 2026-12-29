@@ -29,13 +29,15 @@ def test_uri_helpers():
 
 
 class FakeClient:
-    def __init__(self, download_exc=None, upload_exc=None, bucket_exc=None):
+    def __init__(self, download_exc=None, upload_exc=None, bucket_exc=None, head_exc=None):
         self.download_exc = download_exc
         self.upload_exc = upload_exc
         self.bucket_exc = bucket_exc
+        self.head_exc = head_exc
         self.downloads = []
         self.uploads = []
         self.buckets = []
+        self.puts = []
 
     def download_file(self, bucket, key, dest):
         self.downloads.append((bucket, key, dest))
@@ -51,6 +53,13 @@ class FakeClient:
         self.buckets.append(Bucket)
         if self.bucket_exc:
             raise self.bucket_exc
+
+    def head_object(self, Bucket, Key):
+        if self.head_exc:
+            raise self.head_exc
+
+    def put_object(self, Bucket, Key, Body):
+        self.puts.append((Bucket, Key, Body))
 
 
 def _client_error(code):
@@ -215,9 +224,12 @@ def test_build_s3_connectivity_fails_hard(monkeypatch, capsys):
         raise ArtifactStoreError("cannot reach object store for s3://store: down")
 
     monkeypatch.setattr(artifacts, "fetch_manifest", boom)
+    calls = []
+    monkeypatch.setattr(cli, "_run_dbt", lambda args, cwd: calls.append(args))
     rc = cli.main(["ci", "build", "--project", "p", "--state-dir", "s3://store/proj/prod"])
     assert rc == cli.EXIT_CONFIG
     assert "cannot reach" in capsys.readouterr().err
+    assert calls == []  # store outage exits 2 without running dbt
 
 
 def test_state_dir_default_composes_s3_prefix(monkeypatch, tmp_path):

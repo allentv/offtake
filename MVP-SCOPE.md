@@ -173,7 +173,7 @@ A reviewer on a clean machine with Docker must be able to:
 2. Trigger the sample project's nightly job from the Airflow UI and watch it succeed against DuckDB.
 3. Open the docs site and see the sample project's models, lineage, and test results.
 4. Edit a model, run the documented CI commands in any shell, and observe: selection is limited to the modified node and its children (`state:modified+`), exit code `1` when a test fails.
-5. Delete the artifact volume and observe the documented, non-destructive recovery path (artifacts regenerate; state comparison degrades gracefully with a warning).
+5. Delete the artifact volume and observe the documented, non-destructive recovery path (artifacts regenerate and state comparison degrades gracefully with a warning; seed a known manifest with `offtake artifacts seed-state` to restore slim CI immediately).
 6. Confirm no proprietary dbt code is present: image contains `dbt-oss` only; `dbt --version` shows OSS distribution (verify exact output in M0).
 
 ---

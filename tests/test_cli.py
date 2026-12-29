@@ -94,7 +94,9 @@ def test_build_without_state_falls_back_to_full_build(monkeypatch, tmp_path, cap
     assert rc == 0
     (cmd,) = rec.calls
     assert "--state" not in cmd and "--defer" not in cmd and "--select" not in cmd
-    assert "state comparison" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "state comparison" in err
+    assert str(tmp_path / "missing") in err  # warning names the missing manifest location
 
 
 def test_build_explicit_select_wins(monkeypatch, tmp_path):
@@ -104,6 +106,8 @@ def test_build_explicit_select_wins(monkeypatch, tmp_path):
         ["ci", "build", "--project", "p", "--state-dir", str(tmp_path), "--select", "my_model+"]
     )
     cmd = rec.calls[0]
+    assert "--defer" in cmd
+    assert cmd[cmd.index("--state") + 1] == str(tmp_path)
     assert cmd[cmd.index("--select") + 1] == "my_model+"
 
 

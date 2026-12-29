@@ -32,6 +32,25 @@ offtake ci run --project <dir> --pr 42
 Different PRs run concurrently without collision; the same PR re-runs rebuild
 the same schema (idempotent overwrite).
 
+## Fresh-stack recovery (no prod manifest yet)
+
+Until the first successful apply publishes a prod manifest, state comparison
+is unavailable: `ci build` warns and runs a full build (and apply fails with
+an actionable error). To get slim CI behavior from day one, seed the state
+from any dbt manifest you already have — a local `target/manifest.json` or
+one downloaded from dbt Cloud's Artifacts API:
+
+```bash
+offtake artifacts seed-state --project <dir> --file /path/to/manifest.json
+# writes <artifacts>/<project>/prod/manifest.json · exit 2 on a manifest
+# that is invalid or belongs to another project
+offtake artifacts seed-state ... --env <name>   # seed a non-prod environment
+offtake artifacts seed-state ... --force        # replace existing state
+```
+
+After seeding, the next `ci build` runs
+`--select state:modified+ --defer --state <prod>` as usual.
+
 ## Blast radius (selection persistence)
 
 Every state-based build records dbt's own state diff next to its target

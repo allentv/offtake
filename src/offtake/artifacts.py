@@ -14,6 +14,7 @@ standard AWS env vars (``AWS_ENDPOINT_URL`` points it at RustFS).
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -188,3 +189,77 @@ def upload_artifacts(target_dir: Path, uri: str) -> list[str]:
             raise ArtifactStoreError(f"cannot write s3://{bucket}/{key}: {e}") from e
         written.append(f"s3://{bucket}/{key}")
     return written
+
+
+# --- state bootstrap (seed-state) ------------------------------------------
+
+
+def _s3_object_exists(client, bucket: str, key: str) -> bool:
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    try:
+        client.head_object(Bucket=bucket, Key=key)
+        return True
+    except ClientError as e:
+        code = e.response.get("Error", {}).get("Code", "")
+        if code in ("404", "NoSuchKey", "NotFound"):
+            return False
+        raise ArtifactStoreError(f"cannot read s3://{bucket}/{key}: {e}") from e
+    except BotoCoreError as e:
+        raise ArtifactStoreError(f"cannot reach object store for s3://{bucket}/{key}: {e}") from e
+
+
+def seed_manifest(src_file: Path | str, root: str, project: str, env: str, force: bool = False) -> str:
+    """Import an external ``manifest.json`` as ``<root>/<project>/<env>`` state.
+
+    Structural validation first — a JSON object carrying
+    ``metadata.project_name`` that matches *this* project — then write:
+    local roots atomically, s3 roots with a single put. Refuses to replace an
+    existing environment manifest unless ``force``. Returns the location
+    written (path or s3 URI); raises :class:`ArtifactStoreError` on any
+    refusal or failure (the CLI maps it to exit 2).
+    """
+    src = Path(src_file)
+    try:
+        data = src.read_bytes()
+    except OSError as e:
+        raise ArtifactStoreError(f"cannot read {src}: {e}") from e
+    try:
+        payload = json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise ArtifactStoreError(f"{src} is not a dbt manifest: invalid JSON ({e})") from e
+    if not isinstance(payload, dict):
+        raise ArtifactStoreError(f"{src} is not a dbt manifest: expected a JSON object")
+    metadata = payload.get("metadata")
+    name = metadata.get("project_name") if isinstance(metadata, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        raise ArtifactStoreError(f"{src} is not a dbt manifest: missing metadata.project_name")
+    if name != project:
+        raise ArtifactStoreError(
+            f"manifest belongs to project {name!r}, not {project!r} — refusing to seed foreign state"
+        )
+
+    if is_s3_uri(root):
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        bucket, prefix = s3_split(s3_artifact_prefix(root, project, env))
+        key = f"{prefix.rstrip('/')}/manifest.json"
+        client = _s3_client()
+        if not force and _s3_object_exists(client, bucket, key):
+            raise ArtifactStoreError(
+                f"s3://{bucket}/{key} already exists — pass --force to replace it"
+            )
+        try:
+            client.put_object(Bucket=bucket, Key=key, Body=data)
+        except (ClientError, BotoCoreError) as e:
+            raise ArtifactStoreError(f"cannot write s3://{bucket}/{key}: {e}") from e
+        return f"s3://{bucket}/{key}"
+
+    dest = manifest_path(root, project, env)
+    if dest.exists() and not force:
+        raise ArtifactStoreError(f"{dest} already exists — pass --force to replace it")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.parent / ".manifest.json.tmp"
+    tmp.write_bytes(data)
+    tmp.replace(dest)
+    return str(dest)

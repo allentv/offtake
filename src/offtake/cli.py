@@ -276,6 +276,25 @@ def cmd_artifacts_push(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_artifacts_seed_state(args: argparse.Namespace) -> int:
+    """Bootstrap an environment's state from an external manifest.json.
+
+    Validation, project-name matching, and overwrite refusal live in
+    ``artifacts.seed_manifest``; every failure is a configuration error
+    (exit 2). Seeding never runs dbt — it only makes state comparison
+    available to the existing consumers.
+    """
+    root = artifacts.artifacts_root()
+    project = _project_identity(Path(args.project).resolve())
+    try:
+        written = artifacts.seed_manifest(args.file, root, project, args.env, force=args.force)
+    except artifacts.ArtifactStoreError as e:
+        print(f"offtake: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    print(f"offtake: seeded {written}", file=sys.stderr)
+    return EXIT_OK
+
+
 def cmd_docs_build(args: argparse.Namespace) -> int:
     """Regenerate the docs site from the current branch.
 
@@ -437,6 +456,29 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"s3:// root (default: {artifacts.ARTIFACTS_ROOT_ENV})",
     )
     ensure.set_defaults(func=cmd_artifacts_ensure)
+    seed_state = art_sub.add_parser(
+        "seed-state",
+        help="import an external manifest.json as an environment's state (fresh-stack bootstrap)",
+    )
+    seed_state.add_argument(
+        "--project",
+        type=Path,
+        default=Path(os.environ.get(PROJECT_DIR_ENV, ".")),
+        help=f"dbt project directory (env: {PROJECT_DIR_ENV}, default: .)",
+    )
+    seed_state.add_argument(
+        "--file",
+        type=Path,
+        required=True,
+        help="path to a dbt manifest.json (local target/ or a dbt Cloud artifact download)",
+    )
+    seed_state.add_argument("--env", default="prod", help="artifact environment to seed (default: prod)")
+    seed_state.add_argument(
+        "--force",
+        action="store_true",
+        help="replace an existing manifest for the environment",
+    )
+    seed_state.set_defaults(func=cmd_artifacts_seed_state)
 
     selection = sub.add_parser(
         "selection", help="state-selection commands (lineage blast radius)",

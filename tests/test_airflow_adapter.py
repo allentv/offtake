@@ -286,7 +286,9 @@ def test_render_defer_degrades_without_manifest(tmp_path, monkeypatch, caplog):
     assert command is not None
     assert "--defer" not in command.split()
     assert "selection record" not in command  # no state -> nothing to record
-    assert any("building without --defer" in r.getMessage() for r in _warnings(caplog))
+    messages = [r.getMessage() for r in _warnings(caplog)]
+    assert any("building without --defer" in m for m in messages)
+    assert any("job 'n'" in m for m in messages)  # the warning names the job
 
 
 # --- render: failure callback + freshness path (4.1) -----------------------

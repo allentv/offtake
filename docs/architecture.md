@@ -98,7 +98,12 @@ offtake docs build   # regenerate docs site
 
 `ci build` reads the prod `manifest.json` from the artifact store and adds
 `--defer --state <dir>`; if no prod manifest exists it warns and builds
-everything (graceful degradation, MVP-SCOPE §8.5).
+everything (graceful degradation, MVP-SCOPE §8.5). A fresh stack can seed
+that first manifest without waiting for an apply:
+`offtake artifacts seed-state --project <dir> --file <manifest.json>`
+imports any dbt manifest (local build or dbt Cloud download) into
+`<artifacts>/<project>/prod/` — exit 2 on invalid or foreign-project
+manifests, `--force` to replace existing state (docs/ci.md).
 
 ### 3. Docs
 
