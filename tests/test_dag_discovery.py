@@ -62,11 +62,12 @@ def test_two_specs_render_to_two_dag_definitions(tmp_path):
     assert all(isinstance(d, DagDefinition) for d in definitions)
     # Rendered through the package render functions:
     assert definitions[0].schedule == "0 3 * * *"
-    assert [t.task_id for t in definitions[0].tasks] == ["build"]
+    assert [t.task_id for t in definitions[0].tasks] == ["build", "snapshot_run"]
     assert [t.task_id for t in definitions[1].tasks] == [
         "build",
         "freshness",
         "freshness_report",
+        "snapshot_run",
     ]
     assert definitions[1].default_args["retries"] == 1
 

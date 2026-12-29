@@ -37,6 +37,7 @@ from urllib.parse import quote
 from offtake import alerts, artifacts
 from offtake.cli import PROFILES_DIR_ENV, STATE_DIR_ENV, _project_identity
 from offtake.jobspec import SPEC_VERSION, Job, JobSpec, JobSpecError, parse_job_spec
+from offtake.snapshot import snapshot_run
 
 _LOG = logging.getLogger(__name__)
 
@@ -55,6 +56,9 @@ APPLY_POOL_ENV = "OFFTAKE_APPLY_POOL_SLOTS"
 APPLY_POOL_SLOTS_DEFAULT = 1
 PROD_STATE_FETCH_TASK = "fetch_prod_state"
 PROD_STATE_PUBLISH_TASK = "publish_prod_state"
+# Run-finalization snapshot (design D4): appended to every DAG, runs on any
+# outcome (trigger_rule all_done) so run detail always has data to show.
+RUN_SNAPSHOT_TASK = "snapshot_run"
 
 # Static DAG start: runs schedule from "now" forward only, with catchup off
 # (Airflow 2.10's core.catchup_by_default is True, so a nightly cron would
@@ -442,6 +446,18 @@ def _freshness_report_callable(job_name: str, freshness_path: str) -> Callable[.
     return _report
 
 
+def _snapshot_callable(dag_id: str, project: str, freshness: bool) -> Callable[..., None]:
+    def _snapshot(**context) -> None:
+        snapshot_run(
+            project,
+            dag_id=dag_id,
+            run_id=context["run_id"],
+            freshness=freshness,
+        )
+
+    return _snapshot
+
+
 def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
     """Render one job into a plain :class:`DagDefinition` — pure, no Airflow.
 
@@ -538,6 +554,17 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
                 pool=pool,
             )
         )
+    # Finalization snapshot (design D4): all_done fires after the chain
+    # finishes — success, failure, or skip alike — and never on the apply
+    # pool, so it cannot hold the prod-write slot.
+    tasks.append(
+        TaskDefinition(
+            task_id=RUN_SNAPSHOT_TASK,
+            python_callable=_snapshot_callable(job.name, project, job.freshness),
+            trigger_rule="all_done",
+            upstream=(tasks[-1].task_id,),
+        )
+    )
     return DagDefinition(
         dag_id=job.name,
         schedule=job.schedule,

@@ -146,6 +146,7 @@ class TestRenderProperties:
             expected += ["freshness", "freshness_report"]
         if job.docs_refresh:
             expected += ["docs_refresh"]
+        expected += ["snapshot_run"]  # finalization task, always last
         assert [t.task_id for t in definition.tasks] == expected
         assert definition.schedule == job.schedule
         assert definition.catchup is False
@@ -153,9 +154,10 @@ class TestRenderProperties:
         assert all(t.on_failure_callback is not None for t in definition.tasks)
         assert definition.default_args["retries"] >= 1
         if job.docs_refresh:
-            docs = definition.tasks[-1]
-            assert docs.trigger_rule == "all_success"
-            assert docs.upstream == (definition.tasks[-2].task_id,)
+            ids = [t.task_id for t in definition.tasks]
+            idx = ids.index("docs_refresh")
+            assert definition.tasks[idx].trigger_rule == "all_success"
+            assert definition.tasks[idx].upstream == (ids[idx - 1],)
 
     @given(
         job=st.builds(

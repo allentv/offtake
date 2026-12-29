@@ -292,15 +292,16 @@ def test_failure_callback_attached_to_every_task_by_default():
 
 def test_freshness_tasks_present_only_when_opted_in():
     plain = render_dag(Job(name="n"), "p")
-    assert [t.task_id for t in plain.tasks] == ["build"]
+    assert [t.task_id for t in plain.tasks] == ["build", "snapshot_run"]
 
     definition = render_dag(Job(name="n", freshness=True), "p")
     assert [t.task_id for t in definition.tasks] == [
         "build",
         "freshness",
         "freshness_report",
+        "snapshot_run",
     ]
-    build, freshness, report = definition.tasks
+    build, freshness, report, _ = definition.tasks
     assert build.bash_command is not None
     assert freshness.bash_command is not None
     assert "dbt build" in build.bash_command
@@ -315,7 +316,7 @@ def test_freshness_report_step_survives_a_missing_results_file(tmp_path, caplog)
     definition = render_dag(
         Job(name="nightly", freshness=True), tmp_path  # no target/freshness.json
     )
-    report = definition.tasks[-1]
+    report = definition.tasks[-2]  # snapshot_run is always last
 
     assert report.python_callable is not None
     report.python_callable(run_id="nightly__1")  # must not raise
@@ -333,7 +334,7 @@ def test_docs_refresh_absent_by_default():
 
 def test_docs_refresh_is_final_all_success_task():
     definition = render_dag(Job(name="n", docs_refresh=True, freshness=True), "p")
-    docs = definition.tasks[-1]
+    docs = definition.tasks[-2]  # snapshot_run is always last
 
     assert docs.task_id == "docs_refresh"
     assert docs.trigger_rule == "all_success"
@@ -344,7 +345,7 @@ def test_docs_refresh_is_final_all_success_task():
     assert "--target dev" in docs.bash_command
 
     plain = render_dag(Job(name="n", docs_refresh=True), "p")
-    assert plain.tasks[-1].upstream == ("build",)
+    assert plain.tasks[-2].upstream == ("build",)  # docs_refresh, pre-snapshot
 
 
 # --- freshness results parsing (warn / error / absent) ---------------------

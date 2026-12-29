@@ -15,6 +15,7 @@ from offtake.orchestrators.airflow import (
     APPLY_POOL_NAME,
     PROD_STATE_FETCH_TASK,
     PROD_STATE_PUBLISH_TASK,
+    RUN_SNAPSHOT_TASK,
     fetch_prod_state,
     publish_prod_state,
     render_dag,
@@ -35,7 +36,12 @@ def _render_apply(project="/workspace/project", **overrides):
 
 def test_apply_renders_fetch_build_publish_chain():
     tasks, _ = _render_apply()
-    assert list(tasks) == [PROD_STATE_FETCH_TASK, "build", PROD_STATE_PUBLISH_TASK]
+    assert list(tasks) == [
+        PROD_STATE_FETCH_TASK,
+        "build",
+        PROD_STATE_PUBLISH_TASK,
+        RUN_SNAPSHOT_TASK,
+    ]
     assert tasks["build"].upstream == (PROD_STATE_FETCH_TASK,)
     assert tasks[PROD_STATE_PUBLISH_TASK].upstream == ("build",)
 
@@ -66,7 +72,7 @@ def test_apply_build_passes_full_refresh_only_when_configured():
 def test_non_apply_renders_exactly_as_before(monkeypatch):
     monkeypatch.delenv(APPLY_POOL_ENV, raising=False)
     definition = render_dag(Job(name="n", select="tag:daily", defer=True), "p")
-    assert [t.task_id for t in definition.tasks] == ["build"]
+    assert [t.task_id for t in definition.tasks] == ["build", RUN_SNAPSHOT_TASK]
     command = definition.tasks[0].bash_command
     assert command is not None
     assert command.startswith("dbt build ")  # unchanged render path
@@ -177,11 +183,16 @@ def test_publish_failure_fails_the_run(tmp_path, monkeypatch):
 def test_pool_present_only_on_apply_tasks(monkeypatch):
     monkeypatch.delenv(APPLY_POOL_ENV, raising=False)
     tasks, definition = _render_apply()
-    assert all(task.pool == APPLY_POOL_NAME for task in definition.tasks)
+    on_pool = [t for t in definition.tasks if t.task_id != RUN_SNAPSHOT_TASK]
+    assert all(task.pool == APPLY_POOL_NAME for task in on_pool)
 
     plain = render_dag(Job(name="n", freshness=True, docs_refresh=True), "p")
     assert all(task.pool is None for task in plain.tasks)
-    assert all(t.pool == APPLY_POOL_NAME for t in tasks.values())
+    # The snapshot must never hold the single prod-write slot.
+    assert all(
+        t.pool == APPLY_POOL_NAME for tid, t in tasks.items() if tid != RUN_SNAPSHOT_TASK
+    )
+    assert tasks[RUN_SNAPSHOT_TASK].pool is None
 
 
 def test_pool_slot_count_from_env_default_one(monkeypatch):
@@ -203,6 +214,7 @@ def test_apply_freshness_and_docs_chain_after_publish():
         "freshness",
         "freshness_report",
         "docs_refresh",
+        RUN_SNAPSHOT_TASK,
     ]
     assert tasks["freshness"].upstream == (PROD_STATE_PUBLISH_TASK,)
     assert tasks["docs_refresh"].upstream == ("freshness_report",)
