@@ -130,10 +130,11 @@ screenshot-pixel design system.
 
 ### D7: Node toolchain is pinned and CI-local
 
-`web/package.json` + lockfile committed; Node pinned via `.nvmrc`/engines;
+`web/package.json` + `pnpm-lock.yaml` committed; Node (26 LTS) and pnpm
+pinned via `mise.toml` (`node = "26"`, `pnpm = "12"`) and `engines`;
 CI gains a `web` build job producing `web/dist` (Caddy bind-mounts it). The
 Python test gate stays `uv run pytest`; frontend gets its own
-`npm test`-scoped checks (component/logic tests only — no e2e suite in this
+`pnpm test`-scoped checks (component/logic tests only — no e2e suite in this
 change).
 
 ## Risks / Trade-offs

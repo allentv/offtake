@@ -5,7 +5,8 @@
 [tools]
 python = "3.13"
 uv = "latest"
-node = "22" # web/ control-plane UI build (add-control-plane-ui)
+node = "26" # web/ control-plane UI build (add-control-plane-ui) — Node 26 LTS
+pnpm = "12" # web/ package manager (task runner + lockfile)
 
 [tasks.setup]
 description = "Sync the dev venv and enable the repo's pre-commit gate hook"
