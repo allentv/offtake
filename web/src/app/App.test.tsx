@@ -13,17 +13,43 @@ function renderAt(path: string) {
   render(<RouterProvider router={createMemoryRouter(routes, { initialEntries: [path] })} />);
 }
 
+/** The desktop sidebar keeps the "Primary" label inside its <aside>. */
+function sidebarNav() {
+  return within(screen.getByRole("complementary")).getByRole("navigation", {
+    name: "Primary",
+  });
+}
+
+/**
+ * The compact top-bar nav below `md` shares the "Primary" label (only one
+ * breakpoint's copy is ever visible in a real browser), so scope it to
+ * whichever Primary nav sits outside the aside.
+ */
+function topNav() {
+  const aside = screen.getByRole("complementary");
+  const nav = screen
+    .getAllByRole("navigation", { name: "Primary" })
+    .find((candidate) => !aside.contains(candidate));
+  if (!nav) throw new Error("compact top-bar navigation missing");
+  return nav;
+}
+
 describe("app shell", () => {
   it("deep-links the runs screen with navigation and area highlight intact", async () => {
     stubFetch({ "/api/runs": { runs: [] } });
     renderAt("/runs");
 
     expect(await screen.findByText("No runs yet")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Jobs" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Runs" })).toHaveAttribute("aria-current", "page");
+    // Both breakpoint copies of the nav render the same active state.
+    for (const link of screen.getAllByRole("link", { name: "Runs" })) {
+      expect(link).toHaveAttribute("aria-current", "page");
+    }
+    for (const link of screen.getAllByRole("link", { name: "Jobs" })) {
+      expect(link).not.toHaveAttribute("aria-current");
+    }
+    expect(within(topNav()).getByRole("link", { name: "Data sources" })).toBeInTheDocument();
 
-    const primary = screen.getByRole("navigation", { name: "Primary" });
-    expect(within(primary).getByText("Orchestration")).toHaveAttribute(
+    expect(within(sidebarNav()).getByText("Orchestration")).toHaveAttribute(
       "data-current-area",
       "true",
     );
@@ -54,14 +80,18 @@ describe("app shell", () => {
     renderAt("/runs");
     expect(await screen.findByText("No runs yet")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("link", { name: "Jobs" }));
+    // Navigate through the compact top bar: the small-screen shell is live.
+    await user.click(within(topNav()).getByRole("link", { name: "Jobs" }));
 
     expect(await screen.findByText("nightly")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("link", { name: "Runs" })).not.toHaveAttribute("aria-current");
+    for (const link of screen.getAllByRole("link", { name: "Jobs" })) {
+      expect(link).toHaveAttribute("aria-current", "page");
+    }
+    for (const link of screen.getAllByRole("link", { name: "Runs" })) {
+      expect(link).not.toHaveAttribute("aria-current");
+    }
 
-    const primary = screen.getByRole("navigation", { name: "Primary" });
-    expect(within(primary).getByText("Orchestration")).toHaveAttribute(
+    expect(within(sidebarNav()).getByText("Orchestration")).toHaveAttribute(
       "data-current-area",
       "true",
     );
@@ -79,11 +109,11 @@ describe("app shell", () => {
     const breadcrumb = screen.getByRole("navigation", { name: "Breadcrumb" });
     expect(within(breadcrumb).getByText("Data sources")).toBeInTheDocument();
     expect(within(breadcrumb).queryByText("Orchestration")).not.toBeInTheDocument();
-    const primary = screen.getByRole("navigation", { name: "Primary" });
-    expect(within(primary).getByText("Orchestration")).toHaveAttribute(
+    expect(within(sidebarNav()).getByText("Orchestration")).toHaveAttribute(
       "data-current-area",
       "false",
     );
+    expect(document.title).toBe("Data sources · Offtake");
   });
 
   it("redirects the root path to Jobs", async () => {
@@ -91,9 +121,42 @@ describe("app shell", () => {
     renderAt("/");
 
     expect(await screen.findByText("No jobs yet")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toBeInTheDocument();
-    // Docs stay reachable from the shell as a full page load to the proxy.
-    expect(screen.getByRole("link", { name: "Docs" })).toHaveAttribute("href", "/docs/");
+    for (const link of screen.getAllByRole("link", { name: "Jobs" })) {
+      expect(link).toHaveAttribute("aria-current", "page");
+    }
+    expect(sidebarNav()).toBeInTheDocument();
+    expect(topNav()).toBeInTheDocument();
+    // Docs stay reachable from either breakpoint as a full page load to the proxy.
+    for (const link of screen.getAllByRole("link", { name: "Docs" })) {
+      expect(link).toHaveAttribute("href", "/docs/");
+    }
+  });
+
+  it("titles the tab from the route and follows navigation", async () => {
+    const user = userEvent.setup();
+    stubFetch({ "/api/runs": { runs: [] }, "/api/jobs": { jobs: [] } });
+    renderAt("/runs");
+
+    expect(await screen.findByText("No runs yet")).toBeInTheDocument();
+    expect(document.title).toBe("Runs · Offtake");
+
+    await user.click(within(topNav()).getByRole("link", { name: "Jobs" }));
+    expect(await screen.findByText("No jobs yet")).toBeInTheDocument();
+    expect(document.title).toBe("Jobs · Offtake");
+  });
+
+  it("offers a skip link as the first tab stop, targeting the main landmark", async () => {
+    const user = userEvent.setup();
+    stubFetch({ "/api/jobs": { jobs: [] } });
+    renderAt("/jobs");
+
+    expect(await screen.findByText("No jobs yet")).toBeInTheDocument();
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+    expect(skip).toHaveAttribute("href", "#main");
+    expect(screen.getByRole("main")).toHaveAttribute("id", "main");
+    expect(screen.getByRole("main")).toHaveAttribute("tabindex", "-1");
+
+    await user.tab();
+    expect(skip).toHaveFocus();
   });
 });

@@ -70,9 +70,12 @@ const RUN_TARGET_ROUTES: RouteObject[] = [
   { path: "/runs/:runId", element: <RunTarget /> },
 ];
 
-function renderJobs(ui: ReactElement, routes: RouteObject[]) {
-  const router = createMemoryRouter(routes, { initialEntries: ["/jobs"] });
-  return render(<RouterProvider router={router} />);
+/** Render under a router (URL state needs one); returns the router so tests
+ *  can assert the mirrored query string. */
+function renderJobs(ui: ReactElement, routes: RouteObject[], initialEntry = "/jobs") {
+  const router = createMemoryRouter(routes, { initialEntries: [initialEntry] });
+  render(<RouterProvider router={router} />);
+  return router;
 }
 
 async function rowFor(text: string): Promise<HTMLElement> {
@@ -80,6 +83,12 @@ async function rowFor(text: string): Promise<HTMLElement> {
   const row = cell.closest("tr");
   expect(row).not.toBeNull();
   return row as HTMLElement;
+}
+
+/** Job names in rendered row order (Job is the first column). */
+function jobNames(): string[] {
+  const [, ...rows] = within(screen.getByRole("table")).getAllByRole("row");
+  return rows.map((row) => (row as HTMLTableRowElement).cells[0].textContent ?? "");
 }
 
 function postCalls(calls: unknown[][]) {
@@ -113,7 +122,7 @@ describe("JobsList", () => {
     expect(within(manualRow).getAllByRole("cell")[2]).toBeEmptyDOMElement();
   });
 
-  it("shows an Error chip for a job whose last run failed", async () => {
+  it("shows an Error chip linked to its run with the start time, and the job name linked to its detail", async () => {
     stubFetch({
       "/api/jobs": { jobs: [NIGHTLY] },
       "/api/runs": { runs: [runFor("nightly", "failed", "r1")] },
@@ -123,6 +132,37 @@ describe("JobsList", () => {
     const row = await rowFor("nightly");
     const chip = within(row).getByText("Error");
     expect(chip).toHaveAttribute("data-status", "Error");
+    // F1: job name links to the job detail.
+    expect(within(row).getByRole("link", { name: "nightly" })).toHaveAttribute(
+      "href",
+      "/jobs/nightly",
+    );
+    // F8: the chip links to that run, named with the run's start time.
+    const runLink = await within(row).findByRole("link", {
+      name: "Run 2026-12-28 03:00 UTC, Error",
+    });
+    expect(runLink).toHaveAttribute("href", "/runs/r1");
+    expect(within(row).getByText("2026-12-28 03:00 UTC")).toBeInTheDocument();
+  });
+
+  it("shows a loading placeholder in Last run while the runs fetch is in flight", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === "/api/runs") await new Promise<never>(() => {});
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ jobs: [NIGHTLY] }),
+        } as Response;
+      }),
+    );
+    renderJobs(<JobsList />, LIST_ROUTE);
+
+    // Rows appear from the jobs payload; Last run must not read as "never ran".
+    const row = await rowFor("nightly");
+    expect(within(row).getByText("Loading last run…")).toBeInTheDocument();
+    expect(within(row).queryByText("—")).not.toBeInTheDocument();
   });
 
   it("narrows rows by last-run status and restores them on chip removal", async () => {
@@ -134,6 +174,10 @@ describe("JobsList", () => {
     });
     renderJobs(<JobsList />, LIST_ROUTE);
     const user = userEvent.setup();
+
+    // F17: only statuses present in the data offer chips.
+    await screen.findByRole("table");
+    expect(screen.queryByRole("button", { name: "Queued" })).not.toBeInTheDocument();
 
     await user.click(await screen.findByRole("button", { name: "Error" }));
     expect(screen.queryByText("weekly")).not.toBeInTheDocument();
@@ -176,6 +220,107 @@ describe("JobsList", () => {
     expect(screen.queryByText("weekly")).not.toBeInTheDocument();
     expect(screen.getByText("on-demand")).toBeInTheDocument();
     expect(screen.getByTestId("filter-count")).toHaveTextContent("1 of 3 jobs");
+  });
+
+  it("deep link restores status, environment and search from the URL", async () => {
+    stubFetch({
+      "/api/jobs": { jobs: [NIGHTLY, WEEKLY] },
+      "/api/runs": {
+        runs: [runFor("weekly", "success", "r2"), runFor("nightly", "failed", "r1")],
+      },
+    });
+    renderJobs(
+      <JobsList />,
+      LIST_ROUTE,
+      "/jobs?status=Error&environment=Dev%2FCI&q=night",
+    );
+
+    const row = await rowFor("nightly");
+    expect(screen.queryByText("weekly")).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Error" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(await screen.findByRole("button", { name: "Dev/CI" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("searchbox", { name: "Search jobs" })).toHaveValue("night");
+    expect(screen.getByTestId("filter-count")).toHaveTextContent("1 of 2 jobs");
+    expect(row).toBeInTheDocument();
+  });
+
+  it("mirrors filter chips and search text into the URL", async () => {
+    const user = userEvent.setup();
+    stubFetch({
+      "/api/jobs": { jobs: [NIGHTLY, WEEKLY] },
+      "/api/runs": {
+        runs: [runFor("weekly", "success", "r2"), runFor("nightly", "failed", "r1")],
+      },
+    });
+    const router = renderJobs(<JobsList />, LIST_ROUTE);
+    await rowFor("nightly");
+
+    await user.click(await screen.findByRole("button", { name: "Error" }));
+    expect(router.state.location.search).toContain("status=Error");
+
+    await user.click(screen.getByRole("button", { name: "Production" }));
+    expect(router.state.location.search).toContain("environment=Production");
+
+    await user.type(screen.getByRole("searchbox", { name: "Search jobs" }), "week");
+    expect(router.state.location.search).toContain("q=week");
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(router.state.location.search).toBe("");
+    expect(screen.getByTestId("filter-count")).toHaveTextContent("2 of 2 jobs");
+  });
+
+  it("narrows rows by search text on job name", async () => {
+    const user = userEvent.setup();
+    stubFetch({ "/api/jobs": { jobs: [NIGHTLY, WEEKLY] }, "/api/runs": { runs: [] } });
+    renderJobs(<JobsList />, LIST_ROUTE);
+    await rowFor("nightly");
+
+    await user.type(screen.getByRole("searchbox", { name: "Search jobs" }), "week");
+    expect(screen.queryByText("nightly")).not.toBeInTheDocument();
+    expect(screen.getByText("weekly")).toBeInTheDocument();
+    expect(screen.getByTestId("filter-count")).toHaveTextContent("1 of 2 jobs");
+
+    await user.clear(screen.getByRole("searchbox", { name: "Search jobs" }));
+    expect(screen.getByTestId("filter-count")).toHaveTextContent("2 of 2 jobs");
+  });
+
+  it("sorts the whole list by job name and by last-run time", async () => {
+    const user = userEvent.setup();
+    stubFetch({
+      "/api/jobs": { jobs: [NIGHTLY, WEEKLY, ON_DEMAND] },
+      "/api/runs": {
+        runs: [
+          { ...runFor("nightly", "failed", "r1"), start_date: "2026-12-28T03:00:00Z" },
+          { ...runFor("weekly", "success", "r2"), start_date: "2026-12-27T03:00:00Z" },
+        ],
+      },
+    });
+    renderJobs(<JobsList />, LIST_ROUTE);
+    await rowFor("nightly");
+    // The Last-run sort needs the runs payload; wait for its timestamp cell.
+    await screen.findByRole("link", { name: "Run 2026-12-28 03:00 UTC, Error" });
+    expect(jobNames()).toEqual(["nightly", "weekly", "on-demand"]);
+
+    await user.click(screen.getByRole("button", { name: "Job" }));
+    expect(jobNames()).toEqual(["nightly", "on-demand", "weekly"]);
+    expect(screen.getByRole("columnheader", { name: "Job" })).toHaveAttribute(
+      "aria-sort",
+      "ascending",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Last run" }));
+    // Oldest start first; the job that never ran sorts last in both directions.
+    expect(jobNames()).toEqual(["weekly", "nightly", "on-demand"]);
+    expect(screen.getByRole("columnheader", { name: "Last run" })).toHaveAttribute(
+      "aria-sort",
+      "ascending",
+    );
   });
 
   it("cancels run-now without a request and confirms it to POST and navigate", async () => {
@@ -246,7 +391,7 @@ describe("JobsList", () => {
     expect(await screen.findByText("Viewing run run-42")).toBeInTheDocument();
   });
 
-  it("shows an empty state when no jobs are defined", async () => {
+  it("shows an empty state when no jobs are defined, headed Jobs", async () => {
     stubFetch({ "/api/jobs": { jobs: [] }, "/api/runs": { runs: [] } });
     renderJobs(<JobsList />, LIST_ROUTE);
 
@@ -254,6 +399,7 @@ describe("JobsList", () => {
     expect(
       screen.getByText("Jobs appear here once offtake.jobs.yml defines them."),
     ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Jobs" })).toBeInTheDocument();
   });
 
   it("shows an error notice with retry when the API is unreachable", async () => {

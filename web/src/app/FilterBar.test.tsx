@@ -4,8 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import { FilterBar, type FilterOption } from "./FilterBar";
 
 const OPTIONS: FilterOption[] = [
-  { value: "Success", label: "Success" },
-  { value: "Error", label: "Error" },
+  { value: "Success", label: "Success", group: "Status" },
+  { value: "Error", label: "Error", group: "Status" },
+  { value: "nightly", label: "nightly", group: "Job" },
 ];
 
 describe("FilterBar", () => {
@@ -22,7 +23,7 @@ describe("FilterBar", () => {
     expect(onToggle).toHaveBeenCalledWith("Error");
   });
 
-  it("marks active chips and keeps the result count visible", () => {
+  it("labels each facet cluster and keeps the result count visible and announced", () => {
     render(
       <FilterBar
         options={OPTIONS}
@@ -34,11 +35,76 @@ describe("FilterBar", () => {
       />,
     );
 
+    expect(screen.getByText("Status")).toBeInTheDocument();
+    expect(screen.getByText("Job")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Error" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Success" })).toHaveAttribute(
       "aria-pressed",
       "false",
     );
-    expect(screen.getByTestId("filter-count")).toHaveTextContent("1 of 3 runs");
+    const count = screen.getByTestId("filter-count");
+    expect(count).toHaveTextContent("1 of 3 runs");
+    expect(count).toHaveAttribute("aria-live", "polite");
+    expect(count).toHaveAttribute("aria-atomic", "true");
+  });
+
+  it("offers Clear filters only while a chip is active and resets through onClear", async () => {
+    const user = userEvent.setup();
+    const onClear = vi.fn();
+    const { rerender } = render(
+      <FilterBar
+        options={OPTIONS}
+        active={[]}
+        onToggle={() => {}}
+        onClear={onClear}
+        shown={3}
+        total={3}
+        noun="runs"
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
+
+    rerender(
+      <FilterBar
+        options={OPTIONS}
+        active={["Error", "nightly"]}
+        onToggle={() => {}}
+        onClear={onClear}
+        shown={1}
+        total={3}
+        noun="runs"
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to toggling every active value off when no onClear is given", async () => {
+    const user = userEvent.setup();
+    const onToggle = vi.fn();
+    render(
+      <FilterBar
+        options={OPTIONS}
+        active={["Error", "nightly"]}
+        onToggle={onToggle}
+        shown={1}
+        total={3}
+        noun="runs"
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(onToggle).toHaveBeenCalledWith("Error");
+    expect(onToggle).toHaveBeenCalledWith("nightly");
+    expect(onToggle).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders a leading slot for screen-level controls", () => {
+    render(
+      <FilterBar options={OPTIONS} active={[]} onToggle={() => {}} shown={3} total={3} noun="runs">
+        <input aria-label="Search runs" />
+      </FilterBar>,
+    );
+    expect(screen.getByRole("textbox", { name: "Search runs" })).toBeInTheDocument();
   });
 });

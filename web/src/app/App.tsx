@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { Link, NavLink, Outlet, useLocation, useMatches } from "react-router-dom";
 
 type NavItem = { to: string; label: string };
@@ -22,8 +23,10 @@ const ORCHESTRATION_ITEMS: NavItem[] = [
 const DATA_SOURCES: NavItem = { to: "/data-sources", label: "Data sources" };
 
 function navLinkClass({ isActive }: { isActive: boolean }): string {
+  // The active tint is accent/10 over white (#e9effd), where accent text
+  // measures 4.49:1 (below AA); blue-700 on the same tint is 5.82:1.
   return isActive
-    ? "block rounded px-2 py-1.5 text-sm font-medium bg-accent/10 text-accent"
+    ? "block rounded px-2 py-1.5 text-sm font-medium bg-accent/10 text-blue-700"
     : "block rounded px-2 py-1.5 text-sm hover:bg-surface-alt";
 }
 
@@ -40,10 +43,22 @@ export default function App() {
   const orchestrationActive = ORCHESTRATION_ITEMS.some(
     (item) => pathname === item.to || pathname.startsWith(`${item.to}/`),
   );
+  // The deepest matched crumb names the page: the area for lists, the record
+  // for detail screens; an unmatched path falls back to the brand alone.
+  const pageTitle = crumbs[crumbs.length - 1]?.label;
+  useEffect(() => {
+    document.title = pageTitle ? `${pageTitle} · Offtake` : "Offtake";
+  }, [pageTitle]);
 
   return (
     <div className="flex min-h-screen">
-      <aside className="w-56 shrink-0 border-r border-border">
+      <a
+        href="#main"
+        className="fixed left-4 top-3 z-50 -translate-y-20 rounded bg-fg px-3 py-2 text-sm font-medium text-surface focus:translate-y-0 focus:outline-none focus:ring-2 focus:ring-blue-700 focus:ring-offset-2"
+      >
+        Skip to content
+      </a>
+      <aside className="hidden w-56 shrink-0 border-r border-border md:block">
         <div className="px-4 py-4 text-base font-semibold tracking-tight">Offtake</div>
         <nav aria-label="Primary" className="flex flex-col gap-3 px-2 pb-4">
           <div>
@@ -79,6 +94,30 @@ export default function App() {
         </nav>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
+        {/* Below md the fixed sidebar collapses into this compact bar so
+            <main> keeps the full width: the same links in one wrapping row —
+            no drawer, nothing hidden behind a toggle. */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 md:hidden">
+          <div className="text-base font-semibold tracking-tight">Offtake</div>
+          <nav aria-label="Primary" className="flex flex-wrap items-center gap-x-1">
+            {ORCHESTRATION_ITEMS.map((item) => (
+              <NavLink key={item.to} to={item.to} className={navLinkClass}>
+                {item.label}
+              </NavLink>
+            ))}
+            <NavLink to={DATA_SOURCES.to} className={navLinkClass}>
+              {DATA_SOURCES.label}
+            </NavLink>
+            {/* Docs are served by the proxy, not a route: a plain anchor
+                keeps the full page load. */}
+            <a
+              href="/docs/"
+              className="block rounded px-2 py-1.5 text-sm text-muted hover:bg-surface-alt"
+            >
+              Docs
+            </a>
+          </nav>
+        </div>
         <header className="border-b border-border px-6 py-3">
           <nav aria-label="Breadcrumb">
             <ol className="flex flex-wrap items-center gap-1 text-sm text-muted">
@@ -104,7 +143,7 @@ export default function App() {
             </ol>
           </nav>
         </header>
-        <main className="min-w-0 flex-1 px-6 py-5">
+        <main id="main" tabIndex={-1} className="min-w-0 flex-1 px-6 py-5">
           <Outlet />
         </main>
       </div>

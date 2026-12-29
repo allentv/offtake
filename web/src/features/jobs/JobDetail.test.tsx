@@ -108,16 +108,22 @@ describe("JobDetail", () => {
     const table = await screen.findByRole("table");
     const [, newest, older] = within(table).getAllByRole("row");
 
-    expect(within(newest).getByRole("link")).toHaveAttribute("href", "/runs/r2");
+    // The Start cell carries the run link with a real accessible name; the
+    // status pill stays a plain chip (not a link reading "Error" ×N to SR).
+    expect(
+      within(newest).getByRole("link", { name: "Run 2026-12-27 16:00 UTC, Error" }),
+    ).toHaveAttribute("href", "/runs/r2");
     expect(within(newest).getByText("Error")).toBeInTheDocument();
     expect(within(newest).getByText("Scheduled")).toBeInTheDocument();
-    expect(within(newest).getByText("2026-12-28 03:00")).toBeInTheDocument();
-    expect(within(newest).getByText("2m 5s")).toBeInTheDocument();
+    expect(within(newest).getByText("2026-12-27 16:00 UTC")).toBeInTheDocument();
+    expect(within(newest).getByText("2m 05s")).toBeInTheDocument();
 
-    expect(within(older).getByRole("link")).toHaveAttribute("href", "/runs/r1");
+    expect(
+      within(older).getByRole("link", { name: "Run 2026-12-26 16:00 UTC, Success" }),
+    ).toHaveAttribute("href", "/runs/r1");
     expect(within(older).getByText("Success")).toBeInTheDocument();
     expect(within(older).getByText("Manual")).toBeInTheDocument();
-    expect(within(older).getByText("2026-12-27 03:00")).toBeInTheDocument();
+    expect(within(older).getByText("2026-12-26 16:00 UTC")).toBeInTheDocument();
     expect(within(older).getByText("45s")).toBeInTheDocument();
 
     expect(screen.getByText("1 Error")).toBeInTheDocument();

@@ -1,17 +1,22 @@
 /**
  * Run-field formatting shared by the run history and run detail screens
  * (run-monitoring spec: trigger cause, start time, duration columns).
+ * This module is the app's ONE time formatter and ONE duration formatter —
+ * screens import these instead of rolling their own.
  */
 
 const EM_DASH = "—";
 
-/** 300 → "5m 00s", 65 → "1m 05s", null → "—" */
+/** 3930 → "1h 05m", 300 → "5m 00s", 65 → "1m 05s", 42 → "42s", null → "—" */
 export function formatDuration(seconds: number | null): string {
   if (seconds === null) return EM_DASH;
   const total = Math.floor(seconds);
-  const minutes = Math.floor(total / 60);
-  const remainder = total % 60;
-  return `${minutes}m ${String(remainder).padStart(2, "0")}s`;
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+  if (minutes > 0) return `${minutes}m ${String(rest).padStart(2, "0")}s`;
+  return `${rest}s`;
 }
 
 /** "manual" → "Manual", "scheduled" → "Scheduled", null → "—" */
@@ -20,10 +25,20 @@ export function formatTrigger(trigger: string | null): string {
   return trigger.charAt(0).toUpperCase() + trigger.slice(1);
 }
 
-/** ISO timestamp → locale datetime; null → "—" */
+/**
+ * The app's single display format for API timestamps: UTC at minute
+ * precision with an explicit zone marker — e.g. "2026-12-29 16:47 UTC".
+ * One format for every screen (never toLocaleString) so the timezone is
+ * always stated and output never depends on the viewer's machine locale.
+ * null → "—".
+ */
 export function formatTimestamp(value: string | null): string {
   if (!value) return EM_DASH;
-  return new Date(value).toLocaleString();
+  const date = new Date(value);
+  const pad = (part: number) => String(part).padStart(2, "0");
+  const datePart = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+  const timePart = `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+  return `${datePart} ${timePart} UTC`;
 }
 
 /**

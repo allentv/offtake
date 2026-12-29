@@ -3,6 +3,9 @@
 @theme {
   --color-fg: #18181b;
   --color-muted: #71717a;
+  /* muted text on surface-alt surfaces (table headers): plain --color-muted
+     is 4.40:1 there, below AA; this measures 5.26:1 on #f4f4f5. */
+  --color-muted-strong: #65656d;
   --color-border: #e4e4e7;
   --color-surface: #ffffff;
   --color-surface-alt: #f4f4f5;

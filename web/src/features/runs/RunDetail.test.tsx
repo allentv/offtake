@@ -1,14 +1,16 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Navigate, RouterProvider, createMemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../../app/App";
+import { RUN_REFRESH_MS } from "../../app/useApi";
 import { stubFetch } from "../../test/helpers";
 import type { RunResultsResponse, StepRow } from "./RunDetail";
 import type { RunRow } from "./RunsList";
 import { runDetailRoutes } from "./routes";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -24,6 +26,16 @@ const RUN: RunRow = {
   start_date: START,
   end_date: END,
   duration_seconds: 120,
+};
+
+/** The same job's next run after a rerun: still queued (F25 destination). */
+const QUEUED_RUN: RunRow = {
+  ...RUN,
+  run_id: "nightly__8",
+  state: "queued",
+  status: "Queued",
+  end_date: null,
+  duration_seconds: null,
 };
 
 const STEPS: StepRow[] = [
@@ -101,6 +113,7 @@ function renderRun(initialEntry: string) {
     { initialEntries: [initialEntry] },
   );
   render(<RouterProvider router={router} />);
+  return router;
 }
 
 describe("RunDetail", () => {
@@ -128,14 +141,15 @@ describe("RunDetail", () => {
       within(detailHeader).getByText("Error", { selector: "span[data-status]" }),
     ).toBeInTheDocument();
     expect(within(detailHeader).getByText("Scheduled")).toBeInTheDocument();
-    expect(
-      within(detailHeader).getByText(new Date(START).toLocaleString()),
-    ).toBeInTheDocument();
-    expect(
-      within(detailHeader).getByText(new Date(END).toLocaleString()),
-    ).toBeInTheDocument();
+    expect(within(detailHeader).getByText("2026-12-29 03:00 UTC")).toBeInTheDocument();
+    expect(within(detailHeader).getByText("2026-12-29 03:02 UTC")).toBeInTheDocument();
     expect(within(detailHeader).getByText("2m 00s")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Rerun" })).toBeInTheDocument();
+    // The Job value links to the job detail page (F7).
+    expect(screen.getByRole("link", { name: "nightly" })).toHaveAttribute(
+      "href",
+      "/jobs/nightly",
+    );
   });
 
   it("shows the ordered step timeline with per-step state and duration", async () => {
@@ -152,9 +166,9 @@ describe("RunDetail", () => {
     expect(rows).toHaveLength(4);
     // API order preserved: earliest start first, never-started last.
     expect(rows[0]).toHaveTextContent("build");
-    expect(rows[0]).toHaveTextContent("0m 40s");
+    expect(rows[0]).toHaveTextContent("40s");
     expect(rows[1]).toHaveTextContent("freshness");
-    expect(rows[1]).toHaveTextContent("0m 02s");
+    expect(rows[1]).toHaveTextContent("2s");
     expect(rows[2]).toHaveTextContent("docs_refresh");
     expect(rows[2]).toHaveTextContent("—");
     expect(rows[3]).toHaveTextContent("snapshot_run");
@@ -258,7 +272,8 @@ describe("RunDetail", () => {
 
     const log = await screen.findByTestId("step-log");
     // Compact default: one level column + the message, envelope hidden.
-    expect(within(log).getByText("ERROR")).toHaveClass("text-red-600");
+    // ERROR reads red-700 (5.89:1 on the log surface), never red-600.
+    expect(within(log).getByText("ERROR")).toHaveClass("text-red-700");
     expect(within(log).getByText("INFO")).toHaveClass("text-sky-700");
     // Levels stay short in the column: WARNING reads WARN.
     expect(within(log).getByText("WARN")).toHaveClass("text-amber-700");
@@ -280,7 +295,9 @@ describe("RunDetail", () => {
 
     // Full mode restores the raw log, still highlighted, verbatim.
     await user.click(screen.getByRole("button", { name: "Full" }));
-    expect(within(log).getByText("[2026-12-29T03:00:00+0000]")).toHaveClass("text-muted");
+    expect(within(log).getByText("[2026-12-29T03:00:00+0000]")).toHaveClass(
+      "text-muted-strong",
+    );
     expect(log.textContent).toBe(raw);
 
     // …and back to compact.
@@ -288,8 +305,10 @@ describe("RunDetail", () => {
     expect(log.textContent).not.toContain("taskinstance.py");
   });
 
-  it("truncates a log beyond 10000 characters and states the omitted count", async () => {
-    const longLog = "a".repeat(12_000);
+  it("renders a log past 12000 characters in full, with no truncation banner", async () => {
+    const longLog =
+      Array.from({ length: 24 }, () => "x".repeat(500)).join("\n") + "\nlog tail marker";
+    expect(longLog.length).toBeGreaterThan(12_000);
     stubFetch({
       "/api/runs/nightly__7": { run: RUN, steps: STEPS },
       "/api/runs/nightly__7/results": {
@@ -301,19 +320,12 @@ describe("RunDetail", () => {
     renderRun("/runs/nightly__7");
 
     const log = await screen.findByTestId("step-log");
-    // One line → the gutter contributes exactly its line number ("1").
-    expect(log.textContent).toHaveLength(10_001);
-    expect(
-      screen.getByText("Showing the first 10,000 characters of this log; 2000 characters omitted."),
-    ).toBeInTheDocument();
-
-    // The banner disappears on a short step log.
-    await userEvent.setup().click(screen.getByRole("button", { name: "load_manifest" }));
-    expect(
-      screen.queryByText(
-        "Showing the first 10,000 characters of this log; 2000 characters omitted.",
-      ),
-    ).not.toBeInTheDocument();
+    // The tail of the log renders — the last characters are present…
+    expect(within(log).getByText("log tail marker")).toBeInTheDocument();
+    expect(log.textContent?.endsWith("log tail marker")).toBe(true);
+    // …and there is no truncation banner anywhere on the screen.
+    expect(screen.queryByText(/characters omitted/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Showing the first/)).not.toBeInTheDocument();
   });
 
   it("links both snapshot artifacts for download", async () => {
@@ -338,22 +350,28 @@ describe("RunDetail", () => {
     expect(runResults).toHaveAttribute("download");
   });
 
-  it("confirms a rerun, POSTs it, and links to the new run id", async () => {
+  it("confirms a rerun, POSTs it, and lands on the new run's page", async () => {
     const user = userEvent.setup();
     const fetchMock = stubFetch({
       "/api/runs/nightly__7": { run: RUN, steps: STEPS },
       "/api/runs/nightly__7/results": RESULTS,
       "/api/runs/nightly__7/rerun": { run_id: "nightly__8" },
+      "/api/runs/nightly__8": { run: QUEUED_RUN, steps: [] },
+      "/api/runs/nightly__8/results": { run_id: "nightly__8", results: null, logs: null },
     });
-    renderRun("/runs/nightly__7");
+    const router = renderRun("/runs/nightly__7");
     await screen.findByRole("heading", { level: 1, name: "nightly__7" });
 
     await user.click(screen.getByRole("button", { name: "Rerun" }));
     expect(screen.getByText("Start a new run of this job?")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Confirm rerun" }));
 
-    const link = await screen.findByRole("link", { name: "nightly__8" });
-    expect(link).toHaveAttribute("href", "/runs/nightly__8");
+    // The new run's own detail page shows its identifier and state (F25).
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "nightly__8" }),
+    ).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/runs/nightly__8");
+    expect(screen.getByText("Queued", { selector: "span[data-status]" })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/runs/nightly__7/rerun",
       expect.objectContaining({ method: "POST" }),
@@ -390,7 +408,230 @@ describe("RunDetail", () => {
     await user.click(screen.getByRole("button", { name: "Confirm rerun" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Orchestrator rejected the rerun");
+    expect(alert).toHaveTextContent("Couldn’t rerun: Orchestrator rejected the rerun");
+    // Inline beside the Rerun control — the failure never replaces the screen.
+    expect(screen.getByRole("heading", { level: 1, name: "nightly__7" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rerun" })).toBeInTheDocument();
+  });
+
+  it("opens rerun confirm on Cancel focus; Escape and Cancel restore focus to Rerun", async () => {
+    const user = userEvent.setup();
+    stubFetch({
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
+      "/api/runs/nightly__7/results": RESULTS,
+    });
+    renderRun("/runs/nightly__7");
+    await screen.findByRole("heading", { level: 1, name: "nightly__7" });
+
+    await user.click(screen.getByRole("button", { name: "Rerun" }));
+    // Focus lands on Cancel — never on Confirm.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.activeElement).not.toBe(
+      screen.getByRole("button", { name: "Confirm rerun" }),
+    );
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText("Start a new run of this job?")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rerun" }));
+
+    await user.click(screen.getByRole("button", { name: "Rerun" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Start a new run of this job?")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Rerun" }));
+  });
+
+  it("disables the rerun confirm while the POST is in flight", async () => {
+    const user = userEvent.setup();
+    // This POST never settles in-test, so the control stays in its
+    // in-flight state while a repeat click is attempted.
+    const pendingPost = new Promise<Response>(() => {});
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/rerun")) return pendingPost;
+      if (url === "/api/runs/nightly__7") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ run: RUN, steps: STEPS }),
+        } as Response;
+      }
+      if (url === "/api/runs/nightly__7/results") {
+        return { ok: true, status: 200, json: async () => RESULTS } as Response;
+      }
+      return {
+        ok: false,
+        status: 404,
+        json: async () => ({ error: { code: "not_found", message: `unexpected ${url}` } }),
+      } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderRun("/runs/nightly__7");
+    await screen.findByRole("heading", { level: 1, name: "nightly__7" });
+
+    await user.click(screen.getByRole("button", { name: "Rerun" }));
+    await user.click(screen.getByRole("button", { name: "Confirm rerun" }));
+
+    const busy = screen.getByRole("button", { name: "Rerunning…" });
+    expect(busy).toBeDisabled();
+    fireEvent.click(busy); // repeat click while in flight → no second request
+    const rerunPosts = fetchMock.mock.calls.filter(([input]) =>
+      String(input).endsWith("/rerun"),
+    );
+    expect(rerunPosts).toHaveLength(1);
+  });
+
+  it("selects a step's log from the steps table and writes ?step= to the URL", async () => {
+    const user = userEvent.setup();
+    stubFetch({
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
+      "/api/runs/nightly__7/results": {
+        run_id: "nightly__7",
+        results: RESULTS.results,
+        logs: { build: "build step log", freshness: "freshness step log" },
+      },
+    });
+    const router = renderRun("/runs/nightly__7");
+    await screen.findByRole("heading", { level: 1, name: "nightly__7" });
+
+    const table = screen.getByRole("table", { name: "Run steps" });
+    // Steps without captured logs stay plain text — nothing to select.
+    expect(
+      within(table).queryByRole("button", { name: "docs_refresh" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(table).getByRole("button", { name: "build" }));
+    expect(router.state.location.search).toBe("?step=build");
+    expect(await screen.findByTestId("step-log")).toHaveTextContent("build step log");
+    expect(within(table).getByRole("button", { name: "build" })).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+
+    // The log viewer's own step pills stay in sync with the URL.
+    const pillGroup = screen.getByRole("group", { name: "Steps" });
+    await user.click(within(pillGroup).getByRole("button", { name: "freshness" }));
+    expect(router.state.location.search).toBe("?step=freshness");
+    expect(screen.getByTestId("step-log")).toHaveTextContent("freshness step log");
+  });
+
+  it("deep-links ?step= to that step's log viewer", async () => {
+    stubFetch({
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
+      "/api/runs/nightly__7/results": {
+        run_id: "nightly__7",
+        results: RESULTS.results,
+        logs: { build: "build step log", freshness: "freshness step log" },
+      },
+    });
+    renderRun("/runs/nightly__7?step=freshness");
+    await screen.findByRole("heading", { level: 1, name: "nightly__7" });
+
+    const log = await screen.findByTestId("step-log");
+    expect(log).toHaveTextContent("freshness step log");
+    const pillGroup = screen.getByRole("group", { name: "Steps" });
+    expect(within(pillGroup).getByRole("button", { name: "freshness" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("clamps a long failure message and reveals it via a row toggle", async () => {
+    const user = userEvent.setup();
+    // Trimmed: getByText normalizes the node's text (trim + collapse) but
+    // compares it to the raw expected string.
+    const longMessage = (
+      "Statement refused: the row count drifted. " +
+      "Expected 0 rows, got 3. ".repeat(14)
+    ).trim();
+    stubFetch({
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
+      "/api/runs/nightly__7/results": {
+        run_id: "nightly__7",
+        results: [
+          {
+            unique_id: "test.offtake.row_count.9ab31c0d",
+            name: "row_count",
+            status: "fail",
+            message: longMessage,
+          },
+          { unique_id: "model.offtake.customers", status: "success", message: null },
+        ],
+        logs: null,
+      },
+    });
+    renderRun("/runs/nightly__7");
+
+    // The message cell clamps to three lines…
+    const clamped = await screen.findByText(longMessage, { selector: "div" });
+    expect(clamped).toHaveClass("line-clamp-3", "max-w-xl", "break-words");
+
+    const toggle = screen.getByRole("button", { name: "Show full message" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(toggle);
+    expect(screen.getByRole("button", { name: "Hide full message" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByText("Full message — row_count")).toBeInTheDocument();
+    expect(screen.getByText(longMessage, { selector: "p" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Hide full message" }));
+    expect(screen.queryByText("Full message — row_count")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show full message" })).toBeInTheDocument();
+  });
+
+  it("polls a live run on the shared refresh cadence", async () => {
+    const fetchMock = stubFetch({
+      "/api/runs/nightly__7": {
+        run: { ...RUN, state: "queued", status: "Queued", end_date: null, duration_seconds: null },
+        steps: STEPS,
+      },
+      "/api/runs/nightly__7/results": RESULTS,
+    });
+    vi.useFakeTimers();
+    renderRun("/runs/nightly__7");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "nightly__7" })).toBeInTheDocument();
+
+    const before = (fetchMock.mock.calls as unknown[][]).filter(
+      ([url]) => String(url) === "/api/runs/nightly__7",
+    ).length;
+    expect(before).toBeGreaterThanOrEqual(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RUN_REFRESH_MS);
+    });
+    const after = (fetchMock.mock.calls as unknown[][]).filter(
+      ([url]) => String(url) === "/api/runs/nightly__7",
+    ).length;
+    expect(after).toBeGreaterThan(before);
+  });
+
+  it("stays quiet once the run is in a terminal state", async () => {
+    const fetchMock = stubFetch({
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
+      "/api/runs/nightly__7/results": RESULTS,
+    });
+    vi.useFakeTimers();
+    renderRun("/runs/nightly__7");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "nightly__7" })).toBeInTheDocument();
+
+    const before = (fetchMock.mock.calls as unknown[][]).filter(
+      ([url]) => String(url) === "/api/runs/nightly__7",
+    ).length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RUN_REFRESH_MS);
+    });
+    const after = (fetchMock.mock.calls as unknown[][]).filter(
+      ([url]) => String(url) === "/api/runs/nightly__7",
+    ).length;
+    expect(after).toBe(before);
   });
 
   it("shows the 404 envelope message for an unknown run id", async () => {

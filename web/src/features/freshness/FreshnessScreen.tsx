@@ -1,7 +1,9 @@
+import type { ReactNode } from "react";
 import { DataTable, type Column } from "../../app/DataTable";
 import { EmptyState } from "../../app/EmptyState";
 import { ErrorNotice } from "../../app/ErrorNotice";
 import { useApi } from "../../app/useApi";
+import { formatTimestamp } from "../runs/format";
 
 /** dbt source freshness vocabulary — Pass/Warn/Error, distinct from run chips. */
 export type FreshnessStatus = "Pass" | "Warn" | "Error";
@@ -82,8 +84,7 @@ const COLUMNS: Column<FreshnessEntry>[] = [
   {
     key: "max_loaded_at",
     header: "Max loaded at",
-    render: (entry) =>
-      entry.max_loaded_at ? new Date(entry.max_loaded_at).toLocaleString() : "—",
+    render: (entry) => formatTimestamp(entry.max_loaded_at),
   },
   {
     key: "age",
@@ -114,28 +115,39 @@ export default function FreshnessScreen() {
   const { data, error, loading, reload } = useApi<FreshnessResponse>("/api/freshness");
   const results = data?.results ?? [];
 
-  if (error) return <ErrorNotice message={error} onRetry={reload} />;
-  if (loading && !data) return <p className="text-sm text-muted">Loading freshness…</p>;
-  if (results.length === 0)
-    return (
+  // The h1 renders in every state so the route always carries a heading.
+  let content: ReactNode;
+  if (error) content = <ErrorNotice message={error} onRetry={reload} />;
+  else if (loading && !data)
+    content = <p className="text-sm text-muted">Loading freshness…</p>;
+  else if (results.length === 0)
+    content = (
       <EmptyState
         title="No freshness results yet"
         hint="Freshness results are produced by jobs that opt in: a job with freshness: true runs dbt source freshness, and its snapshot lands under that run's artifacts — results appear here once such a job completes."
       />
     );
+  else
+    content = (
+      <>
+        {data?.produced_at ? (
+          <p className="text-xs text-muted">
+            Snapshot produced at {formatTimestamp(data.produced_at)}
+          </p>
+        ) : null}
+        <DataTable
+          caption="Source freshness"
+          columns={COLUMNS}
+          rows={results}
+          rowKey={(entry) => entry.unique_id || entry.name || "row"}
+        />
+      </>
+    );
+
   return (
     <div className="space-y-3">
-      {data?.produced_at ? (
-        <p className="text-xs text-muted">
-          Snapshot produced at {new Date(data.produced_at).toLocaleString()}
-        </p>
-      ) : null}
-      <DataTable
-        caption="Source freshness"
-        columns={COLUMNS}
-        rows={results}
-        rowKey={(entry) => entry.unique_id || entry.name || "row"}
-      />
+      <h1 className="text-xl font-semibold">Source freshness</h1>
+      {content}
     </div>
   );
 }

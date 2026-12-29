@@ -1,11 +1,11 @@
-import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { DataTable, type Column } from "../../app/DataTable";
 import { EmptyState } from "../../app/EmptyState";
 import { ErrorNotice } from "../../app/ErrorNotice";
 import { StatusChip, type RunStatus } from "../../app/StatusChip";
 import { apiPost } from "../../app/api";
-import { useApi } from "../../app/useApi";
+import { RUN_REFRESH_MS, useApi } from "../../app/useApi";
 import { LogView, type LogMode } from "./LogView";
 import { formatDuration, formatTimestamp, formatTrigger, runSlug } from "./format";
 import type { RunRow } from "./RunsList";
@@ -52,10 +52,24 @@ const OUTCOME_CLASSES: Record<Outcome, string> = {
   Skipped: "bg-zinc-100 text-zinc-600 ring-zinc-300",
 };
 
-const LOG_LIMIT = 10_000;
+/** Run states worth polling (F5); terminal runs load once and stay quiet. */
+const LIVE_RUN_STATES: Record<string, true> = {
+  queued: true,
+  starting: true,
+  running: true,
+};
 
+/** Region id for an expanded node-result message (F22), targeted by the
+ *  row toggle's aria-controls. */
+const NODE_MESSAGE_PANEL = "node-result-message";
+
+/** Roughly three clamped lines at the message cell's max-w-xl: longer
+ *  messages get a row toggle to read the full text (F22). */
+const LONG_MESSAGE = 240;
+
+/** Step column without the task cell — built per render so the task cell
+ *  can link its step to the selected log. */
 const STEP_COLUMNS: Column<StepRow>[] = [
-  { key: "task", header: "Step", render: (step) => step.task },
   { key: "status", header: "State", render: (step) => <StatusChip status={step.status} /> },
   { key: "start", header: "Started", render: (step) => formatTimestamp(step.start_date) },
   { key: "duration", header: "Duration", render: (step) => formatDuration(step.duration_seconds) },
@@ -95,6 +109,9 @@ const RESULT_COLUMNS: Column<NodeResult>[] = [
   {
     key: "reason",
     header: "Failure reason",
+    // Long failure messages clamp to three lines; the Details column adds
+    // the toggle that reveals them in full (F22).
+    clamp: true,
     render: (entry) => (entry.message?.trim() ? entry.message : "—"),
   },
 ];
@@ -104,13 +121,17 @@ const LOG_MODES: { mode: LogMode; label: string }[] = [
   { mode: "full", label: "Full" },
 ];
 
-function StepLogs({ logs }: { logs: Record<string, string> }) {
+function StepLogs({
+  logs,
+  selected,
+  onSelect,
+}: {
+  logs: Record<string, string>;
+  selected: string;
+  onSelect: (step: string) => void;
+}) {
   const steps = Object.keys(logs);
-  const [selected, setSelected] = useState(steps[0]);
   const [mode, setMode] = useState<LogMode>("compact");
-  const text = logs[selected];
-  const omitted = text.length - LOG_LIMIT;
-  const visible = omitted > 0 ? text.slice(0, LOG_LIMIT) : text;
 
   return (
     <section className="space-y-2">
@@ -145,7 +166,7 @@ function StepLogs({ logs }: { logs: Record<string, string> }) {
             key={step}
             type="button"
             aria-pressed={selected === step}
-            onClick={() => setSelected(step)}
+            onClick={() => onSelect(step)}
             className={
               selected === step
                 ? "rounded-full bg-accent px-2.5 py-1 text-xs font-medium text-white"
@@ -156,19 +177,13 @@ function StepLogs({ logs }: { logs: Record<string, string> }) {
           </button>
         ))}
       </div>
-      {omitted > 0 ? (
-        <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-          Showing the first {LOG_LIMIT.toLocaleString("en-US")} characters of this log;{" "}
-          {omitted} characters omitted.
-        </p>
-      ) : null}
       <div
         data-testid="step-log"
         className={`max-h-80 overflow-auto rounded-lg border border-border bg-surface-alt p-3 font-mono text-xs leading-5 ${
           mode === "full" ? "whitespace-pre" : ""
         }`}
       >
-        <LogView text={visible} mode={mode} />
+        <LogView text={logs[selected]} mode={mode} />
       </div>
     </section>
   );
@@ -176,27 +191,134 @@ function StepLogs({ logs }: { logs: Record<string, string> }) {
 
 export default function RunDetail() {
   const { runId } = useParams();
-  const runState = useApi<{ run: RunRow; steps: StepRow[] }>(`/api/runs/${runId}`);
-  const resultsState = useApi<RunResultsResponse>(`/api/runs/${runId}/results`);
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Poll both run endpoints only while the run is live (F5): enabled once
+  // the first load reports a non-terminal state, off again the moment it
+  // reaches one, so finished pages stay quiet.
+  const [poll, setPoll] = useState(false);
+  const runState = useApi<{ run: RunRow; steps: StepRow[] }>(`/api/runs/${runId}`, {
+    refreshMs: poll ? RUN_REFRESH_MS : undefined,
+  });
+  const runLive =
+    runState.data !== null &&
+    runState.data.run.state !== null &&
+    LIVE_RUN_STATES[runState.data.run.state] === true;
+  const resultsState = useApi<RunResultsResponse>(`/api/runs/${runId}/results`, {
+    refreshMs: runLive ? RUN_REFRESH_MS : undefined,
+  });
   const [confirming, setConfirming] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [rerunError, setRerunError] = useState<string | null>(null);
-  const [newRunId, setNewRunId] = useState<string | null>(null);
+  const [expandedResult, setExpandedResult] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  // Focus Cancel when the confirm opens and return focus to the Rerun
+  // trigger when it closes — never on initial mount (F11/F12).
+  const wasConfirming = useRef(false);
+
+  useEffect(() => {
+    if (confirming) {
+      cancelRef.current?.focus();
+      wasConfirming.current = true;
+    } else if (wasConfirming.current) {
+      wasConfirming.current = false;
+      triggerRef.current?.focus();
+    }
+  }, [confirming]);
+
+  if (runLive !== poll) setPoll(runLive);
 
   const confirmRerun = async () => {
-    setConfirming(false);
+    if (submitting) return;
+    setSubmitting(true);
     setRerunError(null);
     try {
       const { run_id } = await apiPost<{ run_id: string }>(`/api/runs/${runId}/rerun`);
-      setNewRunId(run_id);
+      // Landing on the new run's detail page shows its identifier and
+      // state directly (F25).
+      navigate(`/runs/${run_id}`);
     } catch (err) {
       setRerunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+      setConfirming(false);
     }
+  };
+
+  // Step-log selection lives in the URL (F27), so ?step= deep-links work.
+  const selectStep = (step: string) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set("step", step);
+      return next;
+    });
   };
 
   if (runState.error) return <ErrorNotice message={runState.error} onRetry={runState.reload} />;
   if (runState.data === null)
     return <p className="text-sm text-muted">Loading run…</p>;
   const { run, steps } = runState.data;
+  const logs = resultsState.data?.logs ?? null;
+  const stepParam = searchParams.get("step");
+  const activeStep =
+    logs !== null
+      ? stepParam !== null && Object.hasOwn(logs, stepParam)
+        ? stepParam
+        : Object.keys(logs)[0]
+      : null;
+  const stepColumns: Column<StepRow>[] = [
+    {
+      key: "task",
+      header: "Step",
+      // A step with captured logs is a button that selects its log viewer
+      // and sets ?step= (F27); steps without logs stay plain text.
+      render: (step) =>
+        logs !== null && Object.hasOwn(logs, step.task) ? (
+          <button
+            type="button"
+            onClick={() => selectStep(step.task)}
+            aria-current={activeStep === step.task ? "step" : undefined}
+            className={`-mx-1 w-full rounded px-1 py-0.5 text-left ${
+              activeStep === step.task
+                ? "font-medium text-accent"
+                : "font-medium hover:text-accent hover:underline"
+            }`}
+          >
+            {step.task}
+          </button>
+        ) : (
+          step.task
+        ),
+    },
+    ...STEP_COLUMNS,
+  ];
+  const resultColumns: Column<NodeResult>[] = [
+    ...RESULT_COLUMNS,
+    {
+      key: "details",
+      header: "Details",
+      render: (entry) => {
+        const message = entry.message?.trim() ?? "";
+        if (message.length <= LONG_MESSAGE) return null;
+        const expanded = expandedResult === entry.unique_id;
+        return (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={expanded ? NODE_MESSAGE_PANEL : undefined}
+            onClick={() => setExpandedResult(expanded ? null : entry.unique_id)}
+            className="rounded border border-border px-2 py-0.5 text-xs font-medium hover:bg-surface-alt"
+          >
+            {expanded ? "Hide full message" : "Show full message"}
+          </button>
+        );
+      },
+    },
+  ];
+  const expandedEntry =
+    resultsState.data?.results?.find((entry) => entry.unique_id === expandedResult) ?? null;
+  const expandedMessage = expandedEntry?.message?.trim() ?? null;
 
   return (
     <div className="space-y-6">
@@ -210,7 +332,14 @@ export default function RunDetail() {
         <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-5">
           <div>
             <dt className="text-muted">Job</dt>
-            <dd>{run.job}</dd>
+            <dd>
+              <Link
+                to={`/jobs/${encodeURIComponent(run.job)}`}
+                className="text-accent underline"
+              >
+                {run.job}
+              </Link>
+            </dd>
           </div>
           <div>
             <dt className="text-muted">Trigger</dt>
@@ -229,45 +358,54 @@ export default function RunDetail() {
             <dd>{formatDuration(run.duration_seconds)}</dd>
           </div>
         </dl>
-        {newRunId ? (
-          <p className="text-sm">
-            Rerun started:{" "}
-            <Link
-              to={`/runs/${newRunId}`}
-              className="font-medium text-accent underline"
-              title={newRunId}
+        <div className="flex flex-wrap items-center gap-3">
+          {confirming ? (
+            <div
+              className="flex flex-wrap items-center gap-3 text-sm"
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setConfirming(false);
+              }}
             >
-              {runSlug(newRunId)}
-            </Link>
-          </p>
-        ) : confirming ? (
-          <div className="flex flex-wrap items-center gap-3 text-sm">
-            <span>Start a new run of this job?</span>
+              <span>Start a new run of this job?</span>
+              <button
+                type="button"
+                onClick={() => void confirmRerun()}
+                disabled={submitting}
+                className="rounded bg-accent px-3 py-1 font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {submitting ? "Rerunning…" : "Confirm rerun"}
+              </button>
+              <button
+                ref={cancelRef}
+                type="button"
+                onClick={() => setConfirming(false)}
+                className="rounded border border-border px-3 py-1 font-medium hover:bg-surface-alt"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
             <button
+              ref={triggerRef}
               type="button"
-              onClick={confirmRerun}
-              className="rounded bg-accent px-3 py-1 font-medium text-white hover:opacity-90"
+              onClick={() => {
+                setRerunError(null);
+                setConfirming(true);
+              }}
+              disabled={submitting}
+              className="rounded border border-border px-3 py-1 text-sm font-medium hover:bg-surface-alt disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Confirm rerun
+              {submitting ? "Rerunning…" : "Rerun"}
             </button>
-            <button
-              type="button"
-              onClick={() => setConfirming(false)}
-              className="rounded border border-border px-3 py-1 font-medium hover:bg-surface-alt"
-            >
-              Cancel
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setConfirming(true)}
-            className="rounded border border-border px-3 py-1 text-sm font-medium hover:bg-surface-alt"
-          >
-            Rerun
-          </button>
-        )}
-        {rerunError ? <ErrorNotice message={rerunError} onRetry={confirmRerun} /> : null}
+          )}
+          {rerunError ? (
+            <ErrorNotice
+              title="Couldn’t rerun:"
+              message={rerunError}
+              onRetry={() => void confirmRerun()}
+            />
+          ) : null}
+        </div>
       </header>
 
       <section className="space-y-3">
@@ -280,7 +418,7 @@ export default function RunDetail() {
         ) : (
           <DataTable
             caption="Run steps"
-            columns={STEP_COLUMNS}
+            columns={stepColumns}
             rows={steps}
             rowKey={(step) => step.task}
           />
@@ -306,13 +444,24 @@ export default function RunDetail() {
         ) : (
           <DataTable
             caption="Node results"
-            columns={RESULT_COLUMNS}
+            columns={resultColumns}
             rows={resultsState.data.results}
             rowKey={(entry) => entry.unique_id}
           />
         )}
-        {resultsState.data?.logs && Object.keys(resultsState.data.logs).length > 0 ? (
-          <StepLogs logs={resultsState.data.logs} />
+        {expandedEntry !== null && expandedMessage !== null ? (
+          <div
+            id={NODE_MESSAGE_PANEL}
+            className="rounded-lg border border-border bg-surface-alt p-3 text-sm"
+          >
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-strong">
+              Full message — {nodeLabel(expandedEntry)}
+            </p>
+            <p className="mt-1 whitespace-pre-wrap break-words">{expandedMessage}</p>
+          </div>
+        ) : null}
+        {logs !== null && Object.keys(logs).length > 0 && activeStep !== null ? (
+          <StepLogs logs={logs} selected={activeStep} onSelect={selectStep} />
         ) : null}
       </section>
 

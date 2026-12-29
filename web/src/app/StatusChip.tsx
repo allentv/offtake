@@ -40,7 +40,8 @@ const STATUS_CLASSES: Record<RunStatus, string> = {
   Running: "bg-blue-100 text-blue-700 ring-blue-300",
   Success: "bg-green-100 text-green-700 ring-green-300",
   Error: "bg-red-100 text-red-700 ring-red-300",
-  Cancelled: "bg-zinc-100 text-zinc-500 ring-zinc-300 line-through",
+  // zinc-500 on zinc-100 measures 4.40:1 (below AA); zinc-600 is 7.03:1.
+  Cancelled: "bg-zinc-100 text-zinc-600 ring-zinc-300 line-through",
 };
 
 export function StatusChip({

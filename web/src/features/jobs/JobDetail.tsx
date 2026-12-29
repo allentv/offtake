@@ -1,31 +1,63 @@
 import type { ReactNode } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { DataTable, type Column } from "../../app/DataTable";
 import { EmptyState } from "../../app/EmptyState";
 import { ErrorNotice } from "../../app/ErrorNotice";
 import { RUN_STATUSES, StatusChip, statusForState } from "../../app/StatusChip";
 import { useApi } from "../../app/useApi";
 import { RunNowButton } from "./RunNowButton";
+import { formatDuration, formatTimestamp, runSlug } from "../runs/format";
 import { formatDateTime, nextRunAt } from "./schedule";
 import type { JobRun, JobsResponse, RunsResponse } from "./types";
 
-function formatDuration(seconds: number): string {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const rest = seconds % 60;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m ${rest}s`;
-  return `${rest}s`;
-}
-
 function ConfigRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex gap-4">
-      <dt className="w-40 shrink-0 text-muted">{label}</dt>
+    <div className="flex flex-wrap gap-x-4 gap-y-1">
+      <dt className="w-40 max-w-full shrink-0 text-muted">{label}</dt>
       <dd>{children}</dd>
     </div>
   );
 }
+
+/** Run-history columns (module scope — no render-dependent closures). The
+ *  Start cell carries the row's run link with a real accessible name; the
+ *  status pill stays a plain chip so SR doesn't hear "Success" ×12 as links. */
+const HISTORY_COLUMNS: Column<JobRun>[] = [
+  {
+    key: "status",
+    header: "Status",
+    render: (run) => <StatusChip state={run.state} />,
+  },
+  {
+    key: "trigger",
+    header: "Trigger",
+    render: (run) =>
+      run.trigger === null ? "—" : run.trigger === "manual" ? "Manual" : "Scheduled",
+  },
+  {
+    key: "start",
+    header: "Start",
+    render: (run) =>
+      run.start_date === null ? (
+        <Link to={`/runs/${run.run_id}`} className="text-accent hover:underline">
+          {runSlug(run.run_id)}
+        </Link>
+      ) : (
+        <Link
+          to={`/runs/${run.run_id}`}
+          className="text-accent hover:underline"
+          aria-label={`Run ${formatTimestamp(run.start_date)}, ${statusForState(run.state)}`}
+        >
+          {formatTimestamp(run.start_date)}
+        </Link>
+      ),
+  },
+  {
+    key: "duration",
+    header: "Duration",
+    render: (run) => formatDuration(run.duration_seconds),
+  },
+];
 
 export default function JobDetail() {
   const { jobName = "" } = useParams();
@@ -61,36 +93,6 @@ export default function JobDetail() {
     const status = statusForState(run.state);
     counts.set(status, (counts.get(status) ?? 0) + 1);
   }
-
-  const historyColumns: Column<JobRun>[] = [
-    {
-      key: "status",
-      header: "Status",
-      render: (run) => (
-        <a href={`/runs/${run.run_id}`} className="inline-block hover:underline">
-          <StatusChip state={run.state} />
-        </a>
-      ),
-    },
-    {
-      key: "trigger",
-      header: "Trigger",
-      render: (run) =>
-        run.trigger === null ? "—" : run.trigger === "manual" ? "Manual" : "Scheduled",
-    },
-    {
-      key: "start",
-      header: "Start",
-      render: (run) =>
-        run.start_date === null ? "—" : run.start_date.slice(0, 16).replace("T", " "),
-    },
-    {
-      key: "duration",
-      header: "Duration",
-      render: (run) =>
-        run.duration_seconds === null ? "—" : formatDuration(run.duration_seconds),
-    },
-  ];
 
   return (
     <div className="space-y-6">
@@ -165,7 +167,7 @@ export default function JobDetail() {
         ) : (
           <DataTable
             caption={`${job.name} run history`}
-            columns={historyColumns}
+            columns={HISTORY_COLUMNS}
             rows={runs}
             rowKey={(run) => run.run_id}
           />

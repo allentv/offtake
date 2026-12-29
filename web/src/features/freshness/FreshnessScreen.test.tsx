@@ -42,7 +42,7 @@ function rowFor(name: string): HTMLElement {
 }
 
 describe("FreshnessScreen", () => {
-  it("shows Pass chips with the recorded ages and locale max_loaded_at", async () => {
+  it("shows Pass chips with the recorded ages and a UTC max_loaded_at", async () => {
     vi.setSystemTime(NOW);
     stubFreshness(ALL_PASS, PRODUCED_AT);
     render(<FreshnessScreen />);
@@ -57,8 +57,7 @@ describe("FreshnessScreen", () => {
     expect(within(ordersRow).getByText("5m")).toBeInTheDocument();
     expect(within(ordersRow).queryByText("9h")).not.toBeInTheDocument();
     expect(within(customersRow).getByText("10m")).toBeInTheDocument();
-    expect(within(ordersRow).getByText(new Date("2026-12-29T03:00:00+00:00").toLocaleString()))
-      .toBeInTheDocument();
+    expect(within(ordersRow).getByText("2026-12-29 03:00 UTC")).toBeInTheDocument();
   });
 
   it("distinguishes Warn and Error rows with their threshold values visible", async () => {
@@ -114,15 +113,16 @@ describe("FreshnessScreen", () => {
     expect(await screen.findByText("upstream_events")).toBeInTheDocument();
   });
 
-  it("renders the snapshot timestamp above the table", async () => {
+  it("renders the snapshot timestamp above the table under an h1", async () => {
     stubFreshness(ALL_PASS, PRODUCED_AT);
     render(<FreshnessScreen />);
 
-    const stamp = await screen.findByText(
-      `Snapshot produced at ${new Date(PRODUCED_AT).toLocaleString()}`,
-    );
+    const stamp = await screen.findByText("Snapshot produced at 2026-12-29 03:05 UTC");
     const table = screen.getByRole("table");
     expect(stamp.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Source freshness" }),
+    ).toBeInTheDocument();
   });
 
   it("explains how results are produced when none exist yet", async () => {
