@@ -1,0 +1,16 @@
+# Tool versions for the offtake repo — managed by mise (https://mise.jdx.dev).
+# Local setup: `mise install`, then use the tasks below. mise pins the tools;
+# uv (via pyproject.toml + uv.lock) pins the Python packages.
+
+[tools]
+python = "3.13"
+uv = "latest"
+node = "22" # web/ control-plane UI build (add-control-plane-ui)
+
+[tasks.setup]
+description = "Sync the dev venv (pytest, pyyaml, pyrefly, hypothesis, …)"
+run = "uv sync --group dev"
+
+[tasks.check]
+description = "Full local gate: tests + static types"
+run = "uv run pytest -q && uv run pyrefly check src/offtake tests dags"
