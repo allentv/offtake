@@ -21,7 +21,7 @@ from typing import Any, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .jobspec import Job, JobSpecError, load_job_spec
-from .orchestrators.airflow import AirflowAdapter, find_run, list_runs
+from .orchestrators.airflow import AirflowAdapter, find_run, list_run_steps, list_runs
 from .snapshot import (
     ARTIFACTS_MOUNT,
     FRESHNESS_FILE,
@@ -120,6 +120,47 @@ def run_payload(run: Json) -> Json:
         "end_date": run.get("end_date"),
         "duration_seconds": _duration_seconds(run.get("start_date"), run.get("end_date")),
     }
+
+
+# DAG-step states → dbt Cloud chip vocabulary (run-monitoring spec: the run
+# detail shows each step's state; a pending step has not run yet, so it
+# reads Queued rather than as a failure).
+STEP_STATUS = {
+    "queued": "Queued",
+    "scheduled": "Queued",
+    "running": "Running",
+    "restarting": "Running",
+    "up_for_retry": "Running",
+    "up_for_reschedule": "Running",
+    "deferred": "Running",
+    "success": "Success",
+    "failed": "Error",
+    "upstream_failed": "Error",
+    "skipped": "Cancelled",
+    "removed": "Cancelled",
+}
+
+
+def step_status(state: object) -> str:
+    if state is None:
+        return "Queued"
+    return STEP_STATUS.get(str(state), "Error")
+
+
+def step_payload(step: Json) -> Json:
+    return {
+        "task": step.get("task_id"),
+        "state": step.get("state"),
+        "status": step_status(step.get("state")),
+        "duration_seconds": step.get("duration"),
+        "start_date": step.get("start_date"),
+    }
+
+
+def _steps_payload(steps: list[Json]) -> list[Json]:
+    """Timeline order: earliest start first, never-started steps last."""
+    ordered = sorted(steps, key=lambda step: (step.get("start_date") is None, str(step.get("start_date") or "")))
+    return [step_payload(step) for step in ordered]
 
 
 def _error(status: int, code: str, message: str) -> tuple[int, Json]:
@@ -291,7 +332,8 @@ def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tup
             run = find_run(run_id)
             if run is None:
                 raise ApiError(404, "not_found", f"unknown run: {run_id!r}")
-            return 200, {"run": run_payload(run)}
+            steps = list_run_steps(str(run["dag_id"]), run_id)
+            return 200, {"run": run_payload(run), "steps": _steps_payload(steps)}
 
     raise ApiError(404, "not_found", f"no route for {method} {path}")
 

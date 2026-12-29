@@ -141,6 +141,12 @@ def find_run(run_id: str, limit: int = RUNS_LOOKUP_LIMIT) -> dict | None:
     return None
 
 
+def list_run_steps(dag_id: str, run_id: str) -> list[dict]:
+    """Per-step task instances for one run — the run-detail timeline (D3)."""
+    path = f"/dags/{quote(dag_id, safe='')}/dagRuns/{quote(run_id, safe='')}/taskInstances"
+    return _api_request("GET", path)["task_instances"]
+
+
 class AirflowAdapter:
     """``OrchestratorAdapter`` implementation over the Airflow REST API.
 

@@ -43,8 +43,15 @@ const STATUS_CLASSES: Record<RunStatus, string> = {
   Cancelled: "bg-zinc-100 text-zinc-500 ring-zinc-300 line-through",
 };
 
-export function StatusChip({ state }: { state: string | null | undefined }) {
-  const label = statusForState(state);
+export function StatusChip({
+  state,
+  status,
+}: {
+  state?: string | null;
+  /** Pre-mapped chip label (e.g. DAG-step status from the API). */
+  status?: RunStatus;
+}) {
+  const label = status ?? statusForState(state);
   return (
     <span
       className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${STATUS_CLASSES[label]}`}
