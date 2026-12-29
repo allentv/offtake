@@ -261,6 +261,10 @@ describe("RunDetail", () => {
     expect(within(log).getByText("INFO")).toHaveClass("text-sky-700");
     // Levels stay short in the column: WARNING reads WARN.
     expect(within(log).getByText("WARN")).toHaveClass("text-amber-700");
+    // Every line carries its 1-based number in the gutter.
+    for (let n = 1; n <= 4; n += 1) {
+      expect(within(log).getByText(String(n))).toBeInTheDocument();
+    }
     expect(log.textContent).not.toContain("WARNING");
     expect(log).toHaveTextContent("dbt build failed");
     expect(within(log).getByText("Succeeded")).toHaveClass("text-green-700");
@@ -295,7 +299,8 @@ describe("RunDetail", () => {
     renderRun("/runs/nightly__7");
 
     const log = await screen.findByTestId("step-log");
-    expect(log.textContent).toHaveLength(10_000);
+    // One line → the gutter contributes exactly its line number ("1").
+    expect(log.textContent).toHaveLength(10_001);
     expect(
       screen.getByText("Showing the first 10,000 characters of this log; 2000 characters omitted."),
     ).toBeInTheDocument();

@@ -81,6 +81,12 @@ export function LogView({ text, mode }: { text: string; mode: LogMode }) {
         const { level, message, meta } = parseLine(line);
         return (
           <div key={index} className="flex min-h-5 gap-0.5" title={meta}>
+            <span
+              aria-hidden="true"
+              className="w-12 shrink-0 select-none pr-2 text-right text-muted tabular-nums"
+            >
+              {index + 1}
+            </span>
             <span className={`w-16 shrink-0 ${LEVEL_CLASSES[level] ?? "text-muted"}`}>
               {level === "WARNING" ? "WARN" : level}
             </span>

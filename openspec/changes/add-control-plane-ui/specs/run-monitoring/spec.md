@@ -122,7 +122,8 @@ verbatim log with its envelope and severity highlighting.
 #### Scenario: Compact log view keeps the message scannable
 
 - **WHEN** a step's log is shown in the default view
-- **THEN** each line renders as a log-level column plus its message
+- **THEN** each line renders as a line number, a log-level column, and its
+  message
 - AND the line's timestamp and logger name are not rendered inline but
   remain available as the row's hover detail
 - AND `WARNING` levels display as `WARN`
