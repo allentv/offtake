@@ -2,6 +2,12 @@ import { NavLink, Outlet, useLocation, useMatches } from "react-router-dom";
 
 type NavItem = { to: string; label: string };
 
+/**
+ * Route breadcrumb: a static label, or a function of the matched params
+ * for detail screens (area → list → detail).
+ */
+export type Crumb = string | ((ctx: { params: Record<string, string | undefined> }) => string);
+
 const ORCHESTRATION_ITEMS: NavItem[] = [
   { to: "/jobs", label: "Jobs" },
   { to: "/runs", label: "Runs" },
@@ -18,9 +24,11 @@ function navLinkClass({ isActive }: { isActive: boolean }): string {
 export default function App() {
   const { pathname } = useLocation();
   const matches = useMatches();
-  const crumbs = matches
-    .map((match) => (match.handle as { crumb?: string } | undefined)?.crumb)
-    .filter((crumb): crumb is string => Boolean(crumb));
+  const crumbs = matches.flatMap((match) => {
+    const crumb = (match.handle as { crumb?: Crumb } | undefined)?.crumb;
+    if (!crumb) return [];
+    return [typeof crumb === "function" ? crumb({ params: match.params }) : crumb];
+  });
   const orchestrationActive = ORCHESTRATION_ITEMS.some(
     (item) => pathname === item.to || pathname.startsWith(`${item.to}/`),
   );
