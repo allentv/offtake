@@ -8,6 +8,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const JOBS = {
+  jobs: [{ name: "nightly", environment: "Production" }],
+};
+
 const RUNS: RunRow[] = [
   {
     run_id: "nightly__1",
@@ -41,9 +45,21 @@ const RUNS: RunRow[] = [
   },
 ];
 
+function tableRows() {
+  const table = screen.getByRole("table");
+  const [, ...rows] = within(table).getAllByRole("row");
+  return { table, rows };
+}
+
+function cellIn(row: HTMLElement, header: string): HTMLElement {
+  const headers = within(row.closest("table") as HTMLElement).getAllByRole("columnheader");
+  const index = headers.findIndex((th) => th.textContent === header);
+  return within(row).getAllByRole("cell")[index];
+}
+
 describe("RunsList", () => {
   it("shows an empty run history before any run", async () => {
-    stubFetch({ "/api/runs": { runs: [] } });
+    stubFetch({ "/api/runs": { runs: [] }, "/api/jobs": JOBS });
     render(<RunsList />);
 
     expect(await screen.findByText("No runs yet")).toBeInTheDocument();
@@ -52,50 +68,160 @@ describe("RunsList", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders a failed run as an Error chip", async () => {
-    stubFetch({ "/api/runs": { runs: RUNS } });
+  it("renders a failed scheduled run with Error chip, trigger, environment, and timing", async () => {
+    stubFetch({ "/api/runs": { runs: RUNS }, "/api/jobs": JOBS });
     render(<RunsList />);
 
     const chip = await screen.findByText("Error", { selector: "span[data-status]" });
     expect(chip).toHaveAttribute("data-status", "Error");
-    const row = chip.closest("tr");
-    expect(row).not.toBeNull();
-    expect(within(row as HTMLElement).getByText("nightly")).toBeInTheDocument();
+    const row = chip.closest("tr") as HTMLElement;
+    expect(within(row).getByText("nightly")).toBeInTheDocument();
+    expect(within(row).getByText("Scheduled")).toBeInTheDocument();
+    expect(within(row).getByText("Production")).toBeInTheDocument();
+    expect(within(row).getByText("2m 00s")).toBeInTheDocument();
+    expect(within(row).getByText(new Date("2026-12-29T03:00:00+00:00").toLocaleString())).toBeInTheDocument();
+  });
+
+  it("shows an em dash for a run whose job is missing from the jobs API", async () => {
+    stubFetch({ "/api/runs": { runs: RUNS }, "/api/jobs": JOBS });
+    render(<RunsList />);
+
+    await screen.findByRole("table");
+    const { rows } = tableRows();
+    const onDemand = rows.find((row) => within(row).queryByText("on-demand"));
+    expect(onDemand).toBeDefined();
+    expect(cellIn(onDemand as HTMLElement, "Environment")).toHaveTextContent("—");
   });
 
   it("narrows rows by status chip, shows the count, and restores on removal", async () => {
     const user = userEvent.setup();
-    stubFetch({ "/api/runs": { runs: RUNS } });
+    stubFetch({ "/api/runs": { runs: RUNS }, "/api/jobs": JOBS });
     render(<RunsList />);
-    await screen.findByText("on-demand");
+    await screen.findByRole("table");
 
     await user.click(screen.getByRole("button", { name: "Error" }));
-    expect(screen.getAllByText("nightly")).toHaveLength(1);
-    expect(screen.queryByText("on-demand")).not.toBeInTheDocument();
+    expect(within(tableRows().table).getAllByText("nightly")).toHaveLength(1);
+    expect(within(tableRows().table).queryByText("on-demand")).not.toBeInTheDocument();
     expect(screen.getByTestId("filter-count")).toHaveTextContent("1 of 3 runs");
 
     await user.click(screen.getByRole("button", { name: "Error" }));
-    expect(screen.getAllByText("nightly")).toHaveLength(2);
+    expect(within(tableRows().table).getAllByText("nightly")).toHaveLength(2);
+    expect(screen.getByTestId("filter-count")).toHaveTextContent("3 of 3 runs");
+  });
+
+  it("narrows by job chip and combines job + status filters with AND semantics", async () => {
+    const user = userEvent.setup();
+    stubFetch({ "/api/runs": { runs: RUNS }, "/api/jobs": JOBS });
+    render(<RunsList />);
+    await screen.findByRole("table");
+
+    await user.click(screen.getByRole("button", { name: "nightly" }));
+    expect(tableRows().rows).toHaveLength(2);
+    expect(within(tableRows().table).queryByText("on-demand")).not.toBeInTheDocument();
+    expect(screen.getByTestId("filter-count")).toHaveTextContent("2 of 3 runs");
+
+    // Adding a status narrows further: only the failed nightly run matches.
+    await user.click(screen.getByRole("button", { name: "Error" }));
+    expect(tableRows().rows).toHaveLength(1);
+    expect(screen.getByTestId("filter-count")).toHaveTextContent("1 of 3 runs");
+
+    await user.click(screen.getByRole("button", { name: "nightly" }));
+    await user.click(screen.getByRole("button", { name: "Error" }));
+    expect(tableRows().rows).toHaveLength(3);
     expect(screen.getByTestId("filter-count")).toHaveTextContent("3 of 3 runs");
   });
 
   it("explains when filters match no runs", async () => {
     const user = userEvent.setup();
-    stubFetch({ "/api/runs": { runs: [RUNS[1]] } });
+    stubFetch({ "/api/runs": { runs: [RUNS[1]] }, "/api/jobs": JOBS });
     render(<RunsList />);
-    await screen.findByText("nightly");
+    await screen.findByRole("table");
 
     await user.click(screen.getByRole("button", { name: "Queued" }));
     expect(screen.getByText("No runs match these filters")).toBeInTheDocument();
     expect(screen.getByTestId("filter-count")).toHaveTextContent("0 of 1 runs");
   });
 
+  it("formats durations and renders em dashes for null timings and trigger", async () => {
+    const runs: RunRow[] = [
+      {
+        run_id: "r1",
+        job: "nightly",
+        state: "success",
+        status: "Success",
+        trigger: "manual",
+        start_date: "2026-12-29T04:00:00+00:00",
+        end_date: null,
+        duration_seconds: 300,
+      },
+      {
+        run_id: "r2",
+        job: "nightly",
+        state: "success",
+        status: "Success",
+        trigger: null,
+        start_date: null,
+        end_date: null,
+        duration_seconds: 65,
+      },
+      {
+        run_id: "r3",
+        job: "nightly",
+        state: "queued",
+        status: "Queued",
+        trigger: null,
+        start_date: null,
+        end_date: null,
+        duration_seconds: null,
+      },
+    ];
+    stubFetch({ "/api/runs": { runs }, "/api/jobs": JOBS });
+    render(<RunsList />);
+    await screen.findByRole("table");
+    const { rows } = tableRows();
+
+    expect(cellIn(rows[0], "Duration")).toHaveTextContent("5m 00s");
+    expect(cellIn(rows[0], "Trigger")).toHaveTextContent("Manual");
+    expect(cellIn(rows[0], "Start")).toHaveTextContent(
+      new Date("2026-12-29T04:00:00+00:00").toLocaleString(),
+    );
+
+    expect(cellIn(rows[1], "Duration")).toHaveTextContent("1m 05s");
+    expect(cellIn(rows[1], "Trigger")).toHaveTextContent("—");
+    expect(cellIn(rows[1], "Start")).toHaveTextContent("—");
+
+    expect(cellIn(rows[2], "Duration")).toHaveTextContent("—");
+    expect(cellIn(rows[2], "Start")).toHaveTextContent("—");
+  });
+
+  it("renders em dashes in the environment column when the jobs request fails", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/jobs") throw new TypeError("jobs unavailable");
+      return { ok: true, status: 200, json: async () => ({ runs: RUNS }) } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<RunsList />);
+
+    await screen.findByRole("table");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const { rows } = tableRows();
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      expect(cellIn(row, "Environment")).toHaveTextContent("—");
+    }
+    expect(screen.queryByText("Production")).not.toBeInTheDocument();
+  });
+
   it("shows an error notice with retry when the API is unreachable", async () => {
     const user = userEvent.setup();
-    const fetchMock = vi
-      .fn()
-      .mockRejectedValueOnce(new TypeError("network down"))
-      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ runs: RUNS }) });
+    let runFetches = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/runs" && runFetches++ === 0) throw new TypeError("network down");
+      if (url === "/api/runs")
+        return { ok: true, status: 200, json: async () => ({ runs: RUNS }) } as Response;
+      return { ok: true, status: 200, json: async () => JOBS } as Response;
+    });
     vi.stubGlobal("fetch", fetchMock);
     render(<RunsList />);
 
@@ -103,7 +229,9 @@ describe("RunsList", () => {
     expect(alert).toHaveTextContent("network down");
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
 
-    expect(await screen.findByText("on-demand")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole("table")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getByText("on-demand")).toBeInTheDocument();
+    // initial /api/runs (failed) + /api/jobs + retried /api/runs
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
