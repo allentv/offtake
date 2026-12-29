@@ -1,9 +1,11 @@
-"""Control-plane JSON API (add-control-plane-ui, design D1/D3).
+"""Control-plane JSON API (add-control-plane-ui, design D1/D3/D5).
 
 Stdlib-only ``ThreadingHTTPServer`` serving the data behind the
 control-plane screens. Routing lives in :func:`route_request` — a pure
 function tested in-process without binding a socket — and ``ApiHandler``
-adapts it to HTTP, returning a JSON error envelope for every failure path.
+adapts it to HTTP, returning a JSON error envelope for every failure path:
+404/405 for routes, 500 for job-spec failures, 502 for an unreachable or
+malformed Airflow API behind the run-history proxy (design D3).
 """
 
 from __future__ import annotations
@@ -11,12 +13,15 @@ from __future__ import annotations
 import json
 import logging
 import os
+import urllib.error
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from .jobspec import Job, JobSpecError, load_job_spec
+from .orchestrators.airflow import find_run, list_runs
 
 log = logging.getLogger(__name__)
 
@@ -30,14 +35,39 @@ PORT = 8081
 PROD_LABEL = "Production"
 NONPROD_LABEL = "Dev/CI"
 
+# D5: adapter states → dbt Cloud chip vocabulary, mapped in exactly one
+# function so a state reads the same on every screen.
+STATUS_CHIPS = {
+    "queued": "Queued",
+    "running": "Running",
+    "success": "Success",
+    "failed": "Error",
+}
+
 Json = dict[str, Any]
 
-# Paths that exist but may reject the request method (→ 405, not 404).
-_KNOWN_PATHS = frozenset({"/api/health", "/api/jobs"})
+
+class ApiError(Exception):
+    """Domain error carrying its JSON envelope response."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
 
 
 def default_jobs_file() -> Path:
     return Path(os.environ.get(PROJECT_DIR_ENV, ".")) / JOBS_FILE_NAME
+
+
+def chip_for_state(state: object) -> str:
+    """Map one orchestrator state to its dbt Cloud status chip (D5).
+
+    An unrecognized state surfaces as Error — visible, never a silent
+    success. Starting/Cancelled appear only when the orchestrator reports a
+    distinguishable state; no UI-side guessing.
+    """
+    return STATUS_CHIPS.get(str(state), "Error")
 
 
 def job_payload(job: Job) -> Json:
@@ -52,28 +82,96 @@ def job_payload(job: Job) -> Json:
     }
 
 
+def _duration_seconds(start: object, end: object) -> float | None:
+    if not isinstance(start, str) or not isinstance(end, str):
+        return None
+    try:
+        elapsed = datetime.fromisoformat(end) - datetime.fromisoformat(start)
+    except ValueError:
+        return None
+    return max(elapsed.total_seconds(), 0.0)
+
+
+def run_payload(run: Json) -> Json:
+    return {
+        "run_id": run.get("dag_run_id"),
+        "job": run.get("dag_id"),
+        "state": run.get("state"),
+        "status": chip_for_state(run.get("state")),
+        "trigger": run.get("run_type"),
+        "start_date": run.get("start_date"),
+        "end_date": run.get("end_date"),
+        "duration_seconds": _duration_seconds(run.get("start_date"), run.get("end_date")),
+    }
+
+
 def _error(status: int, code: str, message: str) -> tuple[int, Json]:
     return status, {"error": {"code": code, "message": message}}
 
 
-def route_request(method: str, target: str, *, jobs_file: Path | None = None) -> tuple[int, Json]:
-    """Route one request to its (status, JSON payload). No I/O beyond job-spec loading."""
-    path = urlsplit(target).path
+def _require_get(method: str, path: str) -> None:
+    if method != "GET":
+        raise ApiError(405, "method_not_allowed", f"{method} not allowed for {path}")
 
-    if path == "/api/health" and method == "GET":
+
+def _runs_list(query: dict[str, list[str]], jobs_file: Path | None) -> tuple[int, Json]:
+    job = query.get("job", [None])[0]
+    if job is not None:
+        spec = load_job_spec(jobs_file or default_jobs_file())
+        if all(candidate.name != job for candidate in spec.jobs):
+            raise ApiError(404, "not_found", f"unknown job: {job!r}")
+    return 200, {"runs": [run_payload(run) for run in list_runs(job)]}
+
+
+def _route(method: str, target: str, jobs_file: Path | None) -> tuple[int, Json]:
+    parts = urlsplit(target)
+    path = parts.path
+    segments = [segment for segment in path.split("/") if segment]
+
+    if path == "/api/health":
+        _require_get(method, path)
         return 200, {"status": "ok"}
 
-    if path == "/api/jobs" and method == "GET":
-        try:
-            spec = load_job_spec(jobs_file or default_jobs_file())
-        except (JobSpecError, OSError) as exc:
-            log.warning("job spec unavailable: %s", exc)
-            return _error(500, "internal_error", f"job spec unavailable: {exc}")
+    if path == "/api/jobs":
+        _require_get(method, path)
+        spec = load_job_spec(jobs_file or default_jobs_file())
         return 200, {"jobs": [job_payload(job) for job in spec.jobs]}
 
-    if path in _KNOWN_PATHS:
-        return _error(405, "method_not_allowed", f"{method} not allowed for {path}")
-    return _error(404, "not_found", f"no route for {method} {path}")
+    if segments[:2] == ["api", "runs"]:
+        _require_get(method, path)
+        if len(segments) == 2:
+            return _runs_list(parse_qs(parts.query), jobs_file)
+        if len(segments) == 3:
+            run_id = unquote(segments[2])
+            run = find_run(run_id)
+            if run is None:
+                raise ApiError(404, "not_found", f"unknown run: {run_id!r}")
+            return 200, {"run": run_payload(run)}
+
+    raise ApiError(404, "not_found", f"no route for {method} {path}")
+
+
+def route_request(method: str, target: str, *, jobs_file: Path | None = None) -> tuple[int, Json]:
+    """Route one request to its (status, JSON payload). No socket I/O."""
+    try:
+        return _route(method, target, jobs_file)
+    except ApiError as exc:
+        return exc.status, {"error": {"code": exc.code, "message": str(exc)}}
+    except JobSpecError as exc:
+        log.warning("job spec unavailable: %s", exc)
+        return _error(500, "internal_error", f"job spec unavailable: {exc}")
+    except urllib.error.HTTPError as exc:
+        log.warning("airflow API error: %s", exc)
+        return _error(502, "upstream_error", f"airflow API returned HTTP {exc.code}")
+    except urllib.error.URLError as exc:
+        log.warning("airflow API unreachable: %s", exc)
+        return _error(502, "upstream_error", f"airflow API unreachable: {exc}")
+    except OSError as exc:
+        log.warning("internal error: %s", exc)
+        return _error(500, "internal_error", f"internal error: {exc}")
+    except (ValueError, KeyError) as exc:
+        log.warning("malformed upstream response: %s", exc)
+        return _error(502, "upstream_error", f"malformed airflow response: {exc}")
 
 
 class ControlPlaneServer(ThreadingHTTPServer):

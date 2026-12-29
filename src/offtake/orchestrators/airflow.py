@@ -112,6 +112,35 @@ def _api_request(method: str, path: str, body: dict | None = None) -> dict:
         return json.loads(response.read())
 
 
+# UI-read run history (design D3): same env/auth as trigger/status, but a
+# module-level concern — deliberately outside the OrchestratorAdapter
+# protocol so the future Dagster adapter grows its own list_runs.
+RUNS_PAGE_LIMIT = 100
+RUNS_LOOKUP_LIMIT = 500  # detail lookup scans at most this many recent runs
+
+
+def list_runs(job_name: str | None = None, limit: int = RUNS_PAGE_LIMIT) -> list[dict]:
+    """Newest-first DAG runs, optionally scoped to one job (dag id).
+
+    ``~`` is Airflow's documented wildcard dag id: runs across all DAGs.
+    """
+    scope = quote(job_name, safe="") if job_name is not None else "~"
+    return _api_request("GET", f"/dags/{scope}/dagRuns?limit={limit}&order_by=-id")["dag_runs"]
+
+
+def find_run(run_id: str, limit: int = RUNS_LOOKUP_LIMIT) -> dict | None:
+    """Resolve one run by id from the retained history.
+
+    Airflow has no run-by-id endpoint for an unknown DAG, and scheduled run
+    ids (``scheduled__…``) don't embed one, so lookup scans the shared
+    list; runs older than ``limit`` are outside the lookup window.
+    """
+    for run in list_runs(limit=limit):
+        if run.get("dag_run_id") == run_id:
+            return run
+    return None
+
+
 class AirflowAdapter:
     """``OrchestratorAdapter`` implementation over the Airflow REST API.
 

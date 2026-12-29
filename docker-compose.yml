@@ -133,6 +133,10 @@ services:
     entrypoint: ["python", "-m", "offtake.webapi"]
     environment:
       OFFTAKE_PROJECT_DIR: /workspace/project
+      # Run-history proxy (design D3): reach the airflow REST API over the
+      # compose network as the fixed service user (created at airflow start).
+      AIRFLOW_BASE_URL: http://airflow:8080/airflow
+      OFFTAKE_AIRFLOW_API_PASSWORD: ${OFFTAKE_AIRFLOW_API_PASSWORD:-offtake}
     volumes:
       - ./examples/sample_project:/workspace/project:ro
 
