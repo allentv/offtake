@@ -16,8 +16,11 @@ interface ErrorEnvelope {
   error?: { code?: string; message?: string };
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  const response = await fetch(path, { headers: { Accept: "application/json" } });
+async function send<T>(method: "GET" | "POST", path: string): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    headers: { Accept: "application/json" },
+  });
   let body: unknown = null;
   try {
     body = await response.json();
@@ -33,4 +36,13 @@ export async function apiGet<T>(path: string): Promise<T> {
     );
   }
   return body as T;
+}
+
+export function apiGet<T>(path: string): Promise<T> {
+  return send("GET", path);
+}
+
+/** Trigger endpoints take no request body — POST alone identifies the action. */
+export function apiPost<T>(path: string): Promise<T> {
+  return send("POST", path);
 }
