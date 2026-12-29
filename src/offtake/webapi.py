@@ -21,7 +21,7 @@ from typing import Any, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .jobspec import Job, JobSpecError, load_job_spec
-from .orchestrators.airflow import find_run, list_runs
+from .orchestrators.airflow import AirflowAdapter, find_run, list_runs
 
 log = logging.getLogger(__name__)
 
@@ -109,9 +109,28 @@ def _error(status: int, code: str, message: str) -> tuple[int, Json]:
     return status, {"error": {"code": code, "message": message}}
 
 
-def _require_get(method: str, path: str) -> None:
-    if method != "GET":
+def _require_method(method: str, allowed: str, path: str) -> None:
+    if method != allowed:
         raise ApiError(405, "method_not_allowed", f"{method} not allowed for {path}")
+
+
+def _trigger_job(name: str, jobs_file: Path | None) -> tuple[int, Json]:
+    """``POST /api/jobs/{name}/run`` — start a run, return its id (D3)."""
+    spec = load_job_spec(jobs_file or default_jobs_file())
+    if all(candidate.name != name for candidate in spec.jobs):
+        raise ApiError(404, "not_found", f"unknown job: {name!r}")
+    return 200, {"run_id": AirflowAdapter().trigger(name)}
+
+
+def _rerun(run_id: str) -> tuple[int, Json]:
+    """``POST /api/runs/{run_id}/rerun`` — re-trigger the run's own job."""
+    run = find_run(run_id)
+    if run is None:
+        raise ApiError(404, "not_found", f"unknown run: {run_id!r}")
+    job = run.get("dag_id")
+    if not isinstance(job, str) or not job:
+        raise ValueError(f"run {run_id!r} carries no dag_id")
+    return 200, {"run_id": AirflowAdapter().trigger(job)}
 
 
 def _runs_list(query: dict[str, list[str]], jobs_file: Path | None) -> tuple[int, Json]:
@@ -129,16 +148,24 @@ def _route(method: str, target: str, jobs_file: Path | None) -> tuple[int, Json]
     segments = [segment for segment in path.split("/") if segment]
 
     if path == "/api/health":
-        _require_get(method, path)
+        _require_method(method, "GET", path)
         return 200, {"status": "ok"}
 
     if path == "/api/jobs":
-        _require_get(method, path)
+        _require_method(method, "GET", path)
         spec = load_job_spec(jobs_file or default_jobs_file())
         return 200, {"jobs": [job_payload(job) for job in spec.jobs]}
 
+    if segments[:2] == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
+        _require_method(method, "POST", path)
+        return _trigger_job(unquote(segments[2]), jobs_file)
+
+    if segments[:2] == ["api", "runs"] and len(segments) == 4 and segments[3] == "rerun":
+        _require_method(method, "POST", path)
+        return _rerun(unquote(segments[2]))
+
     if segments[:2] == ["api", "runs"]:
-        _require_get(method, path)
+        _require_method(method, "GET", path)
         if len(segments) == 2:
             return _runs_list(parse_qs(parts.query), jobs_file)
         if len(segments) == 3:

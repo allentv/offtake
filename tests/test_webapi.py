@@ -355,3 +355,86 @@ def test_airflow_http_error_is_502_envelope(af_env, monkeypatch: pytest.MonkeyPa
     assert status == 502
     assert payload["error"]["code"] == "upstream_error"
     assert "HTTP 500" in payload["error"]["message"]
+
+
+# --- run-now / rerun triggers (task 2.3, design D3) -------------------------
+
+
+def _install_adapter(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replace the adapter; returns the list of triggered job names."""
+    triggered: list[str] = []
+
+    class FakeAdapter:
+        def trigger(self, job_name, overrides=None):
+            triggered.append(job_name)
+            return f"{job_name}__20261229T120000000000"
+
+    monkeypatch.setattr("offtake.webapi.AirflowAdapter", FakeAdapter)
+    return triggered
+
+
+def test_run_now_triggers_the_job_and_returns_run_id(
+    monkeypatch: pytest.MonkeyPatch, jobs_file: Path
+):
+    triggered = _install_adapter(monkeypatch)
+
+    status, payload = route_request("POST", "/api/jobs/nightly/run", jobs_file=jobs_file)
+
+    assert status == 200
+    assert payload["run_id"] == "nightly__20261229T120000000000"
+    assert triggered == ["nightly"]
+
+
+def test_run_now_unknown_job_is_404_without_triggering(
+    monkeypatch: pytest.MonkeyPatch, jobs_file: Path
+):
+    triggered = _install_adapter(monkeypatch)
+
+    status, payload = route_request("POST", "/api/jobs/nope/run", jobs_file=jobs_file)
+
+    assert status == 404
+    assert payload["error"]["code"] == "not_found"
+    assert "nope" in payload["error"]["message"]
+    assert triggered == []
+
+
+def test_run_now_wrong_method_is_405(
+    monkeypatch: pytest.MonkeyPatch, jobs_file: Path
+):
+    _install_adapter(monkeypatch)
+    status, payload = route_request("GET", "/api/jobs/nightly/run", jobs_file=jobs_file)
+    assert status == 405
+    assert payload["error"]["code"] == "method_not_allowed"
+
+
+def test_rerun_triggers_the_runs_own_job(af_env, monkeypatch: pytest.MonkeyPatch):
+    _install_urlopen(monkeypatch, payload=DAG_RUNS)
+    triggered = _install_adapter(monkeypatch)
+
+    status, payload = route_request(
+        "POST", "/api/runs/nightly__20261229T030000000000/rerun"
+    )
+
+    assert status == 200
+    assert payload["run_id"] == "nightly__20261229T120000000000"
+    assert triggered == ["nightly"]
+
+
+def test_rerun_unknown_run_is_404_without_triggering(
+    af_env, monkeypatch: pytest.MonkeyPatch
+):
+    _install_urlopen(monkeypatch, payload=DAG_RUNS)
+    triggered = _install_adapter(monkeypatch)
+
+    status, payload = route_request("POST", "/api/runs/ghost__1/rerun")
+
+    assert status == 404
+    assert payload["error"]["code"] == "not_found"
+    assert triggered == []
+
+
+def test_rerun_wrong_method_is_405(monkeypatch: pytest.MonkeyPatch):
+    _install_adapter(monkeypatch)
+    status, payload = route_request("GET", "/api/runs/x/rerun")
+    assert status == 405
+    assert payload["error"]["code"] == "method_not_allowed"
