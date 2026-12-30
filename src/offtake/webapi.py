@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import alerts, artifacts, lineage
+from . import alerts, artifacts, auth, lineage, oidc
 from .cli import _project_identity
 from .jobspec import Job, JobSpecError, load_job_spec
 from .orchestrators.airflow import (
@@ -71,6 +71,23 @@ class ArtifactPayload(dict[str, Any]):
     def __init__(self, data: dict[str, Any], filename: str) -> None:
         super().__init__(data)
         self.filename = filename
+
+
+class CookiePayload(dict[str, Any]):
+    """JSON payload that also carries a Set-Cookie header (add-login D5)."""
+
+    def __init__(self, data: dict[str, Any], cookie: str) -> None:
+        super().__init__(data)
+        self.cookie = cookie
+
+
+class RedirectPayload(dict[str, Any]):
+    """302 redirect — empty body, optional Set-Cookie (add-login D5)."""
+
+    def __init__(self, location: str, cookie: str | None = None) -> None:
+        super().__init__({})
+        self.location = location
+        self.cookie = cookie
 
 
 class ApiError(Exception):
@@ -183,6 +200,55 @@ def _error(status: int, code: str, message: str) -> tuple[int, Json]:
 def _require_method(method: str, allowed: str, path: str) -> None:
     if method != allowed:
         raise ApiError(405, "method_not_allowed", f"{method} not allowed for {path}")
+
+
+def _json_body(body: bytes | None) -> Json:
+    """Parse an optional JSON-object request body (400 envelope otherwise)."""
+    if not body:
+        return {}
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise ApiError(400, "invalid_request", "request body must be JSON") from None
+    if not isinstance(data, dict):
+        raise ApiError(400, "invalid_request", "request body must be a JSON object")
+    return cast(Json, data)
+
+
+def _session(cookie: str | None) -> tuple[int, Json]:
+    """``GET /api/auth/session`` — identity seam (add-login D7)."""
+    session = auth.session_from_cookie(cookie)
+    if session is None:
+        raise ApiError(401, "unauthorized", "not authenticated")
+    return 200, {"subject": session["subject"], "method": session["method"]}
+
+
+def _login(body: bytes | None, client: str | None) -> tuple[int, Json]:
+    """``POST /api/auth/login`` — password sign-in (add-login D3).
+
+    Errors stay deliberately generic (no account enumeration) and the
+    failed-attempt limiter rejects a blocked key regardless of credentials.
+    """
+    data = _json_body(body)
+    username = data.get("username")
+    password = data.get("password")
+    if not isinstance(username, str) or not isinstance(password, str) or not username:
+        raise ApiError(400, "invalid_request", "username and password are required")
+    retry_after = auth.throttle_retry_after(client, username)
+    if retry_after is not None:
+        raise ApiError(429, "throttled", f"too many failed attempts; retry in {int(retry_after) + 1}s")
+    if not auth.verify_password(username, password):
+        auth.record_failure(client, username)
+        raise ApiError(401, "invalid_credentials", "authentication failed")
+    auth.clear_failures(client, username)
+    token = auth.create_session(username, "password")
+    return 200, CookiePayload({"subject": username, "method": "password"}, auth.session_cookie(token))
+
+
+def _logout(cookie: str | None) -> tuple[int, Json]:
+    """``POST /api/auth/logout`` — revoke server-side state and cookie (D2)."""
+    auth.destroy_session(cookie)
+    return 200, CookiePayload({"ok": True}, auth.clear_cookie())
 
 
 def _trigger_job(name: str, jobs_file: Path | None) -> tuple[int, Json]:
@@ -404,7 +470,16 @@ def _environments() -> tuple[int, Json]:
     }
 
 
-def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tuple[int, Json]:
+def _route(
+    method: str,
+    target: str,
+    jobs_file: Path | None,
+    mount: Path,
+    *,
+    cookie: str | None = None,
+    body: bytes | None = None,
+    client: str | None = None,
+) -> tuple[int, Json]:
     parts = urlsplit(target)
     path = parts.path
     segments = [segment for segment in path.split("/") if segment]
@@ -412,6 +487,43 @@ def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tup
     if path == "/api/health":
         _require_method(method, "GET", path)
         return 200, {"status": "ok"}
+
+    if path == "/api/version":
+        # Version pin (add-dev-proxy D7 contract): public like health so a
+        # pre-grant `offtake doctor` can compare local dbt against the stack.
+        _require_method(method, "GET", path)
+        return 200, {"dbt_version": os.environ.get("OFFTAKE_DBT_VERSION")}
+
+    if path == "/api/auth/session":
+        _require_method(method, "GET", path)
+        return _session(cookie)
+
+    if path == "/api/auth/login":
+        _require_method(method, "POST", path)
+        return _login(body, client)
+
+    if path == "/api/auth/logout":
+        _require_method(method, "POST", path)
+        return _logout(cookie)
+
+    if path == "/api/auth/methods":
+        # Login-screen config state (add-login): which methods can
+        # authenticate this deployment — presence only, no config values.
+        _require_method(method, "GET", path)
+        return 200, {"password": auth.accounts_configured(), "oidc": oidc.configured()}
+
+    if path == "/api/auth/oidc/start":
+        # Browser navigations: 302 to the provider (add-login D4/D5).
+        _require_method(method, "GET", path)
+        next_url = parse_qs(parts.query).get("next", [""])[0]
+        return 302, RedirectPayload(oidc.start(next_url))
+
+    if path == "/api/auth/oidc/callback":
+        # Successful round trip carries the session cookie on the redirect
+        # back into the SPA; every failure lands on /login without one.
+        _require_method(method, "GET", path)
+        location, token = oidc.callback(parse_qs(parts.query))
+        return 302, RedirectPayload(location, auth.session_cookie(token) if token else None)
 
     if path == "/api/jobs":
         _require_method(method, "GET", path)
@@ -486,12 +598,37 @@ def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tup
     raise ApiError(404, "not_found", f"no route for {method} {path}")
 
 
+# add-login D1: one enforcement point. Everything but health, the version
+# pin, and the auth routes themselves needs a live session; the SPA turns
+# a 401 into a /login redirect.
+PUBLIC_PATHS = frozenset({"/api/health", "/api/version"})
+
+
 def route_request(
-    method: str, target: str, *, jobs_file: Path | None = None, mount: Path | None = None
+    method: str,
+    target: str,
+    *,
+    jobs_file: Path | None = None,
+    mount: Path | None = None,
+    cookie: str | None = None,
+    body: bytes | None = None,
+    client: str | None = None,
 ) -> tuple[int, Json]:
     """Route one request to its (status, JSON payload). No socket I/O."""
+    path = urlsplit(target).path
+    needs_session = path not in PUBLIC_PATHS and not path.startswith("/api/auth/")
+    if needs_session and auth.session_from_cookie(cookie) is None:
+        return _error(401, "unauthorized", "authentication required")
     try:
-        return _route(method, target, jobs_file, mount if mount is not None else ARTIFACTS_MOUNT)
+        return _route(
+            method,
+            target,
+            jobs_file,
+            mount if mount is not None else ARTIFACTS_MOUNT,
+            cookie=cookie,
+            body=body,
+            client=client,
+        )
     except ApiError as exc:
         return exc.status, {"error": {"code": exc.code, "message": str(exc)}}
     except JobSpecError as exc:
@@ -522,14 +659,34 @@ class ControlPlaneServer(ThreadingHTTPServer):
 
 class ApiHandler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
-        jobs_file = cast(ControlPlaneServer, self.server).jobs_file
-        status, payload = route_request(method, self.path, jobs_file=jobs_file)
-        body = json.dumps(payload).encode("utf-8")
+        server = cast(ControlPlaneServer, self.server)
+        length = int(self.headers.get("Content-Length") or 0)
+        request_body = self.rfile.read(length) if length > 0 else None
+        status, payload = route_request(
+            method,
+            self.path,
+            jobs_file=server.jobs_file,
+            cookie=self.headers.get("Cookie"),
+            body=request_body,
+            client=self.client_address[0],
+        )
         self.send_response(status)
+        if isinstance(payload, RedirectPayload):
+            # D5: OIDC redirects carry no body; the cookie rides along when
+            # the callback establishes a session.
+            self.send_header("Location", payload.location)
+            if payload.cookie:
+                self.send_header("Set-Cookie", payload.cookie)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = json.dumps(payload).encode("utf-8")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         if isinstance(payload, ArtifactPayload):
             self.send_header("Content-Disposition", f'attachment; filename="{payload.filename}"')
+        if isinstance(payload, CookiePayload):
+            self.send_header("Set-Cookie", payload.cookie)
         self.end_headers()
         self.wfile.write(body)
 

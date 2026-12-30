@@ -149,6 +149,19 @@ services:
       # mount that actually holds <project>/<env>/ state. Host-side runs
       # keep the code default (repo-root volumes/artifacts).
       OFFTAKE_ARTIFACTS_ROOT: /workspace/artifacts
+      # Login (add-login D3): documented local-dev account offtake/offtake
+      # as a PBKDF2 verifier line — never the password itself, mirroring the
+      # Airflow default-credential posture above. Production must override.
+      OFFTAKE_AUTH_USERS: ${OFFTAKE_AUTH_USERS:-offtake:pbkdf2_sha256$$600000$$6f666674616b652d6465762d64656661756c74$$b89afa01f953bcea1154e20924025e06dd9eba06c98b10fab07eff550dba4cf9}
+      OFFTAKE_USERS_FILE: ${OFFTAKE_USERS_FILE:-}
+      OFFTAKE_SESSION_TTL: ${OFFTAKE_SESSION_TTL:-86400}
+      # OIDC sign-in (add-login D4): empty = method not configured; the
+      # login screen then offers only what is actually set.
+      OFFTAKE_OIDC_ISSUER: ${OFFTAKE_OIDC_ISSUER:-}
+      OFFTAKE_OIDC_CLIENT_ID: ${OFFTAKE_OIDC_CLIENT_ID:-}
+      OFFTAKE_OIDC_CLIENT_SECRET: ${OFFTAKE_OIDC_CLIENT_SECRET:-}
+      OFFTAKE_OIDC_SCOPES: ${OFFTAKE_OIDC_SCOPES:-}
+      OFFTAKE_OIDC_REDIRECT_URI: ${OFFTAKE_OIDC_REDIRECT_URI:-}
       # Notification settings: the channels endpoint and test send read the
       # same alert env vars offtake.alerts reads (docs/alerting.md).
       OFFTAKE_SLACK_WEBHOOK_URL: ${OFFTAKE_SLACK_WEBHOOK_URL:-}

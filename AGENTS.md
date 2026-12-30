@@ -54,6 +54,8 @@ src/offtake/            the CLI package
                          `offtake artifacts ensure|push` (RustFS/S3 store — docs/architecture.md)
   jobspec.py             job spec YAML schema v1 + validation
   artifacts.py           per-environment artifact paths (contract D7)
+  auth.py                sessions, password accounts, attempt throttle (login)
+  oidc.py                OIDC sign-in: discovery, PKCE, token exchange (login)
   profiles.py            profiles.yml rendering (DuckDB target today)
   orchestrators/         OrchestratorAdapter protocol (§6.1); Airflow impl is M1
 .githooks/                pre-commit hook — runs the local gate before each commit
@@ -83,7 +85,9 @@ openspec/                specs (current behavior) and changes (planned work)
 
 ## Conventions
 
-- Python ≥ 3.11, stdlib-first; the only runtime dep is PyYAML.
+- Python ≥ 3.11, stdlib-first; runtime deps are PyYAML, boto3 (S3
+  artifact store), and PyJWT (OIDC ID-token signature verification —
+  added by `add-login`, design D4, as a flagged rule amendment).
 - Frontend (`web/`): follow
   [.agents/skills/react-conventions/SKILL.md](.agents/skills/react-conventions/SKILL.md)
   for React/TypeScript work. The repo also vendors UI skills under
