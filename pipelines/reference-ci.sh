@@ -13,6 +13,14 @@ cd "$(dirname "$0")/.."
 
 PROJECT="${OFFTAKE_PROJECT_DIR:-examples/sample_project}"
 
+# OFFTAKE_TOKEN — the sole programmatic ui-api credential (docs/ci.md).
+# The pipeline's own `offtake ci *` commands never call ui-api, so this is
+# a passthrough for any extra step that does; read it from the CI secret
+# store (masked). Unset/empty → no Authorization header is sent.
+# Issue one via the compose bootstrap:
+#   docker compose exec ui-api offtake credentials issue --name ci --scope ci:run --subject offtake
+export OFFTAKE_TOKEN
+
 if [ -n "${PR_NUMBER:-}" ]; then
   offtake ci run --project "$PROJECT" --pr "$PR_NUMBER"
   # On merge/PR-close (separate pipeline event), drop the ephemeral schema:

@@ -14,13 +14,14 @@ import json
 import logging
 import os
 import urllib.error
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import alerts, artifacts, auth, lineage, oidc, rbac
+from . import alerts, artifacts, auth, credentials, lineage, oidc, rbac, workload
 from .cli import _project_identity
 from .jobspec import Job, JobSpecError, load_job_spec
 from .orchestrators.airflow import (
@@ -267,7 +268,16 @@ def _trigger_job(name: str, jobs_file: Path | None, identity: rbac.Identity | No
         # Apply refinement (add-rbac D2): the guard admits the trigger under
         # run-dev; the loaded spec's own apply flag is the one thing the
         # static table cannot know — it demands prod-apply (admin) here.
-        _require_permission(identity, "prod-apply", f"POST /api/jobs/{name}/run")
+        refinement = identity
+        if identity is not None and identity.kind == "machine":
+            # Layering (add-machine-credentials D3): the guard admitted this
+            # machine through registry scopes ∩ its subject's fresh roles;
+            # the refinement is a permission demand, and permission authority
+            # for a machine is its subject's roles — so evaluate it as that
+            # subject (human kind), since delta scopes (ci:run …) never
+            # intersect rbac's permission vocabulary.
+            refinement = rbac.Identity(identity.subject)
+        _require_permission(refinement, "prod-apply", f"POST /api/jobs/{name}/run")
     return 200, {"run_id": AirflowAdapter().trigger(name)}
 
 
@@ -288,7 +298,13 @@ def _rerun(run_id: str, jobs_file: Path | None, identity: rbac.Identity | None) 
         spec = None
     entry = next((candidate for candidate in spec.jobs if candidate.name == job), None) if spec else None
     if spec is None or (entry is not None and entry.apply):
-        _require_permission(identity, "prod-apply", f"POST /api/runs/{run_id}/rerun")
+        refinement = identity
+        if identity is not None and identity.kind == "machine":
+            # Layering (add-machine-credentials D3): same rule as the trigger
+            # above — a machine's permission authority is its subject's roles,
+            # evaluated as that subject (human kind).
+            refinement = rbac.Identity(identity.subject)
+        _require_permission(refinement, "prod-apply", f"POST /api/runs/{run_id}/rerun")
     return 200, {"run_id": AirflowAdapter().trigger(job)}
 
 
@@ -529,6 +545,79 @@ def _roles_delete(subject: str, identity: rbac.Identity | None) -> tuple[int, Js
     return 200, {"subject": subject, "role": None, "previous": old}
 
 
+def _credentials_list(store: credentials.CredentialStore) -> tuple[int, Json]:
+    """``GET /api/credentials`` — metadata only; the store never exposes a hash or token."""
+    return 200, {"credentials": store.list()}
+
+
+def _credentials_issue(body: bytes | None, store: credentials.CredentialStore) -> tuple[int, Json]:
+    """``POST /api/credentials`` — mint; the raw token is returned exactly once (D5)."""
+    data = _json_body(body)
+    name = data.get("name")
+    scopes = data.get("scopes")
+    subject = data.get("subject")
+    if not isinstance(name, str) or not name:
+        raise ApiError(400, "bad_request", "name is required")
+    if not isinstance(scopes, list) or not all(isinstance(scope, str) for scope in scopes):
+        raise ApiError(400, "bad_request", "scopes must be a list of scope names")
+    if subject is not None and (not isinstance(subject, str) or not subject):
+        raise ApiError(400, "bad_request", "subject must be a non-empty string")
+    try:
+        # subject defaults to the credential name (D3): store.issue fills it in.
+        metadata, token = store.issue(name, scopes, subject=subject)
+    except credentials.UnknownScope as exc:
+        raise ApiError(400, "bad_request", f"unknown scope: {exc.args[0]!r}") from None
+    return 200, {"credential": metadata, "token": token}
+
+
+def _credentials_revoke(credential_id: str, store: credentials.CredentialStore) -> tuple[int, Json]:
+    """``POST /api/credentials/{id}/revoke`` — the token 401s from the next request on."""
+    try:
+        return 200, {"credential": store.revoke(credential_id)}
+    except credentials.UnknownCredential:
+        raise ApiError(404, "not_found", f"unknown credential: {credential_id!r}") from None
+
+
+def _credentials_rotate(credential_id: str, store: credentials.CredentialStore) -> tuple[int, Json]:
+    """``POST /api/credentials/{id}/rotate`` — same id/name/scopes, new secret, once (D5)."""
+    try:
+        metadata, token = store.rotate(credential_id)
+    except credentials.UnknownCredential:
+        raise ApiError(404, "not_found", f"unknown credential: {credential_id!r}") from None
+    return 200, {"credential": metadata, "token": token}
+
+
+def _workload_token(
+    body: bytes | None,
+    client: str | None,
+    store: credentials.CredentialStore,
+    fetcher: Callable[[str], dict[str, Any]] | None,
+) -> tuple[int, Json]:
+    """``POST /api/auth/workload-token`` — OIDC workload exchange (add-machine-credentials D6).
+
+    Lives in the auth-exempt namespace but validates itself, mirroring
+    ``_login``: payload-independent throttle key first, failures recorded
+    only on rejected exchanges (400s never count), one uniform 401 envelope
+    for every validation failure.
+    """
+    data = _json_body(body)
+    token = data.get("token")
+    if not isinstance(token, str) or not token:
+        raise ApiError(400, "invalid_request", "token is required")
+    retry_after = auth.throttle_retry_after(client, "workload-token")
+    if retry_after is not None:
+        raise ApiError(429, "throttled", f"too many failed attempts; retry in {int(retry_after) + 1}s")
+    try:
+        metadata, raw = workload.exchange(token, store=store, fetch=fetcher)
+    except workload.ExchangeError as exc:
+        # Never log the token — only why the exchange failed.
+        log.warning("workload token exchange rejected: %s", exc)
+        auth.record_failure(client, "workload-token")
+        raise ApiError(401, "unauthorized", "workload token exchange failed") from None
+    auth.clear_failures(client, "workload-token")
+    return 200, {"credential": metadata, "token": raw}
+
+
 def _route(
     method: str,
     target: str,
@@ -539,6 +628,8 @@ def _route(
     body: bytes | None = None,
     client: str | None = None,
     identity: rbac.Identity | None = None,
+    credential_store: credentials.CredentialStore | None = None,
+    workload_fetcher: Callable[[str], dict[str, Any]] | None = None,
 ) -> tuple[int, Json]:
     parts = urlsplit(target)
     path = parts.path
@@ -585,6 +676,14 @@ def _route(
         location, token = oidc.callback(parse_qs(parts.query))
         return 302, RedirectPayload(location, auth.session_cookie(token) if token else None)
 
+    if segments[:2] == ["api", "auth"] and segments[2:3] == ["workload-token"]:
+        # Auth-exempt namespace (D6): the guard skips it and the handler
+        # validates the workload token itself — discovery, JWKS, and the
+        # failed-attempt throttle all live in _workload_token.
+        _require_method(method, "POST", path)
+        store = credential_store if credential_store is not None else _credential_store()
+        return _workload_token(body, client, store, workload_fetcher)
+
     if path == "/api/jobs":
         _require_method(method, "GET", path)
         spec = load_job_spec(jobs_file or default_jobs_file())
@@ -625,6 +724,30 @@ def _route(
                 f"and/or {alerts.SMTP_HOST_ENV}",
             )
         return 200, alerts.send_test()
+
+    # Credential admin family (add-machine-credentials task 4.1, design D5):
+    # registry maps it session-only and the guard demands admin
+    # (declared_permission's undeclared -> admin default). Compared through a
+    # binding so the add-rbac branch walker (tests/test_rbac_coverage.py) is
+    # not asked to probe a route that deliberately classifies as None.
+    family = segments[:2]
+    if family == ["api", "credentials"]:
+        store = credential_store if credential_store is not None else _credential_store()
+        if len(segments) == 2:
+            if method == "GET":
+                return _credentials_list(store)
+            if method == "POST":
+                return _credentials_issue(body, store)
+            raise ApiError(405, "method_not_allowed", f"{method} not allowed for {path}")
+        if len(segments) == 4:
+            action = segments[3]
+            if action in ("revoke", "rotate"):
+                _require_method(method, "POST", path)
+                credential_id = unquote(segments[2])
+                if action == "revoke":
+                    return _credentials_revoke(credential_id, store)
+                return _credentials_rotate(credential_id, store)
+        raise ApiError(404, "not_found", f"no route for {method} {path}")
 
     if segments[:2] == ["api", "roles"]:
         # add-rbac D6: list, assign, revoke — all admin-gated by the guard,
@@ -742,6 +865,81 @@ def _require_permission(identity: rbac.Identity | None, required: str, route: st
     raise ApiError(403, "forbidden", _denial_message(identity, required))
 
 
+_credential_store_instance: credentials.CredentialStore | None = None
+
+
+def _credential_store() -> credentials.CredentialStore:
+    """The server's credential store (add-machine-credentials D1): one instance whose
+    mtime check picks up CLI issuances without a restart; built on first use so tests
+    that never send an Authorization header never touch the file."""
+    global _credential_store_instance
+    if _credential_store_instance is None:
+        _credential_store_instance = credentials.default_store()
+    return _credential_store_instance
+
+
+def _deny_scope(subject: str, permission: str, route: str, message: str) -> NoReturn:
+    """Audit-emit then raise the 403 ``insufficient_scope`` envelope (add-machine-credentials D4)."""
+    rbac.emit_auth_event(
+        "authorization.denied",
+        subject=subject,
+        permission=permission,
+        route=route,
+        decision="deny",
+    )
+    raise ApiError(403, "insufficient_scope", message)
+
+
+def _authenticate_bearer(
+    auth_header: str,
+    method: str,
+    path: str,
+    store: credentials.CredentialStore | None,
+) -> rbac.Identity:
+    """Validate ``Authorization: Bearer`` and authorize it for this route (design D1/D3/D4).
+
+    Raises the 401 envelope for a non-bearer scheme or an invalid token, and the
+    403 ``insufficient_scope`` envelope when the registry (D4) or the subject's
+    freshly resolved role (D3) does not admit it — steps that ARE the bearer
+    authorization decision, so the caller dispatches without ``_require_permission``
+    (whose permission vocabulary would deny delta scopes like ``ci:run``).
+    """
+    scheme, sep, value = auth_header.partition(" ")
+    if not sep or scheme.lower() != "bearer" or not value.strip():
+        raise ApiError(401, "unauthorized", "authorization header is not a bearer credential")
+    entry = (store if store is not None else _credential_store()).validate(value.strip())
+    if entry is None:
+        raise ApiError(401, "unauthorized", "invalid, expired, or revoked bearer credential")
+    route = f"{method} {path}"
+    subject = str(entry["subject"])
+    required = declared_permission(method, path)
+    permission = "admin" if required is None else required  # needs_session ⇒ never EXEMPT
+    acceptable = credentials.acceptable_scopes(method, path)
+    scopes = frozenset(entry["scopes"])
+    if acceptable is None:
+        _deny_scope(subject, permission, route, f"no bearer scope is registered for {route}")
+    if not (scopes & acceptable):
+        _deny_scope(
+            subject,
+            permission,
+            route,
+            f"credential scopes {sorted(scopes)} do not include any of {sorted(acceptable)} for {route}",
+        )
+    role_identity = rbac.Identity(subject)
+    if required is None or required not in rbac.effective_permissions(role_identity):
+        # Role reduction and undeclared routes surface as insufficient_scope for
+        # bearer: the token itself stays valid (401 would claim otherwise).
+        rbac.emit_auth_event(
+            "authorization.denied",
+            subject=subject,
+            permission=permission,
+            route=route,
+            decision="deny",
+        )
+        raise ApiError(403, "insufficient_scope", _denial_message(role_identity, permission))
+    return rbac.Identity(subject, kind="machine", scopes=tuple(entry["scopes"]))
+
+
 def route_request(
     method: str,
     target: str,
@@ -752,13 +950,22 @@ def route_request(
     body: bytes | None = None,
     client: str | None = None,
     identity: rbac.Identity | None = None,
+    headers: Mapping[str, str] | None = None,
+    store: credentials.CredentialStore | None = None,
+    workload_fetcher: Callable[[str], dict[str, Any]] | None = None,
 ) -> tuple[int, Json]:
     """Route one request to its (status, JSON payload). No socket I/O.
 
-    Order is fixed (add-rbac D1): establish identity (401), authorize it
+    Order is fixed (add-machine-credentials D1, on top of add-rbac D1):
+    an ``Authorization: Bearer`` header authenticates a machine credential
+    (401 invalid, 403 ``insufficient_scope``) and wins over any session
+    cookie; otherwise establish the session identity (401), authorize it
     against the route's declared permission (403), then dispatch. The
     identity defaults to the session subject; ``identity=`` carries a
-    machine credential instead (seam for add-machine-credentials).
+    pre-built principal instead (test seam — skips the bearer branch).
+    ``headers`` and ``store`` inject the credential path so tests drive it
+    without sockets; ``ApiHandler`` passes the real request headers and the
+    module-level store.
     """
     try:
         path = urlsplit(target).path
@@ -767,17 +974,29 @@ def route_request(
         # still reach the guard: fall back to the raw target as a path, so
         # it classifies as undeclared — admin — instead of crashing first.
         path = target.partition("?")[0]
-    if identity is None:
+    needs_session = path not in PUBLIC_PATHS and not path.startswith("/api/auth/")
+    auth_header = headers.get("Authorization") if headers is not None else None
+    # Bearer wins over any session cookie: when present the session below is
+    # never consulted, and a failed validation never falls back to it (D1).
+    # Exempt paths never consult the registry or the store; an explicit
+    # identity= bypasses the branch entirely (existing seam).
+    bearer_header = auth_header if identity is None and needs_session else None
+    if bearer_header is None and identity is None:
         session = auth.session_from_cookie(cookie)
         if session is not None:
             identity = rbac.Identity(subject=str(session["subject"]))
-    needs_session = path not in PUBLIC_PATHS and not path.startswith("/api/auth/")
+    machine = False
     try:
+        if bearer_header is not None:
+            identity = _authenticate_bearer(bearer_header, method, path, store)
+            machine = True
         if needs_session and identity is None:
             raise ApiError(401, "unauthorized", "authentication required")
-        if needs_session:
+        if needs_session and not machine:
             # needs_session excludes exactly the EXEMPT routes, so the
             # declared permission here is a real one or None (→ admin).
+            # The machine path authorized above skips this: its delta scopes
+            # are outside rbac.PERMISSIONS, so this check would deny them.
             required = declared_permission(method, path)
             _require_permission(identity, "admin" if required is None else required, f"{method} {path}")
         return _route(
@@ -789,6 +1008,10 @@ def route_request(
             body=body,
             client=client,
             identity=identity,
+            # One store instance per process (or the injected test double) serves
+            # both the guard and the session-admin credential/exchange routes.
+            credential_store=store,
+            workload_fetcher=workload_fetcher,
         )
     except ApiError as exc:
         return exc.status, {"error": {"code": exc.code, "message": str(exc)}}
@@ -828,6 +1051,9 @@ class ApiHandler(BaseHTTPRequestHandler):
             self.path,
             jobs_file=server.jobs_file,
             cookie=self.headers.get("Cookie"),
+            # email.message.Message is header-mapping shaped (.get) but not a
+            # collections.abc.Mapping, so it is seen through the read-only view.
+            headers=cast(Mapping[str, str], self.headers),
             body=request_body,
             client=self.client_address[0],
         )

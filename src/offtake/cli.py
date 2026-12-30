@@ -13,11 +13,12 @@ import os
 import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
 
-from offtake import __version__, artifacts, lineage, profiles
+from offtake import __version__, artifacts, credentials, lineage, profiles
 
 EXIT_OK = 0
 EXIT_DBT_FAIL = 1
@@ -28,6 +29,7 @@ TARGET_ENV = "OFFTAKE_TARGET"
 STATE_DIR_ENV = "OFFTAKE_STATE_DIR"
 PROFILES_DIR_ENV = "OFFTAKE_PROFILES_DIR"
 CI_SCHEMA_ENV = "OFFTAKE_CI_SCHEMA"
+TOKEN_ENV = "OFFTAKE_TOKEN"
 
 
 def ci_schema_name(pr: int) -> str:
@@ -349,6 +351,93 @@ def cmd_selection_record(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# --- machine credentials: `credentials issue|list|revoke|rotate` (D5) -------
+
+
+def api_headers() -> dict[str, str]:
+    """Headers for programmatic ui-api calls: Bearer auth from OFFTAKE_TOKEN (unset → {} = no credential)."""
+    token = os.environ.get(TOKEN_ENV, "").strip()
+    if not token:
+        return {}
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _fmt_ts(value: float | None, missing: str) -> str:
+    if value is None:
+        return missing
+    return datetime.fromtimestamp(value, tz=UTC).isoformat(timespec="seconds")
+
+
+def _require_credential_store(path: Path) -> bool:
+    """list/revoke/rotate need an existing store (exit 2 otherwise); issue creates one."""
+    if path.is_file():
+        return True
+    print(f"offtake: no credential store at {path} (create one with `offtake credentials issue`)", file=sys.stderr)
+    return False
+
+
+def cmd_credentials_issue(args: argparse.Namespace) -> int:
+    unknown = [scope for scope in args.scope if scope not in credentials.SCOPE_NAMES]
+    if unknown:
+        valid = ", ".join(sorted(credentials.SCOPE_NAMES))
+        print(f"offtake: unknown scope(s): {', '.join(unknown)} — valid scopes: {valid}", file=sys.stderr)
+        return EXIT_CONFIG
+    try:
+        _meta, token = credentials.CredentialStore(credentials.default_store_path()).issue(
+            args.name, args.scope, subject=args.subject
+        )
+    except OSError as e:
+        print(f"offtake: could not write credential store: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    print(token)  # the token, alone, exactly once: operators capture it with TOKEN=$(...)
+    return EXIT_OK
+
+
+def cmd_credentials_list(args: argparse.Namespace) -> int:
+    path = credentials.default_store_path()
+    if not _require_credential_store(path):
+        return EXIT_CONFIG
+    for entry in credentials.CredentialStore(path).list():
+        print(
+            f"{entry['id']}  {entry['name']}  subject={entry['subject']}  scopes={','.join(entry['scopes'])}  "
+            f"created={_fmt_ts(entry['created_at'], '-')}  expires={_fmt_ts(entry['expires_at'], 'never')}  "
+            f"revoked={_fmt_ts(entry['revoked_at'], 'no')}"
+        )
+    return EXIT_OK
+
+
+def cmd_credentials_revoke(args: argparse.Namespace) -> int:
+    path = credentials.default_store_path()
+    if not _require_credential_store(path):
+        return EXIT_CONFIG
+    try:
+        meta = credentials.CredentialStore(path).revoke(args.credential_id)
+    except credentials.UnknownCredential:
+        print(f"offtake: unknown credential id {args.credential_id}", file=sys.stderr)
+        return EXIT_CONFIG
+    except OSError as e:
+        print(f"offtake: could not write credential store: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    print(f"revoked {meta['id']} ({meta['name']})")
+    return EXIT_OK
+
+
+def cmd_credentials_rotate(args: argparse.Namespace) -> int:
+    path = credentials.default_store_path()
+    if not _require_credential_store(path):
+        return EXIT_CONFIG
+    try:
+        _meta, token = credentials.CredentialStore(path).rotate(args.credential_id)
+    except credentials.UnknownCredential:
+        print(f"offtake: unknown credential id {args.credential_id}", file=sys.stderr)
+        return EXIT_CONFIG
+    except OSError as e:
+        print(f"offtake: could not write credential store: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    print(token)  # the new token, alone, exactly once
+    return EXIT_OK
+
+
 def _add_project_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--project",
@@ -501,6 +590,38 @@ def build_parser() -> argparse.ArgumentParser:
     docs_build = docs_sub.add_parser("build", help="dbt docs generate for the current branch")
     _add_project_args(docs_build)
     docs_build.set_defaults(func=cmd_docs_build)
+
+    creds = sub.add_parser("credentials", help="machine credential commands")
+    creds_sub = creds.add_subparsers(dest="credentials_command", required=True)
+
+    issue = creds_sub.add_parser(
+        "issue",
+        help="mint a credential (exit 2 on unknown scope); prints the token alone on stdout",
+    )
+    issue.add_argument("--name", required=True, help="credential name (also the default subject)")
+    issue.add_argument(
+        "--scope",
+        action="append",
+        required=True,
+        metavar="SCOPE",
+        help=f"scope to grant; repeat for more (valid: {', '.join(sorted(credentials.SCOPE_NAMES))})",
+    )
+    issue.add_argument("--subject", default=None, help="identity the credential acts as (default: --name)")
+    issue.set_defaults(func=cmd_credentials_issue)
+
+    listing = creds_sub.add_parser("list", help="credential metadata; never prints a token (exit 2 if no store)")
+    listing.set_defaults(func=cmd_credentials_list)
+
+    revoke = creds_sub.add_parser("revoke", help="revoke a credential by id (exit 2 on unknown id / no store)")
+    revoke.add_argument("credential_id", metavar="ID", help="credential id, as printed by list")
+    revoke.set_defaults(func=cmd_credentials_revoke)
+
+    rotate = creds_sub.add_parser(
+        "rotate",
+        help="replace a credential's secret; prints the new token alone on stdout",
+    )
+    rotate.add_argument("credential_id", metavar="ID", help="credential id, as printed by list")
+    rotate.set_defaults(func=cmd_credentials_rotate)
 
     return parser
 

@@ -76,6 +76,9 @@ services:
       AIRFLOW__SMTP__SMTP_PASSWORD: ${AIRFLOW__SMTP__SMTP_PASSWORD:-}
       AIRFLOW__SMTP__SMTP_MAIL_FROM: ${AIRFLOW__SMTP__SMTP_MAIL_FROM:-}
       # REST API basic auth (D3): fixed service user created at startup.
+      # Server-side only (add-machine-credentials D7): the proxy credential
+      # ui-api uses to reach Airflow — never a client credential, and never
+      # accepted as API auth for external clients.
       OFFTAKE_AIRFLOW_API_PASSWORD: ${OFFTAKE_AIRFLOW_API_PASSWORD:-offtake}
       AIRFLOW_BASE_URL: http://localhost:8080/airflow
     depends_on:
@@ -138,6 +141,10 @@ services:
       OFFTAKE_PROJECT_DIR: /workspace/project
       # Run-history proxy (design D3): reach the airflow REST API over the
       # compose network as the fixed service user (created at airflow start).
+      # Server-side only (add-machine-credentials D7): proxy credential
+      # ui-api → Airflow over the compose network — never a client
+      # credential; external clients authenticate with sessions or bearer
+      # tokens, never this password.
       AIRFLOW_BASE_URL: http://airflow:8080/airflow
       OFFTAKE_AIRFLOW_API_PASSWORD: ${OFFTAKE_AIRFLOW_API_PASSWORD:-offtake}
       # Environments screen: the retry default it displays must match the
@@ -169,6 +176,11 @@ services:
       # Role store (add-rbac D3): writable path — the project dir is
       # mounted read-only below, so the code default cannot write there.
       OFFTAKE_ROLES_FILE: ${OFFTAKE_ROLES_FILE:-/workspace/state/roles.json}
+      # Credential store (add-machine-credentials D2): writable path —
+      # same reason as the role store: the code default
+      # $OFFTAKE_PROJECT_DIR/.offtake/credentials.json lands under the
+      # read-only project dir in the container.
+      OFFTAKE_CREDENTIALS_FILE: ${OFFTAKE_CREDENTIALS_FILE:-/var/lib/offtake/credentials.json}
       # Notification settings: the channels endpoint and test send read the
       # same alert env vars offtake.alerts reads (docs/alerting.md).
       OFFTAKE_SLACK_WEBHOOK_URL: ${OFFTAKE_SLACK_WEBHOOK_URL:-}
@@ -186,6 +198,9 @@ services:
       - ./volumes/artifacts:/workspace/artifacts:ro
       # RBAC role store (add-rbac D3) — writable: role mutations persist here.
       - ./volumes/state:/workspace/state
+      # Credential store (add-machine-credentials D2) — writable: the
+      # machine-credential JSON lives here (the project dir is read-only).
+      - ./volumes/credentials:/var/lib/offtake
 
   rustfs:
     image: rustfs/rustfs:latest

@@ -230,7 +230,8 @@ Cloud-migration importers later.
 | `OFFTAKE_ALERT_EMAIL` | — | alert email recipient (Airflow native SMTP; `ui-api` also uses it as the test send's recipient) |
 | `AIRFLOW__SMTP__SMTP_HOST` / `AIRFLOW__SMTP__SMTP_PORT` / `AIRFLOW__SMTP__SMTP_USER` / `AIRFLOW__SMTP__SMTP_PASSWORD` / `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | Airflow's native SMTP, used for alert email and by `ui-api`'s notification test send |
 | `AIRFLOW__SMTP__SMTP_STARTTLS` | `true` | `false` disables STARTTLS on `ui-api`'s notification test send (compose passes it to `ui-api` only) |
-| `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` API user, created at container start |
+| `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` API user, created at container start — **server-side only**: the ui-api → Airflow proxy credential over the compose network, never a client credential |
+| `OFFTAKE_CREDENTIALS_FILE` | `$OFFTAKE_PROJECT_DIR/.offtake/credentials.json` (compose `ui-api`: `/var/lib/offtake/credentials.json`) | machine-credential store file (hashed `otk_…` entries); compose puts it on the writable `./volumes/credentials` mount because the project dir is read-only in the container |
 | `AIRFLOW_BASE_URL` | `http://localhost:8080/airflow` | orchestrator adapter's REST API base URL |
 
 ## Milestone status

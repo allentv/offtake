@@ -116,7 +116,7 @@ Environment as compose sets it on `ui-api`:
 |---|---|---|
 | `OFFTAKE_PROJECT_DIR` | `/workspace/project` | directory holding `offtake.jobs.yml` (code default `.`) |
 | `AIRFLOW_BASE_URL` | `http://airflow:8080/airflow` | Airflow REST base for the run-history proxy (code default `http://localhost:8080/airflow`, for host-side use) |
-| `OFFTAKE_AIRFLOW_API_PASSWORD` | `${OFFTAKE_AIRFLOW_API_PASSWORD:-offtake}` | password of the fixed `offtake` REST user created at Airflow start; `OFFTAKE_AIRFLOW_API_USER` defaults to `offtake` in code |
+| `OFFTAKE_AIRFLOW_API_PASSWORD` | `${OFFTAKE_AIRFLOW_API_PASSWORD:-offtake}` | password of the fixed `offtake` REST user created at Airflow start — **server-side only**: the ui-api → Airflow proxy credential, never sent by clients or CI; `OFFTAKE_AIRFLOW_API_USER` defaults to `offtake` in code |
 | `OFFTAKE_JOB_RETRIES` | `${OFFTAKE_JOB_RETRIES:-1}` | retry default displayed by the environments screen — the same override the DAGs read, so the screen never shows a different number than the orchestrator uses |
 | `OFFTAKE_ARTIFACTS_ROOT` | `/workspace/artifacts` | artifact store root the environments screen inventories — the bind-mount D7 store (code default `volumes/artifacts` resolves nowhere inside the container) |
 | `OFFTAKE_SLACK_WEBHOOK_URL` / `OFFTAKE_ALERT_EMAIL` / `AIRFLOW__SMTP__*` | `${…:-}` passthrough | alert channel presence and test sends — the same env vars `offtake.alerts` reads ([alerting.md](alerting.md)) |
@@ -125,6 +125,7 @@ Environment as compose sets it on `ui-api`:
 | `OFFTAKE_OIDC_ISSUER` / `OFFTAKE_OIDC_CLIENT_ID` / `OFFTAKE_OIDC_CLIENT_SECRET` / `OFFTAKE_OIDC_SCOPES` / `OFFTAKE_OIDC_REDIRECT_URI` | `${…:-}` passthrough | OIDC single sign-on; empty = method not offered ([authentication.md](authentication.md)) |
 | `OFFTAKE_BOOTSTRAP_ADMINS` | `${OFFTAKE_BOOTSTRAP_ADMINS:-offtake}` | comma-separated subjects seeded `admin` on first boot only — only while the role store is empty, so revocations stick across restarts ([authorization.md](authorization.md)) |
 | `OFFTAKE_ROLES_FILE` | `${OFFTAKE_ROLES_FILE:-/workspace/state/roles.json}` | durable role store (JSON `{subject: role}`) on the writable state mount — the code default `.offtake/roles.json` lands under the read-only project dir in the container ([authorization.md](authorization.md)) |
+| `OFFTAKE_CREDENTIALS_FILE` | `${OFFTAKE_CREDENTIALS_FILE:-/var/lib/offtake/credentials.json}` | machine-credential store on the writable `./volumes/credentials` mount — the code default `.offtake/credentials.json` lands under the read-only project dir in the container |
 
 ## Local development
 

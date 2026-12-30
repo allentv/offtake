@@ -110,7 +110,8 @@ pipelines/reference-ci.sh
 | `AIRFLOW__SMTP__SMTP_PASSWORD` | — | SMTP password |
 | `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | From address for Airflow-sent email |
 | `AIRFLOW__SMTP__SMTP_STARTTLS` | `true` | set `false` to skip STARTTLS on the notification test send's SMTP connection ([alerting.md](alerting.md)) |
-| `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` Airflow REST API user (created at container start) |
+| `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` Airflow REST API user (created at container start) — **server-side only**: the ui-api → Airflow proxy credential; never a client credential |
+| `OFFTAKE_CREDENTIALS_FILE` | `$OFFTAKE_PROJECT_DIR/.offtake/credentials.json` (compose `ui-api`: `/var/lib/offtake/credentials.json`) | machine-credential store file; compose points it at the writable `./volumes/credentials` mount (the project dir is read-only in the container) |
 | `OFFTAKE_AUTH_USERS` | — (compose defaults to the `offtake`/`offtake` dev verifier) | verifier lines for local password accounts, `user:pbkdf2_sha256$…` — never plaintext ([authentication.md](authentication.md)) |
 | `OFFTAKE_USERS_FILE` | — | file of the same verifier lines, merged with `OFFTAKE_AUTH_USERS` |
 | `OFFTAKE_SESSION_TTL` | `86400` | session lifetime in seconds |

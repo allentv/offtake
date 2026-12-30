@@ -123,7 +123,139 @@ nothing, so treat it as part of the contract.
 | `1` | dbt lint/test/build failure |
 | `2` | configuration or parse error (bad spec, missing dbt binary) |
 
+## Machine credentials — local-operator bootstrap
+
+Programmatic clients (CI jobs, scripts) authenticate to the ui-api with
+**machine credentials**: `otk_<id>_<secret>` tokens backed by one hashed
+store. The `offtake credentials` CLI reads and writes that store file
+directly on any host that has it — no API token needed to get one (design
+D5), so a local operator can bootstrap CI with zero network.
+
+**Where the store lives.** `OFFTAKE_CREDENTIALS_FILE`, defaulting to
+`$OFFTAKE_PROJECT_DIR/.offtake/credentials.json`. In compose the file sits
+on the writable credentials mount (`./volumes/credentials` →
+`/var/lib/offtake`, i.e. `/var/lib/offtake/credentials.json` inside the
+`ui-api` container) because the project dir is read-only there (design D2).
+
+### The four commands
+
+```bash
+# issue — the token is printed ALONE on stdout, exactly once; capture it:
+export OFFTAKE_TOKEN=$(offtake credentials issue \
+  --name ci --scope ci:run --subject offtake)
+
+offtake credentials list          # metadata only — never prints a token
+offtake credentials rotate <ID>   # new secret, same id/name/scopes — token printed once
+offtake credentials revoke <ID>   # invalid from the very next request
+```
+
+The compose bootstrap is the **canonical issuance path** — it runs inside
+the container whose env already points at the mounted store:
+
+```bash
+docker compose exec ui-api offtake credentials issue \
+  --name ci --scope ci:run --subject offtake
+# capture (use -T: compose exec allocates a TTY, whose \r would corrupt
+# the captured token):
+export OFFTAKE_TOKEN=$(docker compose exec -T ui-api offtake credentials issue \
+  --name ci --scope ci:run --subject offtake)
+```
+
+`--scope` is repeatable (`--scope a --scope b`). `--subject` names the
+identity the credential acts as and defaults to `--name`; the subject must
+hold a role to do anything — compose seeds `OFFTAKE_BOOTSTRAP_ADMINS`
+(default `offtake`) as admin on first boot against an empty role store,
+which is why the line above subjects the credential to `offtake`. A request
+is admitted only when the token's scopes cover the route **and** the
+subject's role grants the route's permission: effective authority is
+scopes ∩ roles (design D3).
+
+### Token handling
+
+- The token (on `issue` and `rotate`) is printed **once**, alone on stdout —
+  capture it immediately (`TOKEN=$(…)`). Only a `sha256` hash of the secret
+  is stored; the plaintext exists nowhere on disk.
+- Mask it in your CI secret store and in build logs; never commit it.
+- `rotate` replaces the secret in place (same id/name/scopes) — the old
+  token stops validating on its next request. `revoke` kills it immediately.
+  Both are visible to the running server without a restart (below).
+
+### Storage semantics
+
+The server re-reads the store file whenever its mtime changes, so a CLI
+issue/rotate/revoke takes effect **without restarting ui-api**.
+
+### Scopes
+
+| Scope | What it opens |
+|---|---|
+| `ci:run` | trigger routes — `POST /api/jobs/{name}/run` |
+| `agent:write` | trigger routes (agent surfaces, as they land) |
+| `artifacts:read` | read routes — runs, artifacts, catalog |
+| `agent:read` | agent read routes (MCP facade, as it lands) |
+| `artifacts:write` | reserved — issueable, mapped to no route yet |
+
+The registry is fail-closed: a protected route with no registered scope
+admits no bearer credential (403 `insufficient_scope`), and an unknown
+scope name on `issue` exits `2` and creates nothing.
+
+### Exit codes (credential commands)
+
+| Code | Meaning |
+|---|---|
+| `0` | success |
+| `2` | config/usage failure: unknown scope, unknown credential id, or a missing store file (`list`/`revoke`/`rotate` never create one; `issue` does) |
+
+## Calling the API from CI — `OFFTAKE_TOKEN`
+
+`OFFTAKE_TOKEN` is the **sole programmatic credential** for the ui-api.
+Machines authenticate with a bearer token (or a session cookie from
+`POST /api/auth/login`) and nothing else. The `offtake ci *` commands never
+call ui-api (design D7), so the pipeline itself needs no token — wire
+`OFFTAKE_TOKEN` only into steps that hit the API.
+
+**1. Issue a credential** via the compose bootstrap (section above):
+
+```bash
+export OFFTAKE_TOKEN=$(docker compose exec -T ui-api offtake credentials issue \
+  --name ci --scope ci:run --subject offtake)
+# otk_… printed once — store it in the CI secret store, masked
+```
+
+**2. Export it** in the step that calls the API. Treat it like any secret:
+mask it in logs and don't echo it on a line that gets printed:
+
+```bash
+export OFFTAKE_TOKEN="otk_…"   # from the CI secret store — never committed
+```
+
+**3. Trigger a run** — job `on-demand` from
+`examples/sample_project/offtake.jobs.yml` — through the compose proxy
+(Caddy publishes the API at `http://localhost:8080/api/…`; a bare
+`python -m offtake.webapi` outside compose listens on `:8081`):
+
+```bash
+curl -sS -X POST -H "Authorization: Bearer $OFFTAKE_TOKEN" \
+  http://localhost:8080/api/jobs/on-demand/run
+# {"run_id": "on-demand__20261230T190914883736"}
+```
+
+**4. Without the token** the identical request is rejected:
+
+```bash
+curl -sS -X POST http://localhost:8080/api/jobs/on-demand/run
+# {"error": {"code": "unauthorized", "message": "authentication required"}}
+```
+
+Basic auth is never client auth: sending the Airflow REST password
+(`OFFTAKE_AIRFLOW_API_PASSWORD`) as HTTP Basic gets the same 401 — machines
+use sessions or bearer tokens only, and that password stays server-side
+between ui-api and Airflow (env table:
+[architecture.md](architecture.md#environment-variables)).
+
 ## Reference pipeline
 
 `pipelines/reference-ci.sh` runs the Cloud-replica flow when `PR_NUMBER` is
-set, and the plain prepare/build/docs contract otherwise.
+set, and the plain prepare/build/docs contract otherwise. It exports
+`OFFTAKE_TOKEN` (from the CI secret store) for any extra step that calls
+the ui-api; the pipeline's own `offtake ci *` commands need no credential.
