@@ -162,6 +162,13 @@ services:
       OFFTAKE_OIDC_CLIENT_SECRET: ${OFFTAKE_OIDC_CLIENT_SECRET:-}
       OFFTAKE_OIDC_SCOPES: ${OFFTAKE_OIDC_SCOPES:-}
       OFFTAKE_OIDC_REDIRECT_URI: ${OFFTAKE_OIDC_REDIRECT_URI:-}
+      # RBAC (add-rbac D4): seed the documented local-dev account as admin
+      # on first boot only — a non-empty role store ignores the variable,
+      # so API revocations stick across restarts.
+      OFFTAKE_BOOTSTRAP_ADMINS: ${OFFTAKE_BOOTSTRAP_ADMINS:-offtake}
+      # Role store (add-rbac D3): writable path — the project dir is
+      # mounted read-only below, so the code default cannot write there.
+      OFFTAKE_ROLES_FILE: ${OFFTAKE_ROLES_FILE:-/workspace/state/roles.json}
       # Notification settings: the channels endpoint and test send read the
       # same alert env vars offtake.alerts reads (docs/alerting.md).
       OFFTAKE_SLACK_WEBHOOK_URL: ${OFFTAKE_SLACK_WEBHOOK_URL:-}
@@ -177,6 +184,8 @@ services:
       # Run snapshots (design D4) — read-only: results/artifacts/freshness
       # endpoints serve from here.
       - ./volumes/artifacts:/workspace/artifacts:ro
+      # RBAC role store (add-rbac D3) — writable: role mutations persist here.
+      - ./volumes/state:/workspace/state
 
   rustfs:
     image: rustfs/rustfs:latest
