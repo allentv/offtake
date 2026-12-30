@@ -87,6 +87,11 @@ ROUTE_PROBES: list[tuple[str, str]] = [
     ("GET", "/api/roles"),
     ("PUT", "/api/roles/sam"),
     ("DELETE", "/api/roles/sam"),
+    ("POST", "/api/ci/runs"),  # add-ci-runner-topology 2.5
+    ("GET", "/api/ci/runs/ci_0123456789abcdef01234567"),
+    ("GET", "/api/ci/topology"),
+    ("GET", "/api/artifacts/proj/prod/manifest.json"),
+    ("POST", "/api/artifacts/proj/prod/manifest.json"),
 ]
 
 

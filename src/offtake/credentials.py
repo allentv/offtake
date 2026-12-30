@@ -42,8 +42,8 @@ STORE_ENV = "OFFTAKE_CREDENTIALS_FILE"
 PROJECT_DIR_ENV = "OFFTAKE_PROJECT_DIR"
 
 # D4: the initial scope vocabulary — everything issuable today; only the
-# scopes the registry below maps can open a route (artifacts:write is the
-# reserved write scope: issueable, mapped nowhere until its routes land).
+# scopes the registry below maps can open a route (artifacts:write opens
+# exactly the artifact-write route the add-ci-runner-topology transport adds).
 SCOPE_NAMES = frozenset({"ci:run", "artifacts:read", "artifacts:write", "agent:read", "agent:write"})
 
 _TOKEN_PREFIX = "otk"
@@ -268,9 +268,11 @@ class CredentialStore:
 # --- D4 scope registry -------------------------------------------------------
 
 # What a bearer credential must hold: READ routes accept either read scope,
-# TRIGGER routes either trigger scope.
+# TRIGGER routes either trigger scope, the artifact-write route its write
+# scope (add-ci-runner-topology task 2.5 — pinned mapping).
 _READ_SCOPES = frozenset({"artifacts:read", "agent:read"})
 _TRIGGER_SCOPES = frozenset({"ci:run", "agent:write"})
+_WRITE_SCOPES = frozenset({"artifacts:write"})
 # Mapped but session-only: no bearer credential can ever satisfy these.
 _SESSION_ONLY = frozenset()
 
@@ -306,6 +308,18 @@ def acceptable_scopes(method: str, path: str) -> frozenset[str] | None:
             return _SESSION_ONLY
         if method == "POST" and len(segments) == 4 and segments[3] in ("revoke", "rotate"):
             return _SESSION_ONLY
+        return None
+    if family == ["api", "ci"]:
+        if method == "POST" and segments[2:3] == ["runs"]:
+            return _TRIGGER_SCOPES
+        if method == "GET" and (segments[2:3] == ["topology"] or (len(segments) == 4 and segments[2] == "runs")):
+            return _READ_SCOPES
+        return None
+    if family == ["api", "artifacts"]:
+        if len(segments) == 5 and method == "GET":
+            return _READ_SCOPES
+        if len(segments) == 5 and method == "POST":
+            return _WRITE_SCOPES
         return None
     if method == "POST":
         if family == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":

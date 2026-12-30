@@ -70,11 +70,16 @@ authentication routes that skip authorization. Unlisted routes default to
 | `POST /api/jobs/{name}/run` | developer (admin when the job is `apply: true`) | start a run → `{"run_id"}` |
 | `POST /api/runs/{run_id}/rerun` | developer (admin for an apply run) | re-trigger the run's own job → `{"run_id"}` |
 | `GET /api/runs/{run_id}/results` | viewer | node results + step logs from the run snapshot (`results: null` when no snapshot yet) |
-| `GET /api/runs/{run_id}/artifacts/{name}` | viewer | `manifest.json` / `run_results.json` download (allowlisted) |
+| `GET /api/runs/{run_id}/artifacts/{name}` | viewer | `manifest.json` / `run_results.json` / `selection.json` download (allowlisted) |
+| `POST /api/ci/runs` | developer (`run-dev`) | stage a delegated CI run `{v: 1, pr, command, select?, full_refresh?, skip_lint?, source: {data, sha256?}}` → 201 `{v, run_id, pr, schema, status}`; any validation failure is a 400 envelope that creates no run, a decoded source over 50 MiB is a 413 envelope |
+| `GET /api/ci/runs/{run_id}` | viewer (`read`) | versioned status `{v, run_id, status, exit_code, pr, schema, queued_at, started_at, finished_at}`; `status` ∈ `queued`/`running`/`passed`/`failed`/`error`, `exit_code` null until terminal then 0/1/2; 404 envelope for unknown ids |
+| `GET /api/ci/topology` | viewer (`read`) | `{runner_available, warehouse_reachable, heartbeat_at}` — runner available while the worker heartbeat is fresher than 30 s (3× the 10 s interval), warehouse flag from its last probe; `heartbeat_at` null when no worker has reported |
 | `GET /api/freshness` | viewer | latest freshness snapshot + `produced_at` |
 | `GET /api/lineage` | viewer | stripped lineage graph (newest run snapshot's `manifest.json`, else the artifact store's `prod` manifest); 404 envelope when neither exists |
 | `GET /api/runs/{run_id}/blast-radius` | viewer | `{modified, downstream}` from the run's persisted `selection.json` + manifest closure; 404 envelope when the run recorded no selection |
 | `GET /api/catalog` | viewer | newest persisted `catalog.json` — the `prod` environment's when one exists, else the most recent catalog of any other environment; 404 envelope when none exists or the file is unparseable |
+| `GET /api/artifacts/{project}/{env}/{name}` | viewer (`read`) | `manifest.json` / `run_results.json` / `catalog.json` from the D7 layout `<root>/<project>/<env>/`; 404 envelope when absent, unreadable, or the name is not allowlisted |
+| `POST /api/artifacts/{project}/{env}/{name}` | developer (`run-dev`) | persist a JSON object under `<root>/<project>/<env>/`; a `manifest.json` whose `metadata.project_name` does not match the project gets the 400 envelope with nothing written; 404 envelope for unknown names |
 | `GET /api/environments` | admin (`settings`) | environment inventory (key, manifest/catalog presence, last-write time) + derived prod bootstrap status + deployment context (artifacts root, dev identity, retry default); 500 envelope when the store is unreadable — an `s3://` root needs `ListBucket` on the project prefix |
 | `GET /api/alerts/channels` | admin (`settings`) | channel presence only — `{"slack": bool, "email": bool}` (booleans from the same env vars `offtake.alerts` reads; no secret ever serializes) |
 | `POST /api/alerts/test` | admin (`settings`) | synchronous test send → `{"sent": {"slack": true}, "failed": {"email": "reason"}}`; 400 `unconfigured` envelope and nothing sent when no channel is configured |
@@ -95,6 +100,48 @@ Example payloads (kept in sync with `tests/test_webapi_lineage.py`):
 
 ```json
 {"modified": ["model.proj.orders"], "downstream": ["model.proj.customers", "exposure.proj.dashboard"]}
+```
+
+CI and artifact-transport payloads (kept in sync with
+`tests/test_webapi_ci.py` and `tests/test_webapi_artifacts_api.py`):
+
+`POST /api/ci/runs` request:
+
+```json
+{"v": 1, "pr": 42, "command": "run", "select": "tag:ci", "full_refresh": false, "skip_lint": true,
+ "source": {"data": "<base64-encoded gzip tar>"}}
+```
+
+response `201` (`run_id` is `ci_` + 24 hex; failures are the uniform error envelope and create no run):
+
+```json
+{"v": 1, "run_id": "ci_<24 hex>", "pr": 42, "schema": "offtake_ci_42", "status": "queued"}
+```
+
+`GET /api/ci/runs/{run_id}` (queued right after create; the worker replaces `run.json` through
+`running` → `passed`/`failed`/`error` with `exit_code` 0/1/2 and fills the timestamps):
+
+```json
+{"v": 1, "run_id": "ci_<24 hex>", "status": "queued", "exit_code": null, "pr": 42,
+ "schema": "offtake_ci_42", "queued_at": "2026-12-31T10:00:00+00:00", "started_at": null, "finished_at": null}
+```
+
+`GET /api/ci/topology`:
+
+```json
+{"runner_available": true, "warehouse_reachable": true, "heartbeat_at": "2026-12-31T12:00:00+00:00"}
+```
+
+`POST /api/artifacts/proj/prod/manifest.json` request (the `MANIFEST` fixture):
+
+```json
+{"metadata": {"project_name": "proj"}, "nodes": {"model.proj.orders": {"unique_id": "model.proj.orders"}}}
+```
+
+response `200` (a mismatched `metadata.project_name` gets the 400 envelope and writes nothing):
+
+```json
+{"project": "proj", "env": "prod", "name": "manifest.json", "written": true}
 ```
 
 ## Services and environment variables

@@ -224,6 +224,9 @@ _READ_SAMPLE_PATHS = (
     "/api/runs/abc/results",
     "/api/runs/abc/blast-radius",
     "/api/runs/abc/artifacts/manifest.json",
+    "/api/ci/runs/abc",
+    "/api/ci/topology",
+    "/api/artifacts/proj/prod/manifest.json",
 )
 
 _SESSION_ONLY_SAMPLES = (
@@ -242,7 +245,12 @@ _SESSION_ONLY_SAMPLES = (
 _TRIGGER_SAMPLES = (
     ("POST", "/api/jobs/etl/run"),
     ("POST", "/api/runs/abc/rerun"),
+    ("POST", "/api/ci/runs"),
 )
+
+# The artifact-write route (add-ci-runner-topology task 2.5): the one and
+# only route artifacts:write may ever open.
+_ARTIFACT_WRITE_SAMPLE = ("POST", "/api/artifacts/proj/prod/manifest.json")
 
 
 def test_read_routes_accept_either_read_scope() -> None:
@@ -269,13 +277,16 @@ def test_unmapped_and_exempt_paths_read_as_none() -> None:
         assert acceptable_scopes("GET", path) is None  # exempt: never consulted by the guard
 
 
-def test_reserved_write_scope_is_issueable_but_mapped_nowhere(tmp_path, clock) -> None:
+def test_reserved_write_scope_maps_only_to_the_artifact_write_route(tmp_path, clock) -> None:
     store = CredentialStore(tmp_path / "credentials.json", clock=clock)
     created, token = store.issue("ci", ["artifacts:write"])
     assert created["scopes"] == ["artifacts:write"]
     assert store.validate(token) is not None
     assert "artifacts:write" in SCOPE_NAMES
+    assert acceptable_scopes(*_ARTIFACT_WRITE_SAMPLE) == frozenset({"artifacts:write"})
     for method, path in _ROUTE_SAMPLES:
+        if (method, path) == _ARTIFACT_WRITE_SAMPLE:
+            continue
         scopes = acceptable_scopes(method, path)
         assert scopes is None or "artifacts:write" not in scopes, (method, path)
 
@@ -317,6 +328,12 @@ _ROUTE_SAMPLES = [
     ("POST", "/api/credentials"),
     ("POST", "/api/credentials/abc/revoke"),
     ("POST", "/api/credentials/abc/rotate"),
+    # CI run + artifact transport routes (add-ci-runner-topology task 2.5)
+    ("POST", "/api/ci/runs"),
+    ("GET", "/api/ci/runs/abc"),
+    ("GET", "/api/ci/topology"),
+    ("GET", "/api/artifacts/proj/prod/manifest.json"),
+    ("POST", "/api/artifacts/proj/prod/manifest.json"),
 ]
 
 
