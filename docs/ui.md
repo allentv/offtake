@@ -44,34 +44,43 @@ Caddy (`config/caddy/Caddyfile`) stays the single entrypoint on host port
 | `/docs/*`, `/docs` | generated docs under `volumes/docs/` |
 
 The API is JSON with a uniform error envelope
-(`{"error": {"code": "…", "message": "…"}}`; 401 without a session, 404
-route/job/run misses, 429 throttled logins, 500 job-spec failures, 502 an
-unreachable Airflow):
+(`{"error": {"code": "…", "message": "…"}}`; 401 without a session, 403
+without the required permission, 404 route/job/run misses, 429 throttled
+logins, 500 job-spec failures, 502 an unreachable Airflow).
 
-| Endpoint | Purpose |
-|---|---|
-| `GET /api/health` | liveness probe (public — no session needed) |
-| `GET /api/version` | stack version pin `{"dbt_version": <x.y.z>\|null}` (public like health — a pre-grant `offtake doctor` compares local dbt against it) |
-| `GET /api/auth/session` | current session `{subject, method}`; 401 envelope when signed out |
-| `GET /api/auth/methods` | which sign-in methods are configured → `{"password": bool, "oidc": bool}` (presence only, no config values) |
-| `POST /api/auth/login` | `{username, password}` → session cookie; 401 `invalid_credentials` (generic), 429 `throttled`, 400 `invalid_request` |
-| `POST /api/auth/logout` | revoke the session and clear the cookie |
-| `GET /api/auth/oidc/start` | 302 to the OIDC provider (PKCE); `?next=` where to land after sign-in |
-| `GET /api/auth/oidc/callback` | provider redirect → 302 into the app carrying the session cookie, or 302 to `/login?error=…` with no session |
-| `GET /api/jobs` | job specs parsed from `offtake.jobs.yml` |
-| `GET /api/runs[?job=name]` | run history, newest first (proxied from Airflow's REST API) |
-| `GET /api/runs/{run_id}` | one run |
-| `POST /api/jobs/{name}/run` | start a run → `{"run_id"}` |
-| `POST /api/runs/{run_id}/rerun` | re-trigger the run's own job → `{"run_id"}` |
-| `GET /api/runs/{run_id}/results` | node results + step logs from the run snapshot (`results: null` when no snapshot yet) |
-| `GET /api/runs/{run_id}/artifacts/{name}` | `manifest.json` / `run_results.json` download (allowlisted) |
-| `GET /api/freshness` | latest freshness snapshot + `produced_at` |
-| `GET /api/lineage` | stripped lineage graph (newest run snapshot's `manifest.json`, else the artifact store's `prod` manifest); 404 envelope when neither exists |
-| `GET /api/runs/{run_id}/blast-radius` | `{modified, downstream}` from the run's persisted `selection.json` + manifest closure; 404 envelope when the run recorded no selection |
-| `GET /api/catalog` | newest persisted `catalog.json` — the `prod` environment's when one exists, else the most recent catalog of any other environment; 404 envelope when none exists or the file is unparseable |
-| `GET /api/environments` | environment inventory (key, manifest/catalog presence, last-write time) + derived prod bootstrap status + deployment context (artifacts root, dev identity, retry default); 500 envelope when the store is unreadable — an `s3://` root needs `ListBucket` on the project prefix |
-| `GET /api/alerts/channels` | channel presence only — `{"slack": bool, "email": bool}` (booleans from the same env vars `offtake.alerts` reads; no secret ever serializes) |
-| `POST /api/alerts/test` | synchronous test send → `{"sent": {"slack": true}, "failed": {"email": "reason"}}`; 400 `unconfigured` envelope and nothing sent when no channel is configured |
+Every endpoint demands a permission: the minimum role that serves it
+(`viewer` ⊂ `developer` ⊂ `admin`), or `exempt` for the public and
+authentication routes that skip authorization. Unlisted routes default to
+`admin` — the fail-closed rule, spelled out in
+[authorization.md](authorization.md):
+
+| Endpoint | Permission | Purpose |
+|---|---|---|
+| `GET /api/health` | exempt (public) | liveness probe (no session needed) |
+| `GET /api/version` | exempt (public) | stack version pin `{"dbt_version": <x.y.z>\|null}` (public like health — a pre-grant `offtake doctor` compares local dbt against it) |
+| `GET /api/auth/session` | exempt (auth) | current session `{subject, method, roles}`; 401 envelope when signed out |
+| `GET /api/auth/methods` | exempt (auth) | which sign-in methods are configured → `{"password": bool, "oidc": bool}` (presence only, no config values) |
+| `POST /api/auth/login` | exempt (auth) | `{username, password}` → session cookie; 401 `invalid_credentials` (generic), 429 `throttled`, 400 `invalid_request` |
+| `POST /api/auth/logout` | exempt (auth) | revoke the session and clear the cookie |
+| `GET /api/auth/oidc/start` | exempt (auth) | 302 to the OIDC provider (PKCE); `?next=` where to land after sign-in |
+| `GET /api/auth/oidc/callback` | exempt (auth) | provider redirect → 302 into the app carrying the session cookie, or 302 to `/login?error=…` with no session |
+| `GET /api/jobs` | viewer | job specs parsed from `offtake.jobs.yml` |
+| `GET /api/runs[?job=name]` | viewer | run history, newest first (proxied from Airflow's REST API) |
+| `GET /api/runs/{run_id}` | viewer | one run |
+| `POST /api/jobs/{name}/run` | developer (admin when the job is `apply: true`) | start a run → `{"run_id"}` |
+| `POST /api/runs/{run_id}/rerun` | developer (admin for an apply run) | re-trigger the run's own job → `{"run_id"}` |
+| `GET /api/runs/{run_id}/results` | viewer | node results + step logs from the run snapshot (`results: null` when no snapshot yet) |
+| `GET /api/runs/{run_id}/artifacts/{name}` | viewer | `manifest.json` / `run_results.json` download (allowlisted) |
+| `GET /api/freshness` | viewer | latest freshness snapshot + `produced_at` |
+| `GET /api/lineage` | viewer | stripped lineage graph (newest run snapshot's `manifest.json`, else the artifact store's `prod` manifest); 404 envelope when neither exists |
+| `GET /api/runs/{run_id}/blast-radius` | viewer | `{modified, downstream}` from the run's persisted `selection.json` + manifest closure; 404 envelope when the run recorded no selection |
+| `GET /api/catalog` | viewer | newest persisted `catalog.json` — the `prod` environment's when one exists, else the most recent catalog of any other environment; 404 envelope when none exists or the file is unparseable |
+| `GET /api/environments` | admin (`settings`) | environment inventory (key, manifest/catalog presence, last-write time) + derived prod bootstrap status + deployment context (artifacts root, dev identity, retry default); 500 envelope when the store is unreadable — an `s3://` root needs `ListBucket` on the project prefix |
+| `GET /api/alerts/channels` | admin (`settings`) | channel presence only — `{"slack": bool, "email": bool}` (booleans from the same env vars `offtake.alerts` reads; no secret ever serializes) |
+| `POST /api/alerts/test` | admin (`settings`) | synchronous test send → `{"sent": {"slack": true}, "failed": {"email": "reason"}}`; 400 `unconfigured` envelope and nothing sent when no channel is configured |
+| `GET /api/roles` | admin (`roles`) | every `{subject, role}` assignment |
+| `PUT /api/roles/{subject}` | admin (`roles`) | set `{role: "viewer"\|"developer"\|"admin"}`; 400 `bad_request` for an unknown role, 409 `conflict` when it would remove the last admin |
+| `DELETE /api/roles/{subject}` | admin (`roles`) | revoke an assignment (404 when the subject holds none); 409 `conflict` for the last admin |
 
 Example payloads (kept in sync with `tests/test_webapi_lineage.py`):
 
@@ -97,8 +106,9 @@ Two pieces in `docker-compose.yml`:
   empty directory.
 - **`ui-api`** — the runner image with `python -m offtake.webapi`
   (stdlib-only HTTP server, port 8081 inside the stack). It reads
-  `offtake.jobs.yml` from the mounted project and run snapshots from
-  `/workspace/artifacts`.
+  `offtake.jobs.yml` from the mounted project, run snapshots from
+  `/workspace/artifacts`, and keeps the role store on the writable
+  `/workspace/state` mount.
 
 Environment as compose sets it on `ui-api`:
 
@@ -113,6 +123,8 @@ Environment as compose sets it on `ui-api`:
 | `OFFTAKE_AUTH_USERS` | `${OFFTAKE_AUTH_USERS:-<dev verifier>}` | local password accounts as PBKDF2 verifier lines; the default is the documented `offtake`/`offtake` dev account ([authentication.md](authentication.md)) |
 | `OFFTAKE_USERS_FILE` / `OFFTAKE_SESSION_TTL` | `${…:-}` / `${…:-86400}` | verifier-line file (merged with the env lines); session TTL in seconds |
 | `OFFTAKE_OIDC_ISSUER` / `OFFTAKE_OIDC_CLIENT_ID` / `OFFTAKE_OIDC_CLIENT_SECRET` / `OFFTAKE_OIDC_SCOPES` / `OFFTAKE_OIDC_REDIRECT_URI` | `${…:-}` passthrough | OIDC single sign-on; empty = method not offered ([authentication.md](authentication.md)) |
+| `OFFTAKE_BOOTSTRAP_ADMINS` | `${OFFTAKE_BOOTSTRAP_ADMINS:-offtake}` | comma-separated subjects seeded `admin` on first boot only — only while the role store is empty, so revocations stick across restarts ([authorization.md](authorization.md)) |
+| `OFFTAKE_ROLES_FILE` | `${OFFTAKE_ROLES_FILE:-/workspace/state/roles.json}` | durable role store (JSON `{subject: role}`) on the writable state mount — the code default `.offtake/roles.json` lands under the read-only project dir in the container ([authorization.md](authorization.md)) |
 
 ## Local development
 
