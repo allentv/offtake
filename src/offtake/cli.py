@@ -9,16 +9,27 @@ Exit-code contract (documented in docs/job-spec.md and README):
 from __future__ import annotations
 
 import argparse
+import base64
+import gzip
+import hashlib
+import io
+import json
 import os
+import re
 import subprocess
 import sys
+import tarfile
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import yaml
 
-from offtake import __version__, artifacts, credentials, lineage, profiles
+from offtake import __version__, artifacts, credentials, lineage, profiles, report
 
 EXIT_OK = 0
 EXIT_DBT_FAIL = 1
@@ -30,6 +41,20 @@ STATE_DIR_ENV = "OFFTAKE_STATE_DIR"
 PROFILES_DIR_ENV = "OFFTAKE_PROFILES_DIR"
 CI_SCHEMA_ENV = "OFFTAKE_CI_SCHEMA"
 TOKEN_ENV = "OFFTAKE_TOKEN"
+API_URL_ENV = "OFFTAKE_API_URL"
+DEFAULT_API_URL = "http://localhost:8080"
+
+# Execution modes / delegated transport (add-ci-runner-topology, design D5).
+TOPOLOGY_PROBE_TIMEOUT_S = 2.0  # the auto rule's single bounded probe
+API_TIMEOUT_S = 10.0
+CI_POLL_INTERVAL_S = 2.0
+CI_POLL_MAX_CONSECUTIVE_FAILURES = 3
+CI_RUN_STATUSES = frozenset({"queued", "running", "passed", "failed", "error"})
+CI_TERMINAL_EXIT = {"passed": EXIT_OK, "failed": EXIT_DBT_FAIL, "error": EXIT_CONFIG}
+
+# Source-archive exclusions when packing for delegation (design D3).
+SOURCE_EXCLUDED_DIRS = frozenset({".git", "target", "logs", "dbt_packages", "dbt_modules", "__pycache__", ".venv"})
+SOURCE_EXCLUDED_SUFFIXES = (".duckdb",)
 
 
 def ci_schema_name(pr: int) -> str:
@@ -76,15 +101,21 @@ def _project_identity(project_dir: Path) -> str:
 
 
 def _state_dir(args: argparse.Namespace) -> Path | str:
-    """Prod-state location: a local dir, or an s3:// prefix (kept as str)."""
+    """Prod-state location: a local dir, or an s3:// prefix (kept as str).
+
+    Local paths are made absolute here: dbt runs with ``cwd=<project>``
+    (``_run_dbt``), so a relative ``--state`` would resolve inside the
+    project directory instead of the invoking shell's cwd — the same double
+    -resolution class of bug ``_common``'s comment warns about.
+    """
     if args.state_dir:
         raw = str(args.state_dir)
-        return raw if artifacts.is_s3_uri(raw) else Path(raw)
+        return raw if artifacts.is_s3_uri(raw) else Path(raw).absolute()
     root = artifacts.artifacts_root()
     project = _project_identity(Path(args.project).resolve())
     if artifacts.is_s3_uri(root):
         return artifacts.s3_artifact_prefix(root, project, "prod")
-    return artifacts.artifact_dir(root, project, "prod")
+    return artifacts.artifact_dir(root, project, "prod").absolute()
 
 
 def _prepare(args: argparse.Namespace) -> int:
@@ -100,24 +131,32 @@ def cmd_ci_prepare(args: argparse.Namespace) -> int:
     return _prepare(args)
 
 
-def cmd_ci_build(args: argparse.Namespace) -> int:
+def _ci_build_local(args: argparse.Namespace) -> int:
     """State-based build against persisted prod artifacts when available.
 
     ``state_dir`` may be an s3:// prefix — the manifest is fetched into a
     temp dir first; a missing object degrades to a full build (warning),
     while store connectivity problems are hard errors (exit 2).
+    ``--via api`` resolves the prod manifest through the artifact endpoint
+    instead: 404 degrades the same way, any other failure exits 2 before
+    dbt runs (design D6).
     """
-    state_dir = _state_dir(args)
-    if isinstance(state_dir, str):  # s3-backed store
-        tmp = Path(tempfile.mkdtemp(prefix="offtake-state-"))
-        try:
-            has_state = artifacts.fetch_manifest(state_dir, tmp)
-        except artifacts.ArtifactStoreError as e:
-            print(f"offtake: {e}", file=sys.stderr)
-            return EXIT_CONFIG
-        state_dir = tmp
+    if args.via == "api" and not args.state_dir:
+        rc, state_dir, has_state = _fetch_state_via_api(args)
+        if rc != EXIT_OK:
+            return rc
     else:
-        has_state = (state_dir / "manifest.json").exists()
+        state_dir = _state_dir(args)
+        if isinstance(state_dir, str):  # s3-backed store
+            tmp = Path(tempfile.mkdtemp(prefix="offtake-state-"))
+            try:
+                has_state = artifacts.fetch_manifest(state_dir, tmp)
+            except artifacts.ArtifactStoreError as e:
+                print(f"offtake: {e}", file=sys.stderr)
+                return EXIT_CONFIG
+            state_dir = tmp
+        else:
+            has_state = (state_dir / "manifest.json").exists()
 
     cmd = ["build", "--write-catalog", *_common(args)]
     select = args.select
@@ -178,7 +217,7 @@ def _persist_dev_artifacts(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_ci_run(args: argparse.Namespace) -> int:
+def _ci_run_local(args: argparse.Namespace) -> int:
     """dbt Cloud CI job replica: lint -> deps/parse -> state build in the PR schema.
 
     The schema is isolated per PR (OFFTAKE_CI_SCHEMA, consumed by profiles.yml),
@@ -198,7 +237,273 @@ def cmd_ci_run(args: argparse.Namespace) -> int:
     rc = _prepare(args)
     if rc != EXIT_OK:
         return rc
-    return cmd_ci_build(args)
+    return _ci_build_local(args)
+
+
+# --- execution modes: `--execution local|delegated|auto` (spec, design D5/D3) ---
+
+
+class CiTransportError(Exception):
+    """A stack HTTP call never completed; the message is printed and the command exits 2."""
+
+
+def _is_timeout(exc: BaseException | None) -> bool:
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, TimeoutError):
+            return True
+        reason = getattr(seen, "reason", None)
+        seen = reason if isinstance(reason, BaseException) else None
+    return False
+
+
+def _transport_detail(exc: BaseException, timeout: float) -> str:
+    if _is_timeout(exc):
+        return f"timed out after {timeout:g}s"
+    return str(exc) or exc.__class__.__name__
+
+
+def _failure_detail(status: int, payload: Any) -> str:
+    """HTTP status plus the uniform error envelope's message, when the body carries one."""
+    message = None
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            message = error["message"]
+    return f"HTTP {status}: {message}" if message else f"HTTP {status}"
+
+
+def _http_json(method: str, url: str, payload: Any | None = None, timeout: float = API_TIMEOUT_S) -> tuple[int, Any]:
+    """One JSON round-trip: ``(status, parsed body or None)``.
+
+    Non-2xx answers come back as statuses (the caller reads the envelope);
+    only a request that never completed raises :class:`CiTransportError`.
+    """
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = api_headers()
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = int(getattr(response, "status", 200))
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            raw = exc.read()
+        except OSError:
+            raw = b""
+    except (urllib.error.URLError, OSError) as exc:
+        raise CiTransportError(f"{method} {url} failed: {_transport_detail(exc, timeout)}") from None
+    try:
+        parsed = json.loads(raw) if raw else None
+    except ValueError:
+        parsed = None
+    return status, parsed
+
+
+def probe_topology(api_base: str) -> tuple[bool, str]:
+    """The auto rule: one bounded ``GET /api/ci/topology`` attempt (design D5).
+
+    Returns ``(ready, deciding_condition)`` — ready iff the probe answers
+    HTTP 200 with both readiness flags true. The decision reads only this
+    response: CI-vendor identity never enters it (spec: vendor invisibility).
+    """
+    url = f"{api_base.rstrip('/')}/api/ci/topology"
+    request = urllib.request.Request(url, headers=api_headers(), method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=TOPOLOGY_PROBE_TIMEOUT_S) as response:
+            status = int(getattr(response, "status", 200))
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        return False, f"probe got HTTP {exc.code}"
+    except (urllib.error.URLError, OSError) as exc:
+        if _is_timeout(exc):
+            return False, f"probe timed out after {TOPOLOGY_PROBE_TIMEOUT_S:g}s"
+        return False, f"stack unreachable ({_transport_detail(exc, TOPOLOGY_PROBE_TIMEOUT_S)})"
+    if status != 200:
+        return False, f"probe got HTTP {status}"
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False, "probe body was not JSON"
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("runner_available"), bool)
+        or not isinstance(data.get("warehouse_reachable"), bool)
+    ):
+        return False, "probe body missing readiness fields"
+    if not data["runner_available"]:
+        return False, "runner unavailable"
+    if not data["warehouse_reachable"]:
+        return False, "warehouse unreachable"
+    return True, "runner available and warehouse reachable"
+
+
+def _pack_source(project: Path) -> tuple[str, str]:
+    """Deterministic tar.gz of the project with the D3 exclusion set → ``(base64, sha256)``.
+
+    ``dbt deps`` re-runs server-side and compiled output must not leak
+    between origins, so build/cache dirs, VCS, venvs, and ``*.duckdb``
+    never leave the invoking runner.
+    """
+    members: list[Path] = []
+    for root, dirs, files in os.walk(project):
+        dirs[:] = [name for name in sorted(dirs) if name not in SOURCE_EXCLUDED_DIRS]
+        for name in sorted(files):
+            if name.endswith(SOURCE_EXCLUDED_SUFFIXES):
+                continue
+            path = Path(root) / name
+            if path.is_file():
+                members.append(path)
+    members.sort(key=lambda path: path.relative_to(project).as_posix())
+    tar_buffer = io.BytesIO()
+    with tarfile.open(fileobj=tar_buffer, mode="w") as tar:
+        for path in members:
+            stat = path.stat()
+            info = tarfile.TarInfo(path.relative_to(project).as_posix())
+            info.size = stat.st_size
+            info.mtime = 0  # deterministic archive: no timestamps, owners, or modes vary
+            info.mode = 0o755 if stat.st_mode & 0o111 else 0o644
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            with path.open("rb") as handle:
+                tar.addfile(info, handle)
+    archive = io.BytesIO()
+    with gzip.GzipFile(fileobj=archive, mode="wb", mtime=0) as gz:
+        gz.write(tar_buffer.getvalue())
+    blob = archive.getvalue()
+    return base64.b64encode(blob).decode("ascii"), hashlib.sha256(blob).hexdigest()
+
+
+def _write_ci_run_record(args: argparse.Namespace, command: str, run_id: str, pr: int, status: str, exit_code: int) -> None:
+    """Persist ``target/ci-run.json`` — the wrapper's hand-off into ``ci report --run`` (design D7).
+
+    Written only after a delegated run reached a terminal state through the
+    API; local runs never write it (spec: CLI persists the delegated record).
+    """
+    target = Path(args.project) / "target"
+    path = target / "ci-run.json"
+    record = {"v": 1, "run_id": run_id, "pr": pr, "command": command, "status": status, "exit_code": exit_code}
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    except OSError as e:
+        print(f"offtake: could not write {path}: {e}", file=sys.stderr)
+        return
+    print(f"offtake: wrote {path}", file=sys.stderr)
+
+
+def _poll_delegated(args: argparse.Namespace, command: str, run_id: str, pr: int, base: str) -> int:
+    """Poll the run to a terminal state; bounded transient failures → exit 2 (spec)."""
+    url = f"{base}/api/ci/runs/{run_id}"
+    failures = 0
+    while True:
+        try:
+            status, state = _http_json("GET", url)
+        except CiTransportError as e:
+            reason = str(e)
+        else:
+            if 200 <= status < 300 and isinstance(state, dict) and state.get("status") in CI_RUN_STATUSES:
+                failures = 0
+                current = state["status"]
+                if current in ("queued", "running"):
+                    time.sleep(CI_POLL_INTERVAL_S)
+                    continue
+                exit_code = state.get("exit_code")
+                if not isinstance(exit_code, int):
+                    exit_code = CI_TERMINAL_EXIT[current]
+                _write_ci_run_record(args, command, run_id, pr, current, exit_code)
+                print(f"offtake: delegated run {run_id} -> {current} (exit {exit_code})", file=sys.stderr)
+                return exit_code
+            reason = f"poll {url} answered {_failure_detail(status, state)}"
+        failures += 1
+        print(
+            f"offtake: transient poll failure {failures}/{CI_POLL_MAX_CONSECUTIVE_FAILURES}: {reason}",
+            file=sys.stderr,
+        )
+        if failures >= CI_POLL_MAX_CONSECUTIVE_FAILURES:
+            print(f"offtake: giving up on delegated run {run_id} after {failures} consecutive poll failures",
+                  file=sys.stderr)
+            return EXIT_CONFIG
+        time.sleep(CI_POLL_INTERVAL_S)
+
+
+def _ci_delegated(args: argparse.Namespace, command: str) -> int:
+    """Create the run in the stack and poll it home — no local fallback (spec)."""
+    pr = args.pr if args.pr is not None else _pr_from_env_schema()
+    if pr is None:
+        print(
+            f"offtake: delegated {command} needs a PR number (--pr or env {CI_SCHEMA_ENV})",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    project = Path(args.project).resolve()
+    try:
+        archive, digest = _pack_source(project)
+    except OSError as e:
+        print(f"offtake: could not pack {project}: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    payload: dict[str, Any] = {
+        "v": 1,
+        "pr": pr,
+        "command": command,
+        "source": {"data": archive, "sha256": digest},
+    }
+    if args.select:
+        payload["select"] = args.select
+    if args.full_refresh:
+        payload["full_refresh"] = True
+    if command == "run":
+        payload["skip_lint"] = bool(args.skip_lint)
+    base = args.api_url.rstrip("/")
+    try:
+        status, created = _http_json("POST", f"{base}/api/ci/runs", payload)
+    except CiTransportError as e:
+        print(f"offtake: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    run_id = created.get("run_id") if isinstance(created, dict) else None
+    if not 200 <= status < 300:
+        print(f"offtake: could not create delegated run: {_failure_detail(status, created)}", file=sys.stderr)
+        return EXIT_CONFIG
+    if not isinstance(run_id, str):
+        print("offtake: could not create delegated run: response carried no run id", file=sys.stderr)
+        return EXIT_CONFIG
+    print(f"offtake: delegated {command} {run_id} created on {base}", file=sys.stderr)
+    return _poll_delegated(args, command, run_id, pr, base)
+
+
+def _dispatch_execution(args: argparse.Namespace, command: str) -> int:
+    """Resolve ``--execution``: local runs untouched, everything else through one probe.
+
+    ``local`` must never contact the stack (the worker calls it verbatim);
+    ``delegated`` exits 2 on an unready stack or a failed create, with no
+    fallback to local execution after the decision.
+    """
+    if args.execution == "local":
+        return _ci_run_local(args) if command == "run" else _ci_build_local(args)
+    ready, condition = probe_topology(args.api_url)
+    if args.execution == "delegated":
+        if not ready:
+            print(f"offtake: --execution delegated: stack not ready ({condition})", file=sys.stderr)
+            return EXIT_CONFIG
+        return _ci_delegated(args, command)
+    if ready:
+        print(f"offtake: auto -> delegated ({condition})", file=sys.stderr)
+        return _ci_delegated(args, command)
+    print(f"offtake: auto -> local ({condition})", file=sys.stderr)
+    return _ci_run_local(args) if command == "run" else _ci_build_local(args)
+
+
+def cmd_ci_run(args: argparse.Namespace) -> int:
+    """``offtake ci run`` — dispatch on --execution, then the Cloud replica contract."""
+    return _dispatch_execution(args, "run")
+
+
+def cmd_ci_build(args: argparse.Namespace) -> int:
+    """``offtake ci build`` — dispatch on --execution, then the state-based build."""
+    return _dispatch_execution(args, "build")
 
 
 def cmd_ci_cleanup(args: argparse.Namespace) -> int:
@@ -231,6 +536,48 @@ def cmd_ci_cleanup(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_ci_report(args: argparse.Namespace) -> int:
+    """``offtake ci report`` — render the CI report (design D7, task 1.3).
+
+    Exit 0 whenever the report is produced, whatever its verdict; exit 2
+    when an input is missing or unparseable, naming the input on stderr.
+    """
+    if args.from_dir is not None:
+        from_dir: Path | None = Path(args.from_dir)
+    elif args.run_id is not None:
+        from_dir = None
+    else:
+        from_dir = Path("target")
+    pr = args.pr if args.pr is not None else _pr_from_env_schema()
+    try:
+        doc = report.load_report(
+            from_dir=from_dir,
+            run_id=args.run_id,
+            api_base=args.api_url,
+            project=_project_identity(Path(args.project).resolve()),
+            pr=pr,
+        )
+    except report.ReportError as e:
+        print(f"offtake: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    if args.format == "markdown":
+        print(report.render_markdown(doc))
+    else:
+        print(json.dumps(doc, indent=2))
+    return EXIT_OK
+
+
+def cmd_ci_worker(args: argparse.Namespace) -> int:
+    """``offtake ci worker`` — the runner's pull loop over queued CI runs (design D1).
+
+    Deferred import: worker.py drives this CLI in-process (parity by
+    construction), so it must not load on every ordinary invocation.
+    """
+    from offtake import worker
+
+    return worker.main(args)
+
+
 def cmd_artifacts_ensure(args: argparse.Namespace) -> int:
     """Create the artifact bucket if missing (stack bootstrap; idempotent)."""
     root = str(args.to or artifacts.artifacts_root())
@@ -251,12 +598,71 @@ def cmd_artifacts_ensure(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _fetch_state_via_api(args: argparse.Namespace) -> tuple[int, Path, bool]:
+    """``ci run|build --via api``: GET the prod manifest into a temp dir (design D6).
+
+    Returns ``(exit_code, state_dir, has_state)`` — 404 degrades to no state
+    (the existing full-build warning path); any other failure or transport
+    error is exit 2 raised before dbt runs.
+    """
+    base = args.api_url.rstrip("/")
+    project = _project_identity(Path(args.project).resolve())
+    url = f"{base}/api/artifacts/{project}/prod/manifest.json"
+    dest = Path(tempfile.mkdtemp(prefix="offtake-state-"))
+    try:
+        status, data = _http_json("GET", url)
+    except CiTransportError as e:
+        print(f"offtake: {e}", file=sys.stderr)
+        return EXIT_CONFIG, dest, False
+    if status == 404:
+        return EXIT_OK, dest, False
+    if not 200 <= status < 300 or not isinstance(data, dict):
+        print(f"offtake: state fetch failed ({url}): {_failure_detail(status, data)}", file=sys.stderr)
+        return EXIT_CONFIG, dest, False
+    (dest / "manifest.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return EXIT_OK, dest, True
+
+
+def _push_via_api(args: argparse.Namespace) -> int:
+    """``artifacts push --via api`` — one POST per artifact, manifest first (design D6)."""
+    target = Path(args.project) / "target"
+    if not (target / "manifest.json").exists():
+        print(f"offtake: no manifest.json in {target} — run a dbt build first", file=sys.stderr)
+        return EXIT_CONFIG
+    base = args.api_url.rstrip("/")
+    project = _project_identity(Path(args.project).resolve())
+    env = args.env if args.env is not None else artifacts.environment_key()
+    for name in artifacts._ARTIFACT_FILES:  # the same set the store transport uploads
+        src = target / name
+        if not src.exists():
+            continue
+        try:
+            payload = json.loads(src.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print(f"offtake: {src} is not readable JSON: {e}", file=sys.stderr)
+            return EXIT_CONFIG
+        url = f"{base}/api/artifacts/{project}/{env}/{name}"
+        try:
+            status, data = _http_json("POST", url, payload)
+        except CiTransportError as e:
+            print(f"offtake: {e}", file=sys.stderr)
+            return EXIT_CONFIG
+        if not 200 <= status < 300:
+            print(f"offtake: push of {name} failed: {_failure_detail(status, data)}", file=sys.stderr)
+            return EXIT_CONFIG
+        print(f"offtake: uploaded {url}", file=sys.stderr)
+    return EXIT_OK
+
+
 def cmd_artifacts_push(args: argparse.Namespace) -> int:
     """Upload target/ artifacts to the s3 store (prod runs publish state).
 
     ``--env`` defaults to ``dev-<user>`` under ``OFFTAKE_DEV_USER`` and to
     ``prod`` otherwise — CI/prod keys are unchanged without an identity.
+    ``--via api`` passes the same files through the artifact endpoint instead.
     """
+    if args.via == "api":
+        return _push_via_api(args)
     root = str(args.to or artifacts.artifacts_root())
     if not artifacts.is_s3_uri(root):
         print(
@@ -278,14 +684,61 @@ def cmd_artifacts_push(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _seed_via_api(args: argparse.Namespace) -> int:
+    """``artifacts seed-state --via api`` — GET first keeps the no-silent-replace rule (D6)."""
+    base = args.api_url.rstrip("/")
+    project = _project_identity(Path(args.project).resolve())
+    url = f"{base}/api/artifacts/{project}/{args.env}/manifest.json"
+    try:
+        status, existing = _http_json("GET", url)
+    except CiTransportError as e:
+        print(f"offtake: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    if status == 404:
+        pass  # absent — seeding proceeds
+    elif 200 <= status < 300:
+        if not args.force:
+            print(f"offtake: {url} already exists — pass --force to replace it", file=sys.stderr)
+            return EXIT_CONFIG
+    else:
+        print(f"offtake: state lookup failed ({url}): {_failure_detail(status, existing)}", file=sys.stderr)
+        return EXIT_CONFIG
+    try:
+        raw = args.file.read_bytes()
+    except OSError as e:
+        print(f"offtake: cannot read {args.file}: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    try:
+        payload = json.loads(raw)
+    except ValueError as e:
+        print(f"offtake: {args.file} is not a dbt manifest: invalid JSON ({e})", file=sys.stderr)
+        return EXIT_CONFIG
+    if not isinstance(payload, dict):
+        print(f"offtake: {args.file} is not a dbt manifest: expected a JSON object", file=sys.stderr)
+        return EXIT_CONFIG
+    try:
+        status, data = _http_json("POST", url, payload)
+    except CiTransportError as e:
+        print(f"offtake: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    if not 200 <= status < 300:
+        print(f"offtake: seed failed: {_failure_detail(status, data)}", file=sys.stderr)
+        return EXIT_CONFIG
+    print(f"offtake: seeded {url}", file=sys.stderr)
+    return EXIT_OK
+
+
 def cmd_artifacts_seed_state(args: argparse.Namespace) -> int:
     """Bootstrap an environment's state from an external manifest.json.
 
     Validation, project-name matching, and overwrite refusal live in
-    ``artifacts.seed_manifest``; every failure is a configuration error
-    (exit 2). Seeding never runs dbt — it only makes state comparison
-    available to the existing consumers.
+    ``artifacts.seed_manifest`` (store) or the endpoint's envelope
+    (``--via api``); every failure is a configuration error (exit 2).
+    Seeding never runs dbt — it only makes state comparison available to
+    the existing consumers.
     """
+    if args.via == "api":
+        return _seed_via_api(args)
     root = artifacts.artifacts_root()
     project = _project_identity(Path(args.project).resolve())
     try:
@@ -438,6 +891,21 @@ def cmd_credentials_rotate(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _add_api_url_arg(parser: argparse.ArgumentParser) -> None:
+    """Shared API-base convention: --api-url (env OFFTAKE_API_URL, default localhost:8080)."""
+    parser.add_argument(
+        "--api-url",
+        default=os.environ.get(API_URL_ENV, DEFAULT_API_URL),
+        help=f"ui-api base URL (env: {API_URL_ENV}, default: {DEFAULT_API_URL})",
+    )
+
+
+def _pr_from_env_schema() -> int | None:
+    """PR number from OFFTAKE_CI_SCHEMA=offtake_ci_<n>, else None (the report's pr column)."""
+    match = re.fullmatch(r"offtake_ci_(\d+)", os.environ.get(CI_SCHEMA_ENV, "").strip())
+    return int(match.group(1)) if match else None
+
+
 def _add_project_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--project",
@@ -483,6 +951,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--select", default=None, help="override dbt selection (default: state:modified+)")
     run.add_argument("--full-refresh", action="store_true", help="pass --full-refresh to dbt")
+    run.add_argument(
+        "--execution",
+        choices=("local", "delegated", "auto"),
+        default="auto",
+        help="where dbt executes: local runner, stack runner via the API, or auto probe (default: auto)",
+    )
+    run.add_argument(
+        "--via",
+        choices=("store", "api"),
+        default="store",
+        help="prod-state transport (default: store; api fetches the manifest via GET /api/artifacts/...)",
+    )
+    _add_api_url_arg(run)
     run.set_defaults(func=cmd_ci_run)
 
     cleanup = ci_sub.add_parser(
@@ -510,7 +991,94 @@ def build_parser() -> argparse.ArgumentParser:
     )
     build.add_argument("--select", default=None, help="override dbt selection (default: state:modified+)")
     build.add_argument("--full-refresh", action="store_true", help="pass --full-refresh to dbt")
+    build.add_argument(
+        "--pr",
+        type=int,
+        default=None,
+        help=f"pull request number (delegated mode only; default: derived from {CI_SCHEMA_ENV})",
+    )
+    build.add_argument(
+        "--execution",
+        choices=("local", "delegated", "auto"),
+        default="auto",
+        help="where dbt executes: local runner, stack runner via the API, or auto probe (default: auto)",
+    )
+    build.add_argument(
+        "--via",
+        choices=("store", "api"),
+        default="store",
+        help="prod-state transport (default: store; api fetches the manifest via GET /api/artifacts/...)",
+    )
+    _add_api_url_arg(build)
     build.set_defaults(func=cmd_ci_build)
+
+    ci_report = ci_sub.add_parser(
+        "report",
+        help="render the CI report from run artifacts (exit 0 whenever produced, 2 on missing/unparseable inputs)",
+    )
+    ci_report.add_argument(
+        "--project",
+        type=Path,
+        default=Path(os.environ.get(PROJECT_DIR_ENV, ".")),
+        help=f"dbt project directory (env: {PROJECT_DIR_ENV}, default: .)",
+    )
+    ci_report.add_argument(
+        "--pr",
+        type=int,
+        default=None,
+        help="pull request number (default: derived from OFFTAKE_CI_SCHEMA, else null)",
+    )
+    ci_report.add_argument(
+        "--format",
+        choices=("json", "markdown"),
+        default="json",
+        help="output rendering (default: json; markdown is a pure rendering of the same data)",
+    )
+    ci_report.add_argument(
+        "--from",
+        dest="from_dir",
+        default=None,
+        metavar="DIR",
+        help="directory holding run_results.json (+ optional selection.json); default target/",
+    )
+    ci_report.add_argument(
+        "--run",
+        dest="run_id",
+        default=None,
+        metavar="ID",
+        help="fetch the run's artifacts via GET {api-url}/api/runs/{id}/artifacts/... instead of --from",
+    )
+    _add_api_url_arg(ci_report)
+    ci_report.set_defaults(func=cmd_ci_report)
+
+    ci_worker = ci_sub.add_parser(
+        "worker",
+        help="runner worker loop: claim queued CI runs off the artifacts mount and execute them",
+    )
+    ci_worker.add_argument(
+        "--once",
+        action="store_true",
+        help="drain every queued run once, then exit (tests and one-offs)",
+    )
+    ci_worker.add_argument(
+        "--poll-interval",
+        type=float,
+        default=2.0,
+        help="seconds between queue polls (default: 2)",
+    )
+    ci_worker.add_argument(
+        "--mount",
+        type=Path,
+        default=None,
+        help="artifacts mount root (env: OFFTAKE_CI_MOUNT; default: the stack mount /workspace/artifacts)",
+    )
+    ci_worker.add_argument(
+        "--workspace-root",
+        type=Path,
+        default=None,
+        help="per-run workspace root (env: OFFTAKE_CI_WORKSPACE_ROOT; default: /tmp/offtake-ci-workspaces)",
+    )
+    ci_worker.set_defaults(func=cmd_ci_worker)
 
     art = sub.add_parser("artifacts", help="artifact store commands")
     art_sub = art.add_subparsers(dest="artifacts_command", required=True)
@@ -534,6 +1102,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=f"s3:// root (default: {artifacts.ARTIFACTS_ROOT_ENV})",
     )
+    push.add_argument(
+        "--via",
+        choices=("store", "api"),
+        default="store",
+        help="upload transport (default: store; api POSTs each artifact to /api/artifacts/...)",
+    )
+    _add_api_url_arg(push)
     push.set_defaults(func=cmd_artifacts_push)
 
     ensure = art_sub.add_parser(
@@ -567,6 +1142,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="replace an existing manifest for the environment",
     )
+    seed_state.add_argument(
+        "--via",
+        choices=("store", "api"),
+        default="store",
+        help="seed transport (default: store; api uses GET-then-POST /api/artifacts/...)",
+    )
+    _add_api_url_arg(seed_state)
     seed_state.set_defaults(func=cmd_artifacts_seed_state)
 
     selection = sub.add_parser(
