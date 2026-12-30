@@ -140,6 +140,25 @@ services:
       # compose network as the fixed service user (created at airflow start).
       AIRFLOW_BASE_URL: http://airflow:8080/airflow
       OFFTAKE_AIRFLOW_API_PASSWORD: ${OFFTAKE_AIRFLOW_API_PASSWORD:-offtake}
+      # Environments screen: the retry default it displays must match the
+      # DAG's actual override (environment-settings design D3).
+      OFFTAKE_JOB_RETRIES: ${OFFTAKE_JOB_RETRIES:-1}
+      # Bind-mount D7 store: the container's cwd-relative default
+      # (volumes/artifacts under /workspace/project) does not exist, so the
+      # environments screen would inventory an empty path. Point at the
+      # mount that actually holds <project>/<env>/ state. Host-side runs
+      # keep the code default (repo-root volumes/artifacts).
+      OFFTAKE_ARTIFACTS_ROOT: /workspace/artifacts
+      # Notification settings: the channels endpoint and test send read the
+      # same alert env vars offtake.alerts reads (docs/alerting.md).
+      OFFTAKE_SLACK_WEBHOOK_URL: ${OFFTAKE_SLACK_WEBHOOK_URL:-}
+      OFFTAKE_ALERT_EMAIL: ${OFFTAKE_ALERT_EMAIL:-}
+      AIRFLOW__SMTP__SMTP_HOST: ${AIRFLOW__SMTP__SMTP_HOST:-}
+      AIRFLOW__SMTP__SMTP_PORT: ${AIRFLOW__SMTP__SMTP_PORT:-}
+      AIRFLOW__SMTP__SMTP_USER: ${AIRFLOW__SMTP__SMTP_USER:-}
+      AIRFLOW__SMTP__SMTP_PASSWORD: ${AIRFLOW__SMTP__SMTP_PASSWORD:-}
+      AIRFLOW__SMTP__SMTP_MAIL_FROM: ${AIRFLOW__SMTP__SMTP_MAIL_FROM:-}
+      AIRFLOW__SMTP__SMTP_STARTTLS: ${AIRFLOW__SMTP__SMTP_STARTTLS:-}
     volumes:
       - ./examples/sample_project:/workspace/project:ro
       # Run snapshots (design D4) — read-only: results/artifacts/freshness

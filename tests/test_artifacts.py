@@ -342,3 +342,90 @@ def test_push_explicit_env_wins_over_identity(monkeypatch, tmp_path):
 
     assert rc == 0
     assert fake.uploads[0][1:] == ("store", f"root/{tmp_path.name}/prod/manifest.json")
+
+
+# --- list_environments (environment settings, design D1) -------------------
+
+
+def test_list_environments_local_populated(tmp_path):
+    store = tmp_path / "store"
+    (store / "proj" / "prod").mkdir(parents=True)
+    (store / "proj" / "prod" / "manifest.json").write_text("{}")
+    (store / "proj" / "prod" / "catalog.json").write_text("{}")
+    (store / "proj" / "dev-allen").mkdir()
+    (store / "proj" / "dev-allen" / "manifest.json").write_text("{}")
+    (store / "proj" / "ci").mkdir()
+    (store / "proj" / "ci" / "run_results.json").write_text("{}")
+    (store / "proj" / "stray.json").write_text("{}")  # files at project level are not environments
+    (store / "proj" / ".tmp").mkdir()  # dot-dirs are scratch, not environments
+
+    environments = artifacts.list_environments(str(store), "proj")
+
+    assert [key for key, *_ in environments] == ["ci", "dev-allen", "prod"]
+    by_key = {key: (manifest, catalog, written) for key, manifest, catalog, written in environments}
+    assert by_key["prod"][:2] == (True, True)
+    assert by_key["dev-allen"][:2] == (True, False)
+    assert by_key["ci"][:2] == (False, False)
+    for manifest, catalog, written in by_key.values():
+        assert written is not None and written.tzinfo is not None
+
+
+def test_list_environments_local_empty(tmp_path):
+    assert artifacts.list_environments(str(tmp_path), "proj") == []
+    (tmp_path / "proj").mkdir()
+    assert artifacts.list_environments(str(tmp_path), "proj") == []
+
+
+def test_list_environments_s3(monkeypatch):
+    import datetime as dt
+
+    stamp = dt.datetime(2026, 12, 1, 12, 0, tzinfo=dt.UTC)
+    fake = ListingClient(
+        common=["root/proj/dev-allen/", "root/proj/prod/"],
+        contents={
+            "root/proj/prod/": [
+                {"Key": "root/proj/prod/manifest.json", "LastModified": stamp},
+                {"Key": "root/proj/prod/catalog.json", "LastModified": stamp},
+            ],
+            "root/proj/dev-allen/": [
+                {"Key": "root/proj/dev-allen/manifest.json", "LastModified": stamp},
+            ],
+        },
+    )
+    monkeypatch.setattr(artifacts, "_s3_client", lambda: fake)
+
+    environments = artifacts.list_environments("s3://store/root", "proj")
+
+    assert environments == [
+        ("dev-allen", True, False, stamp),
+        ("prod", True, True, stamp),
+    ]
+    assert fake.delimited == [("store", "root/proj/")]
+    assert fake.plain == ["root/proj/dev-allen/", "root/proj/prod/"]
+
+
+def test_list_environments_s3_access_denied(monkeypatch):
+    monkeypatch.setattr(artifacts, "_s3_client", lambda: ListingClient(exc=_client_error("AccessDenied")))
+
+    with pytest.raises(ArtifactStoreError, match="cannot list s3://store/root/proj/"):
+        artifacts.list_environments("s3://store/root", "proj")
+
+
+class ListingClient:
+    """Minimal list_objects_v2 fake: one discovery call, per-prefix contents."""
+
+    def __init__(self, common=None, contents=None, exc=None):
+        self.common = common or []
+        self.contents = contents or {}
+        self.exc = exc
+        self.delimited = []
+        self.plain = []
+
+    def list_objects_v2(self, Bucket, Prefix, Delimiter=None):
+        if self.exc:
+            raise self.exc
+        if Delimiter:
+            self.delimited.append((Bucket, Prefix))
+            return {"CommonPrefixes": [{"Prefix": p} for p in self.common if p.startswith(Prefix)]}
+        self.plain.append(Prefix)
+        return {"Contents": self.contents.get(Prefix, [])}

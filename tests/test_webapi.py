@@ -56,6 +56,8 @@ def test_job_payload_is_exactly_the_spec_fields(jobs_file: Path):
         "name": "nightly",
         "schedule": "0 3 * * *",
         "dbt_args": ["--select", "tag:daily", "--target", "dev"],
+        "target": "dev",
+        "defer": False,
         "freshness": True,
         "docs_refresh": True,
         "apply": False,

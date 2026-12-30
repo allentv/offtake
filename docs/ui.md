@@ -9,7 +9,9 @@ topology: [architecture.md](architecture.md); job definitions:
 
 All screens are deep-linkable — refresh or share a URL and the same screen
 reloads. Navigation is a persistent left nav (Orchestration → Jobs, Runs;
-Data sources) with an area → list → detail breadcrumb.
+Data sources; Settings → Notification settings, Environment settings) with
+an area → list → detail breadcrumb — Settings is its own area, last, with
+the two settings screens as siblings (Settings → screen crumbs).
 
 | Screen | Route | Served from |
 |---|---|---|
@@ -20,6 +22,8 @@ Data sources) with an area → list → detail breadcrumb.
 | Freshness | `/data-sources` | `GET /api/freshness` |
 | Lineage | `/lineage[?node=…&run=…]` | `GET /api/lineage`, run-scoped `GET /api/runs/{run_id}/blast-radius`, overlay from `GET /api/runs/{run_id}/results` |
 | Catalog | `/catalog[/{unique_id}]` | `GET /api/catalog` |
+| Settings → Notification settings | `/settings/notifications` | `GET /api/alerts/channels` + `POST /api/alerts/test` |
+| Settings → Environment settings | `/settings/environments` | `GET /api/environments` + job matrix joined from `GET /api/jobs` |
 | Docs site | `/docs/` | static files (not part of the SPA) |
 
 Run states render with dbt Cloud's status names — Queued, Starting, Running,
@@ -56,6 +60,9 @@ The API is JSON with a uniform error envelope
 | `GET /api/lineage` | stripped lineage graph (newest run snapshot's `manifest.json`, else the artifact store's `prod` manifest); 404 envelope when neither exists |
 | `GET /api/runs/{run_id}/blast-radius` | `{modified, downstream}` from the run's persisted `selection.json` + manifest closure; 404 envelope when the run recorded no selection |
 | `GET /api/catalog` | newest persisted `catalog.json` — the `prod` environment's when one exists, else the most recent catalog of any other environment; 404 envelope when none exists or the file is unparseable |
+| `GET /api/environments` | environment inventory (key, manifest/catalog presence, last-write time) + derived prod bootstrap status + deployment context (artifacts root, dev identity, retry default); 500 envelope when the store is unreadable — an `s3://` root needs `ListBucket` on the project prefix |
+| `GET /api/alerts/channels` | channel presence only — `{"slack": bool, "email": bool}` (booleans from the same env vars `offtake.alerts` reads; no secret ever serializes) |
+| `POST /api/alerts/test` | synchronous test send → `{"sent": {"slack": true}, "failed": {"email": "reason"}}`; 400 `unconfigured` envelope and nothing sent when no channel is configured |
 
 Example payloads (kept in sync with `tests/test_webapi_lineage.py`):
 
@@ -91,6 +98,9 @@ Environment as compose sets it on `ui-api`:
 | `OFFTAKE_PROJECT_DIR` | `/workspace/project` | directory holding `offtake.jobs.yml` (code default `.`) |
 | `AIRFLOW_BASE_URL` | `http://airflow:8080/airflow` | Airflow REST base for the run-history proxy (code default `http://localhost:8080/airflow`, for host-side use) |
 | `OFFTAKE_AIRFLOW_API_PASSWORD` | `${OFFTAKE_AIRFLOW_API_PASSWORD:-offtake}` | password of the fixed `offtake` REST user created at Airflow start; `OFFTAKE_AIRFLOW_API_USER` defaults to `offtake` in code |
+| `OFFTAKE_JOB_RETRIES` | `${OFFTAKE_JOB_RETRIES:-1}` | retry default displayed by the environments screen — the same override the DAGs read, so the screen never shows a different number than the orchestrator uses |
+| `OFFTAKE_ARTIFACTS_ROOT` | `/workspace/artifacts` | artifact store root the environments screen inventories — the bind-mount D7 store (code default `volumes/artifacts` resolves nowhere inside the container) |
+| `OFFTAKE_SLACK_WEBHOOK_URL` / `OFFTAKE_ALERT_EMAIL` / `AIRFLOW__SMTP__*` | `${…:-}` passthrough | alert channel presence and test sends — the same env vars `offtake.alerts` reads ([alerting.md](alerting.md)) |
 
 ## Local development
 

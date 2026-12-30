@@ -20,10 +20,17 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import artifacts, lineage
+from . import alerts, artifacts, lineage
 from .cli import _project_identity
 from .jobspec import Job, JobSpecError, load_job_spec
-from .orchestrators.airflow import AirflowAdapter, find_run, list_run_steps, list_runs
+from .orchestrators.airflow import (
+    JOB_RETRIES_DEFAULT,
+    JOB_RETRIES_ENV,
+    AirflowAdapter,
+    find_run,
+    list_run_steps,
+    list_runs,
+)
 from .snapshot import (
     ARTIFACTS_MOUNT,
     FRESHNESS_FILE,
@@ -94,6 +101,10 @@ def job_payload(job: Job) -> Json:
         "name": job.name,
         "schedule": job.schedule,
         "dbt_args": job.dbt_args(),
+        # target + defer feed the environments matrix (design D4 joins them
+        # from this payload instead of a second endpoint).
+        "target": job.target,
+        "defer": job.defer,
         "freshness": job.freshness,
         "docs_refresh": job.docs_refresh,
         "apply": job.apply,
@@ -361,6 +372,38 @@ def _catalog(mount: Path) -> tuple[int, Json]:
     return 200, payload
 
 
+def _environments() -> tuple[int, Json]:
+    """``GET /api/environments`` — inventory + prod bootstrap + context.
+
+    Inventory from the artifact store (design D1); the prod status is
+    derived from it, never stored (D2); context fields are what this
+    service actually knows (D3).
+    """
+    project = _project_identity(Path(os.environ.get(PROJECT_DIR_ENV, ".")))
+    root = artifacts.artifacts_root()
+    environments = [
+        {
+            "key": key,
+            "has_manifest": has_manifest,
+            "has_catalog": has_catalog,
+            "last_written": last_written.isoformat() if last_written else None,
+        }
+        for key, has_manifest, has_catalog, last_written in artifacts.list_environments(root, project)
+    ]
+    prod = next((env for env in environments if env["key"] == "prod"), {})
+    seeded = bool(prod.get("has_manifest"))
+    return 200, {
+        "environments": environments,
+        "prod": {"seeded": seeded, "last_written": prod.get("last_written") if seeded else None},
+        "context": {
+            "artifacts_root": root,
+            "s3": artifacts.is_s3_uri(root),
+            "dev_environment": artifacts.dev_environment(),
+            "job_retries": int(os.environ.get(JOB_RETRIES_ENV, str(JOB_RETRIES_DEFAULT))),
+        },
+    }
+
+
 def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tuple[int, Json]:
     parts = urlsplit(target)
     path = parts.path
@@ -386,6 +429,30 @@ def _route(method: str, target: str, jobs_file: Path | None, mount: Path) -> tup
     if path == "/api/catalog":
         _require_method(method, "GET", path)
         return _catalog(mount)
+
+    if path == "/api/environments":
+        # Environment settings (add-environment-settings, design D1/D2/D3).
+        _require_method(method, "GET", path)
+        return _environments()
+
+    if path == "/api/alerts/channels":
+        # Notification settings (add-notification-settings, design D3):
+        # presence booleans only — no env value ever serializes.
+        _require_method(method, "GET", path)
+        return 200, alerts.configured_channels()
+
+    if path == "/api/alerts/test":
+        # Design D2: synchronous per-channel outcomes; unconfigured is a
+        # dedicated envelope code and nothing is sent.
+        _require_method(method, "POST", path)
+        if not alerts.channels_configured():
+            raise ApiError(
+                400,
+                "unconfigured",
+                f"no alert channel is configured: set {alerts.SLACK_WEBHOOK_ENV} "
+                f"and/or {alerts.SMTP_HOST_ENV}",
+            )
+        return 200, alerts.send_test()
 
     if segments[:2] == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
         _require_method(method, "POST", path)
@@ -430,6 +497,9 @@ def route_request(
     except JobSpecError as exc:
         log.warning("job spec unavailable: %s", exc)
         return _error(500, "internal_error", f"job spec unavailable: {exc}")
+    except artifacts.ArtifactStoreError as exc:
+        log.warning("artifact store unavailable: %s", exc)
+        return _error(500, "internal_error", str(exc))
     except urllib.error.HTTPError as exc:
         log.warning("airflow API error: %s", exc)
         return _error(502, "upstream_error", f"airflow API returned HTTP {exc.code}")

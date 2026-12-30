@@ -104,6 +104,7 @@ pipelines/reference-ci.sh
 | `AIRFLOW__SMTP__SMTP_USER` | — | SMTP username |
 | `AIRFLOW__SMTP__SMTP_PASSWORD` | — | SMTP password |
 | `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | From address for Airflow-sent email |
+| `AIRFLOW__SMTP__SMTP_STARTTLS` | `true` | set `false` to skip STARTTLS on the notification test send's SMTP connection ([alerting.md](alerting.md)) |
 | `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` Airflow REST API user (created at container start) |
 | `AIRFLOW_BASE_URL` | `http://localhost:8080/airflow` | Airflow REST API base URL used by the orchestrator adapter |
 

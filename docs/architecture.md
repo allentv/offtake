@@ -218,7 +218,7 @@ Cloud-migration importers later.
 | `OFFTAKE_TARGET` | — | CLI `--target` default |
 | `OFFTAKE_PROFILES_DIR` | project dir | CLI `--profiles-dir` default |
 | `OFFTAKE_STATE_DIR` | `<artifacts>/<dbt-project-name>/prod` | CLI `--state-dir` default |
-| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` (compose sets `s3://offtake-artifacts`) | artifact store root: path **or** `s3://bucket/prefix` |
+| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` (compose: `s3://offtake-artifacts` on `airflow`/`runner`, `/workspace/artifacts` on `ui-api`) | artifact store root: path **or** `s3://bucket/prefix` |
 | `AWS_ENDPOINT_URL` | — | boto3 endpoint (compose sets `http://rustfs:9000`) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | store credentials (compose defaults: `offtake` / `offtake-secret`) |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile (its parent dir is the warehouse root for dev files) |
@@ -226,9 +226,10 @@ Cloud-migration importers later.
 | `OFFTAKE_DEV_PATH` / `OFFTAKE_DEV_SCHEMA` | — | derived from `OFFTAKE_DEV_USER` by the CLI before dbt runs; read by the sample `profiles.yml` (`env_var` chain) |
 | `OFFTAKE_JOB_RETRIES` | `1` | DAG task retries (alert fires on the final attempt only) |
 | `OFFTAKE_APPLY_POOL_SLOTS` | `1` | slots for the `offtake_prod_apply` pool (compose sets it on the `airflow` service; `1` = one prod write at a time) |
-| `OFFTAKE_SLACK_WEBHOOK_URL` | — | Slack alert webhook — [alerting.md](alerting.md) |
-| `OFFTAKE_ALERT_EMAIL` | — | alert email recipient (Airflow native SMTP) |
-| `AIRFLOW__SMTP__SMTP_HOST` / `AIRFLOW__SMTP__SMTP_PORT` / `AIRFLOW__SMTP__SMTP_USER` / `AIRFLOW__SMTP__SMTP_PASSWORD` / `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | Airflow's native SMTP, used for alert email |
+| `OFFTAKE_SLACK_WEBHOOK_URL` | — | Slack alert webhook — [alerting.md](alerting.md); also read by `ui-api` for channel status and test sends |
+| `OFFTAKE_ALERT_EMAIL` | — | alert email recipient (Airflow native SMTP; `ui-api` also uses it as the test send's recipient) |
+| `AIRFLOW__SMTP__SMTP_HOST` / `AIRFLOW__SMTP__SMTP_PORT` / `AIRFLOW__SMTP__SMTP_USER` / `AIRFLOW__SMTP__SMTP_PASSWORD` / `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | Airflow's native SMTP, used for alert email and by `ui-api`'s notification test send |
+| `AIRFLOW__SMTP__SMTP_STARTTLS` | `true` | `false` disables STARTTLS on `ui-api`'s notification test send (compose passes it to `ui-api` only) |
 | `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` API user, created at container start |
 | `AIRFLOW_BASE_URL` | `http://localhost:8080/airflow` | orchestrator adapter's REST API base URL |
 

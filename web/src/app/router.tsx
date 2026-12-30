@@ -7,6 +7,8 @@ import { jobDetailRoutes } from "../features/jobs/routes";
 import { lineageRoutes } from "../features/lineage/routes";
 import RunsList from "../features/runs/RunsList";
 import { runDetailRoutes } from "../features/runs/routes";
+import { environmentSettingsRoutes } from "../features/settings/environments/routes";
+import { notificationSettingsRoutes } from "../features/settings/notifications/routes";
 
 /**
  * URL-per-screen routes (app-shell spec): deep links and refresh preserve
@@ -39,6 +41,8 @@ export const routes: RouteObject[] = [
       },
       ...lineageRoutes,
       ...catalogRoutes,
+      ...notificationSettingsRoutes,
+      ...environmentSettingsRoutes,
     ],
   },
 ];

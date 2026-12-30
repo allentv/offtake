@@ -145,6 +145,48 @@ describe("app shell", () => {
     expect(document.title).toBe("Jobs · Offtake");
   });
 
+  it("offers both settings entries with active states from a deep link", async () => {
+    stubFetch({ "/api/alerts/channels": { slack: true, email: false } });
+    renderAt("/settings/notifications");
+
+    expect(await screen.findByText("What fires")).toBeInTheDocument();
+    // Both breakpoint copies render each entry; only the current one is marked.
+    for (const link of screen.getAllByRole("link", { name: "Notification settings" })) {
+      expect(link).toHaveAttribute("aria-current", "page");
+    }
+    for (const link of screen.getAllByRole("link", { name: "Environment settings" })) {
+      expect(link).not.toHaveAttribute("aria-current");
+    }
+    expect(within(sidebarNav()).getByText("Settings")).toHaveAttribute("data-current-area", "true");
+    const breadcrumb = screen.getByRole("navigation", { name: "Breadcrumb" });
+    expect(within(breadcrumb).getByText("Settings")).toBeInTheDocument();
+    expect(within(breadcrumb).getByText("Notification settings")).toBeInTheDocument();
+  });
+
+  it("reaches Notification settings from the nav on any screen", async () => {
+    const user = userEvent.setup();
+    stubFetch({ "/api/runs": { runs: [] }, "/api/alerts/channels": { slack: true, email: false } });
+    renderAt("/runs");
+
+    expect(await screen.findByText("No runs yet")).toBeInTheDocument();
+    expect(within(sidebarNav()).getByText("Settings")).toHaveAttribute(
+      "data-current-area",
+      "false",
+    );
+
+    await user.click(within(topNav()).getByRole("link", { name: "Notification settings" }));
+
+    expect(await screen.findByText("What fires")).toBeInTheDocument();
+    expect(within(sidebarNav()).getByText("Settings")).toHaveAttribute(
+      "data-current-area",
+      "true",
+    );
+    expect(within(sidebarNav()).getByText("Orchestration")).toHaveAttribute(
+      "data-current-area",
+      "false",
+    );
+  });
+
   it("offers a skip link as the first tab stop, targeting the main landmark", async () => {
     const user = userEvent.setup();
     stubFetch({ "/api/jobs": { jobs: [] } });

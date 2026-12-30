@@ -24,6 +24,13 @@ const DATA_SOURCES: NavItem = { to: "/data-sources", label: "Data sources" };
 const LINEAGE: NavItem = { to: "/lineage", label: "Lineage" };
 const CATALOG: NavItem = { to: "/catalog", label: "Catalog" };
 
+// Settings is its own top-level area, last in the nav (settings-nav D1):
+// it describes the deployment, not data assets.
+const SETTINGS_ITEMS: NavItem[] = [
+  { to: "/settings/notifications", label: "Notification settings" },
+  { to: "/settings/environments", label: "Environment settings" },
+];
+
 function navLinkClass({ isActive }: { isActive: boolean }): string {
   // The active tint is accent/10 over white (#e9effd), where accent text
   // measures 4.49:1 (below AA); blue-700 on the same tint is 5.82:1.
@@ -54,6 +61,11 @@ export default function App() {
     pathname === LINEAGE.to ||
     pathname === CATALOG.to ||
     pathname.startsWith(`${CATALOG.to}/`);
+  // Both settings screens keep the Settings area lit (app-shell spec:
+  // nav marks the current area).
+  const settingsActive = SETTINGS_ITEMS.some(
+    (item) => pathname === item.to || pathname.startsWith(`${item.to}/`),
+  );
   // The deepest matched crumb names the page: the area for lists, the record
   // for detail screens; an unmatched path falls back to the brand alone.
   const pageTitle = crumbs[crumbs.length - 1]?.label;
@@ -102,6 +114,21 @@ export default function App() {
               {CATALOG.label}
             </NavLink>
           </div>
+          <div>
+            <div
+              className={`px-2 pb-1 text-xs font-semibold uppercase tracking-wide ${
+                settingsActive ? "text-accent" : "text-muted"
+              }`}
+              data-current-area={settingsActive ? "true" : "false"}
+            >
+              Settings
+            </div>
+            {SETTINGS_ITEMS.map((item) => (
+              <NavLink key={item.to} to={item.to} className={navLinkClass}>
+                {item.label}
+              </NavLink>
+            ))}
+          </div>
           <div className="border-t border-border pt-3">
             {/* Docs are served by the proxy, not a route: a plain anchor
                 keeps the full page load. */}
@@ -139,6 +166,11 @@ export default function App() {
             <NavLink to={CATALOG.to} className={navLinkClass}>
               {CATALOG.label}
             </NavLink>
+            {SETTINGS_ITEMS.map((item) => (
+              <NavLink key={item.to} to={item.to} className={navLinkClass}>
+                {item.label}
+              </NavLink>
+            ))}
             {/* Docs are served by the proxy, not a route: a plain anchor
                 keeps the full page load. */}
             <a

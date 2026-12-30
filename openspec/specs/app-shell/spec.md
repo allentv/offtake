@@ -12,10 +12,11 @@ analytics engineer can transfer muscle memory from dbt Cloud unchanged.
 ### Requirement: Persistent navigation exposes every area
 
 The UI SHALL present a persistent left navigation, visible on every screen,
-linking the top-level areas (Orchestration → Jobs, Orchestration → Runs,
-Data sources → Freshness, Data sources → Lineage, Data sources → Catalog),
-and SHALL indicate the current location with both a highlighted nav entry
-and a breadcrumb following the area → list → detail hierarchy.
+linking the top-level areas (Orchestration → Jobs, Runs, Data sources →
+Freshness, Data sources → Lineage, Data sources → Catalog, Settings →
+Notification settings, Environment settings), and SHALL indicate the
+current location with both a highlighted nav entry and a breadcrumb
+following the area → list → detail hierarchy.
 
 #### Scenario: Navigate between areas from any screen
 
@@ -43,6 +44,13 @@ and a breadcrumb following the area → list → detail hierarchy.
   navigation from any screen
 - **THEN** the catalog screen is displayed
 - AND the nav marks Data sources as the current area
+
+#### Scenario: Settings reachable from the nav on any screen
+
+- **WHEN** a user selects Notification settings under Settings in the left
+  navigation from any screen
+- **THEN** the notification settings screen is displayed
+- AND the nav marks Settings as the current area
 
 ### Requirement: Run states use dbt Cloud's status vocabulary
 

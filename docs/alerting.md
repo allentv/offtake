@@ -19,11 +19,32 @@ configured. Environment variables and defaults: [install.md](install.md#environm
 | Channel | Configuration |
 |---|---|
 | Slack | `OFFTAKE_SLACK_WEBHOOK_URL` — JSON payload with job name, run id, outcome, and log link |
-| Email | Airflow's native SMTP: `AIRFLOW__SMTP__SMTP_HOST`, `AIRFLOW__SMTP__SMTP_PORT`, `AIRFLOW__SMTP__SMTP_USER`, `AIRFLOW__SMTP__SMTP_PASSWORD`, `AIRFLOW__SMTP__SMTP_MAIL_FROM`, with `OFFTAKE_ALERT_EMAIL` as the recipient address |
+| Email | Airflow's native SMTP: `AIRFLOW__SMTP__SMTP_HOST`, `AIRFLOW__SMTP__SMTP_PORT`, `AIRFLOW__SMTP__SMTP_USER`, `AIRFLOW__SMTP__SMTP_PASSWORD`, `AIRFLOW__SMTP__SMTP_MAIL_FROM`, with `OFFTAKE_ALERT_EMAIL` as the recipient address; `AIRFLOW__SMTP__SMTP_STARTTLS=false` skips STARTTLS on the test send's SMTP connection (default: enabled) |
 
 Both channels can be configured at once; each configured channel gets the
 notification. A configured SMTP host counts as a configured channel even
 without a Slack webhook.
+
+## Notification settings and test sends
+
+The control plane's **Notification settings** screen
+(`/settings/notifications`) answers "is my paging wired up?" before an
+incident:
+
+- It shows whether each channel is configured — presence only; secrets
+  (webhook URL, password, address) never leave the server — and flags an
+  unconfigured setup with an explicit banner that failed runs will be
+  silent.
+- **Send test notification** delivers a test message through every
+  configured channel and reports the outcome per channel: a channel that
+  rejects the message shows its failure while the others still send. With
+  nothing configured the request is refused with the `unconfigured` error
+  envelope and nothing is sent.
+
+Channel status and test sends run in the `ui-api` service, which reads the
+same environment variables as the run path (compose passes them through).
+Run-path email stays Airflow-native; the test send's email talks to the
+same SMTP settings directly, because there is no run to hang it on.
 
 ## When no channel is configured
 

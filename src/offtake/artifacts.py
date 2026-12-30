@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 
 from offtake.profiles import DEV_USER_ENV, sanitize_identifier
@@ -189,6 +190,94 @@ def upload_artifacts(target_dir: Path, uri: str) -> list[str]:
             raise ArtifactStoreError(f"cannot write s3://{bucket}/{key}: {e}") from e
         written.append(f"s3://{bucket}/{key}")
     return written
+
+
+# --- environment inventory (settings screen, design D1) --------------------
+
+
+def list_environments(root: str, project: str) -> list[tuple[str, bool, bool, datetime | None]]:
+    """Enumerate every environment key under ``<root>/<project>/`` (D7).
+
+    Returns ``(key, has_manifest, has_catalog, last_written)`` per
+    environment, sorted by key — the store is the source of truth, not a
+    hardcoded ``prod`` + ``dev-*`` guess (design D1). Filesystem roots scan
+    the directory tree; ``s3://`` roots issue one listing over the project
+    prefix plus one per environment prefix for artifact presence and
+    ``LastModified``. Store failures raise :class:`ArtifactStoreError`.
+    """
+    if is_s3_uri(root):
+        return _list_s3_environments(root, project)
+    return _list_fs_environments(root, project)
+
+
+def _list_fs_environments(root: str, project: str) -> list[tuple[str, bool, bool, datetime | None]]:
+    project_dir = Path(root) / project
+    try:
+        with os.scandir(project_dir) as entries:
+            env_dirs = sorted(
+                entry.path for entry in entries if entry.is_dir() and not entry.name.startswith(".")
+            )
+    except FileNotFoundError:
+        return []  # fresh store: no builds have run yet
+    except NotADirectoryError as e:
+        raise ArtifactStoreError(f"{project_dir} is not a directory") from e
+    except OSError as e:
+        raise ArtifactStoreError(f"cannot read {project_dir}: {e}") from e
+
+    environments: list[tuple[str, bool, bool, datetime | None]] = []
+    for env_dir in env_dirs:
+        has_manifest = has_catalog = False
+        newest: float | None = None
+        try:
+            with os.scandir(env_dir) as entries:
+                for entry in entries:
+                    if not entry.is_file():
+                        continue
+                    if entry.name == "manifest.json":
+                        has_manifest = True
+                    elif entry.name == "catalog.json":
+                        has_catalog = True
+                    mtime = entry.stat().st_mtime
+                    newest = mtime if newest is None or mtime > newest else newest
+        except OSError as e:
+            raise ArtifactStoreError(f"cannot read {env_dir}: {e}") from e
+        last_written = datetime.fromtimestamp(newest, tz=UTC) if newest is not None else None
+        environments.append((Path(env_dir).name, has_manifest, has_catalog, last_written))
+    return environments
+
+
+def _s3_list(client, bucket: str, prefix: str, delimiter: str | None = None) -> dict:
+    """One ``list_objects_v2`` page, failures mapped to ArtifactStoreError."""
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    kwargs: dict[str, str] = {"Bucket": bucket, "Prefix": prefix}
+    if delimiter:
+        kwargs["Delimiter"] = delimiter
+    try:
+        return client.list_objects_v2(**kwargs)
+    except ClientError as e:
+        raise ArtifactStoreError(f"cannot list s3://{bucket}/{prefix}: {e}") from e
+    except BotoCoreError as e:
+        raise ArtifactStoreError(f"cannot reach object store for s3://{bucket}/{prefix}: {e}") from e
+
+
+def _list_s3_environments(root: str, project: str) -> list[tuple[str, bool, bool, datetime | None]]:
+    bucket, prefix = s3_split(root)
+    base = f"{prefix.rstrip('/')}/{project}/" if prefix else f"{project}/"
+    client = _s3_client()
+    listing = _s3_list(client, bucket, base, delimiter="/")
+    env_prefixes = sorted(cp["Prefix"] for cp in listing.get("CommonPrefixes", []))
+
+    environments: list[tuple[str, bool, bool, datetime | None]] = []
+    for env_prefix in env_prefixes:
+        objects = _s3_list(client, bucket, env_prefix).get("Contents", [])
+        has_manifest = any(obj["Key"] == f"{env_prefix}manifest.json" for obj in objects)
+        has_catalog = any(obj["Key"] == f"{env_prefix}catalog.json" for obj in objects)
+        modified = [obj["LastModified"] for obj in objects if "LastModified" in obj]
+        last_written = max(modified) if modified else None
+        key = env_prefix[len(base) :].rstrip("/")
+        environments.append((key, has_manifest, has_catalog, last_written))
+    return environments
 
 
 # --- state bootstrap (seed-state) ------------------------------------------
