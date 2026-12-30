@@ -1,0 +1,136 @@
+# offtake-ci — a COPYABLE TEMPLATE, not a published action.
+#
+# Copy this directory into your repository as .github/actions/offtake-ci/
+# and reference it from a workflow with `uses: ./.github/actions/offtake-ci`.
+# Nothing here is imported or registered server-side (docs/ci.md).
+#
+# Example workflow (.github/workflows/offtake-ci.yml):
+#
+#   name: offtake-ci
+#   on:
+#     pull_request:
+#       types: [opened, synchronize, reopened, closed]
+#   jobs:
+#     ci:
+#       if: github.event.action != 'closed'
+#       runs-on: ubuntu-latest
+#       steps:
+#         - uses: actions/checkout@v4
+#         - uses: ./.github/actions/offtake-ci
+#           with:
+#             pr: ${{ github.event.pull_request.number }}
+#             token: ${{ secrets.OFFTAKE_TOKEN }}
+#             # execution: delegated   # or local; omit to keep the auto default
+#     cleanup:                          # checklist (c): PR-close cleanup
+#       if: github.event.action == 'closed'
+#       runs-on: ubuntu-latest
+#       steps:
+#         - uses: actions/checkout@v4
+#         - run: offtake ci cleanup --pr ${{ github.event.pull_request.number }}
+#
+# Conforming-wrapper checklist (docs/ci.md): (a) PR identity -> --pr;
+# (b) exit codes 0/1/2 gate the job unchanged, exit 2 annotated as a config
+# error; (c) PR close -> `offtake ci cleanup` (example above); (d) cancel
+# through GitHub's own controls (e.g. workflow `concurrency`) — Offtake
+# defines no cancellation; (e) OFFTAKE_TOKEN + api-url from secrets;
+# (f) --execution explicit via the input, or the auto default.
+name: Offtake CI
+description: Offtake CI contract for one PR — ci run gates the job, ci report comments the verdict
+
+inputs:
+  pr:
+    description: Pull request number (checklist a — passed to --pr)
+    required: true
+  execution:
+    description: Execution mode local | delegated | auto (checklist f — --execution)
+    required: false
+    default: auto
+  project:
+    description: dbt project directory (passed to --project)
+    required: false
+    default: .
+  api-url:
+    description: Stack ui-api base URL (passed to --api-url)
+    required: false
+    default: http://localhost:8080
+  token:
+    description: OFFTAKE_TOKEN from the CI secret store (checklist e); needed for auto/delegated
+    required: false
+    default: ""
+  skip-lint:
+    description: Skip the dbt lint step (passed to --skip-lint)
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: offtake ci run
+      shell: bash
+      env:
+        OFFTAKE_TOKEN: ${{ inputs.token }}
+      run: |
+        # The CLI's exit codes ARE the pipeline result (0 pass · 1 dbt failure
+        # · 2 configuration error) — propagate them unchanged; annotate exit 2
+        # so it reads as a configuration error, not a test failure.
+        set +e
+        LINT=()
+        if [ "${{ inputs.skip-lint }}" = "true" ]; then LINT=(--skip-lint); fi
+        offtake ci run --pr "${{ inputs.pr }}" \
+          --execution "${{ inputs.execution }}" \
+          --project "${{ inputs.project }}" \
+          --api-url "${{ inputs.api-url }}" \
+          "${LINT[@]}"
+        rc=$?
+        if [ "$rc" -eq 2 ]; then
+          echo "::error::offtake ci run: configuration error (exit 2) — not a test failure"
+        fi
+        exit "$rc"
+
+    - name: offtake ci report
+      if: ${{ always() }}
+      shell: bash
+      env:
+        OFFTAKE_TOKEN: ${{ inputs.token }}
+      run: |
+        # Chained through target/ci-run.json when the run was delegated;
+        # local runs never write it, so fall back to the workspace artifacts.
+        # The report is best-effort: a failure warns and skips the comment —
+        # the run step above already recorded the pipeline verdict.
+        set +e
+        target="${{ inputs.project }}/target"
+        if [ -f "$target/ci-run.json" ]; then
+          offtake ci report --run "$(jq -r .run_id "$target/ci-run.json")" \
+            --project "${{ inputs.project }}" \
+            --api-url "${{ inputs.api-url }}" --format markdown > "$target/ci-report.md"
+        elif [ -f "$target/run_results.json" ]; then
+          offtake ci report --from "$target" --pr "${{ inputs.pr }}" \
+            --project "${{ inputs.project }}" --format markdown > "$target/ci-report.md"
+        else
+          echo "::warning::offtake ci report: no run artifacts under $target — skipping report"
+          exit 0
+        fi
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+          echo "::warning::offtake ci report exited $rc — skipping report"
+          rm -f "$target/ci-report.md"
+        fi
+        exit 0
+
+    - name: PR comment
+      if: ${{ always() && github.event_name == 'pull_request' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        # Best-effort: fork PRs get a read-only token, so a failed comment
+        # warns instead of failing the job — the run step recorded the verdict.
+        target="${{ inputs.project }}/target"
+        if [ ! -s "$target/ci-report.md" ]; then
+          echo "no report to comment"
+          exit 0
+        fi
+        if ! gh pr comment "${{ inputs.pr }}" --body-file "$target/ci-report.md"; then
+          echo "::warning::could not post the PR comment (fork PRs hold a read-only token)"
+        fi
+        exit 0
