@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import alerts, artifacts, auth, lineage, oidc
+from . import alerts, artifacts, auth, lineage, oidc, rbac
 from .cli import _project_identity
 from .jobspec import Job, JobSpecError, load_job_spec
 from .orchestrators.airflow import (
@@ -216,11 +216,17 @@ def _json_body(body: bytes | None) -> Json:
 
 
 def _session(cookie: str | None) -> tuple[int, Json]:
-    """``GET /api/auth/session`` — identity seam (add-login D7)."""
+    """``GET /api/auth/session`` — identity seam (add-login D7) + live roles (add-rbac D8).
+
+    Roles are read through the same accessor the guard uses: fresh on every
+    call, never carried in the session itself.
+    """
     session = auth.session_from_cookie(cookie)
     if session is None:
         raise ApiError(401, "unauthorized", "not authenticated")
-    return 200, {"subject": session["subject"], "method": session["method"]}
+    subject = str(session["subject"])
+    role = rbac.role_of(subject)
+    return 200, {"subject": session["subject"], "method": session["method"], "roles": [role] if role else []}
 
 
 def _login(body: bytes | None, client: str | None) -> tuple[int, Json]:
@@ -251,15 +257,21 @@ def _logout(cookie: str | None) -> tuple[int, Json]:
     return 200, CookiePayload({"ok": True}, auth.clear_cookie())
 
 
-def _trigger_job(name: str, jobs_file: Path | None) -> tuple[int, Json]:
+def _trigger_job(name: str, jobs_file: Path | None, identity: rbac.Identity | None) -> tuple[int, Json]:
     """``POST /api/jobs/{name}/run`` — start a run, return its id (D3)."""
     spec = load_job_spec(jobs_file or default_jobs_file())
-    if all(candidate.name != name for candidate in spec.jobs):
+    job = next((candidate for candidate in spec.jobs if candidate.name == name), None)
+    if job is None:
         raise ApiError(404, "not_found", f"unknown job: {name!r}")
+    if job.apply:
+        # Apply refinement (add-rbac D2): the guard admits the trigger under
+        # run-dev; the loaded spec's own apply flag is the one thing the
+        # static table cannot know — it demands prod-apply (admin) here.
+        _require_permission(identity, "prod-apply", f"POST /api/jobs/{name}/run")
     return 200, {"run_id": AirflowAdapter().trigger(name)}
 
 
-def _rerun(run_id: str) -> tuple[int, Json]:
+def _rerun(run_id: str, jobs_file: Path | None, identity: rbac.Identity | None) -> tuple[int, Json]:
     """``POST /api/runs/{run_id}/rerun`` — re-trigger the run's own job."""
     run = find_run(run_id)
     if run is None:
@@ -267,6 +279,16 @@ def _rerun(run_id: str) -> tuple[int, Json]:
     job = run.get("dag_id")
     if not isinstance(job, str) or not job:
         raise ValueError(f"run {run_id!r} carries no dag_id")
+    # Apply refinement (add-rbac D2): rerunning an apply run demands
+    # prod-apply. A spec that cannot be read cannot prove the run is not an
+    # apply run — fail closed to the admin check instead of open.
+    try:
+        spec = load_job_spec(jobs_file or default_jobs_file())
+    except (JobSpecError, OSError):
+        spec = None
+    entry = next((candidate for candidate in spec.jobs if candidate.name == job), None) if spec else None
+    if spec is None or (entry is not None and entry.apply):
+        _require_permission(identity, "prod-apply", f"POST /api/runs/{run_id}/rerun")
     return 200, {"run_id": AirflowAdapter().trigger(job)}
 
 
@@ -470,6 +492,43 @@ def _environments() -> tuple[int, Json]:
     }
 
 
+def _actor(identity: rbac.Identity | None) -> str | None:
+    return identity.subject if identity is not None else None
+
+
+def _roles_list() -> tuple[int, Json]:
+    """``GET /api/roles`` — every assignment (add-rbac D6; admin-gated by the guard)."""
+    return 200, {"roles": [{"subject": subject, "role": role} for subject, role in rbac.assignments()]}
+
+
+def _roles_put(subject: str, body: bytes | None, identity: rbac.Identity | None) -> tuple[int, Json]:
+    """``PUT /api/roles/{subject}`` — set a role; 400 unknown role, 409 last admin."""
+    data = _json_body(body)
+    role = data.get("role")
+    if not isinstance(role, str):
+        raise ApiError(400, "bad_request", "role is required")
+    try:
+        old = rbac.set_role(subject, role)
+    except rbac.UnknownRole:
+        raise ApiError(400, "bad_request", f"unknown role: {role!r}") from None
+    except rbac.LastAdminConflict:
+        raise ApiError(409, "conflict", f"cannot demote {subject!r}: it is the only admin") from None
+    rbac.emit_auth_event("role.changed", actor=_actor(identity), target=subject, old=old, new=role)
+    return 200, {"subject": subject, "role": role, "previous": old}
+
+
+def _roles_delete(subject: str, identity: rbac.Identity | None) -> tuple[int, Json]:
+    """``DELETE /api/roles/{subject}`` — revoke; 409 when the last admin would go."""
+    try:
+        old = rbac.revoke_role(subject)
+    except rbac.LastAdminConflict:
+        raise ApiError(409, "conflict", f"cannot revoke {subject!r}: it is the only admin") from None
+    if old is None:
+        raise ApiError(404, "not_found", f"no role assigned to {subject!r}")
+    rbac.emit_auth_event("role.changed", actor=_actor(identity), target=subject, old=old, new=None)
+    return 200, {"subject": subject, "role": None, "previous": old}
+
+
 def _route(
     method: str,
     target: str,
@@ -479,6 +538,7 @@ def _route(
     cookie: str | None = None,
     body: bytes | None = None,
     client: str | None = None,
+    identity: rbac.Identity | None = None,
 ) -> tuple[int, Json]:
     parts = urlsplit(target)
     path = parts.path
@@ -566,13 +626,27 @@ def _route(
             )
         return 200, alerts.send_test()
 
+    if segments[:2] == ["api", "roles"]:
+        # add-rbac D6: list, assign, revoke — all admin-gated by the guard,
+        # method-gated here (405), last-admin/role-name rules in the store.
+        if len(segments) == 2:
+            _require_method(method, "GET", path)
+            return _roles_list()
+        if len(segments) == 3:
+            target = unquote(segments[2])
+            if method == "PUT":
+                return _roles_put(target, body, identity)
+            if method == "DELETE":
+                return _roles_delete(target, identity)
+            _require_method(method, "PUT", path)
+
     if segments[:2] == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
         _require_method(method, "POST", path)
-        return _trigger_job(unquote(segments[2]), jobs_file)
+        return _trigger_job(unquote(segments[2]), jobs_file, identity)
 
     if segments[:2] == ["api", "runs"] and len(segments) == 4 and segments[3] == "rerun":
         _require_method(method, "POST", path)
-        return _rerun(unquote(segments[2]))
+        return _rerun(unquote(segments[2]), jobs_file, identity)
 
     if segments[:2] == ["api", "runs"]:
         if len(segments) == 4 and segments[3] == "results":
@@ -603,6 +677,70 @@ def _route(
 # a 401 into a /login redirect.
 PUBLIC_PATHS = frozenset({"/api/health", "/api/version"})
 
+# add-rbac D1/D2: one authorization point, right after the 401 guard.
+# EXEMPT is returned only for the public paths above (never reached by the
+# guard — needs_session excludes exactly those); None means "undeclared"
+# and defaults to admin at the guard — the fail-closed rule for future
+# endpoints. Method mismatches on declared routes also read as None: the
+# 405 from _route is then admin-only, which costs nothing (no side effect).
+EXEMPT = "exempt"
+
+_READ_PATHS = frozenset({"/api/jobs", "/api/freshness", "/api/lineage", "/api/catalog"})
+_SETTINGS_PATHS = frozenset({"/api/environments", "/api/alerts/channels"})
+
+
+def declared_permission(method: str, path: str) -> str | None:
+    """Permission demanded by (method, path); EXEMPT for public routes; None = undeclared."""
+    if path in PUBLIC_PATHS or path.startswith("/api/auth/"):
+        return EXEMPT
+    segments = [segment for segment in path.split("/") if segment]
+    if segments[:2] == ["api", "roles"]:
+        return "roles"
+    if segments[:2] == ["api", "develop"] and method == "POST":
+        return "run-dev"  # add-develop-preview routes (spec: developer)
+    if segments[:2] == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
+        return "run-dev" if method == "POST" else None
+    if segments[:2] == ["api", "runs"] and len(segments) == 4 and segments[3] == "rerun":
+        return "run-dev" if method == "POST" else None
+    if method == "POST":
+        return "settings" if path == "/api/alerts/test" else None
+    if method != "GET":
+        return None
+    if segments[:2] == ["api", "runs"] or path in _READ_PATHS:
+        return "read"
+    if path in _SETTINGS_PATHS or path == "/api/alerts/test":
+        return "settings"
+    return None
+
+
+def _denial_message(identity: rbac.Identity | None, required: str) -> str:
+    if identity is None:
+        return f"no authenticated identity holds {required!r}"
+    role = rbac.role_of(identity.subject)
+    if role is None:
+        return f"no role is assigned to subject {identity.subject!r}"
+    if identity.kind == "machine":
+        return f"machine credential scopes for {identity.subject!r} do not grant {required!r}"
+    return f"subject {identity.subject!r} with role {role!r} lacks the {required!r} permission"
+
+
+def _require_permission(identity: rbac.Identity | None, required: str, route: str) -> None:
+    """Raise the 403 envelope unless the identity holds ``required`` (add-rbac D1).
+
+    The route guard and the apply refinement share this path so every
+    denial emits its audit event (D7) and no denial can skip the seam.
+    """
+    if identity is not None and required in rbac.effective_permissions(identity):
+        return
+    rbac.emit_auth_event(
+        "authorization.denied",
+        subject=_actor(identity),
+        permission=required,
+        route=route,
+        decision="deny",
+    )
+    raise ApiError(403, "forbidden", _denial_message(identity, required))
+
 
 def route_request(
     method: str,
@@ -613,13 +751,35 @@ def route_request(
     cookie: str | None = None,
     body: bytes | None = None,
     client: str | None = None,
+    identity: rbac.Identity | None = None,
 ) -> tuple[int, Json]:
-    """Route one request to its (status, JSON payload). No socket I/O."""
-    path = urlsplit(target).path
-    needs_session = path not in PUBLIC_PATHS and not path.startswith("/api/auth/")
-    if needs_session and auth.session_from_cookie(cookie) is None:
-        return _error(401, "unauthorized", "authentication required")
+    """Route one request to its (status, JSON payload). No socket I/O.
+
+    Order is fixed (add-rbac D1): establish identity (401), authorize it
+    against the route's declared permission (403), then dispatch. The
+    identity defaults to the session subject; ``identity=`` carries a
+    machine credential instead (seam for add-machine-credentials).
+    """
     try:
+        path = urlsplit(target).path
+    except ValueError:
+        # A malformed request-target (e.g. an unparseable authority) must
+        # still reach the guard: fall back to the raw target as a path, so
+        # it classifies as undeclared — admin — instead of crashing first.
+        path = target.partition("?")[0]
+    if identity is None:
+        session = auth.session_from_cookie(cookie)
+        if session is not None:
+            identity = rbac.Identity(subject=str(session["subject"]))
+    needs_session = path not in PUBLIC_PATHS and not path.startswith("/api/auth/")
+    try:
+        if needs_session and identity is None:
+            raise ApiError(401, "unauthorized", "authentication required")
+        if needs_session:
+            # needs_session excludes exactly the EXEMPT routes, so the
+            # declared permission here is a real one or None (→ admin).
+            required = declared_permission(method, path)
+            _require_permission(identity, "admin" if required is None else required, f"{method} {path}")
         return _route(
             method,
             target,
@@ -628,6 +788,7 @@ def route_request(
             cookie=cookie,
             body=body,
             client=client,
+            identity=identity,
         )
     except ApiError as exc:
         return exc.status, {"error": {"code": exc.code, "message": str(exc)}}
@@ -696,9 +857,16 @@ class ApiHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._dispatch("POST")
 
+    def do_PUT(self) -> None:
+        self._dispatch("PUT")
+
+    def do_DELETE(self) -> None:
+        self._dispatch("DELETE")
+
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    rbac.load()  # startup: read the role store, seed bootstrap admins once (add-rbac D4)
     jobs_file = default_jobs_file()
     server = ControlPlaneServer((HOST, PORT), jobs_file)
     log.info("listening on %s:%s (jobs file: %s)", HOST, PORT, jobs_file)

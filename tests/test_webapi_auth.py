@@ -97,7 +97,7 @@ def test_login_then_introspection_names_subject_and_method(password_account: Non
     cookie = cookie_of(payload)
     assert route_request("GET", "/api/auth/session", cookie=cookie) == (
         200,
-        {"subject": "dev", "method": "password"},
+        {"subject": "dev", "method": "password", "roles": []},  # add-rbac D8: no role assigned
     )
 
 
@@ -262,7 +262,7 @@ def test_oidc_round_trip_establishes_session(monkeypatch: pytest.MonkeyPatch) ->
     cookie = cookie_of(landing)
     assert route_request("GET", "/api/auth/session", cookie=cookie) == (
         200,
-        {"subject": "alice@example.com", "method": "oidc"},
+        {"subject": "alice@example.com", "method": "oidc", "roles": []},  # add-rbac D8
     )
 
 

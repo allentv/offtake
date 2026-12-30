@@ -41,3 +41,17 @@ def _authenticated_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
         "session_from_cookie",
         lambda cookie: {"subject": "test", "method": "password"},
     )
+
+
+@pytest.fixture(autouse=True)
+def _rbac_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Role tests exercise routing, not role administration: the real store
+    runs here against an isolated file, with bootstrap seeding the bypass
+    subject above so default tests hold admin. test_rbac_store.py and
+    test_webapi_rbac.py override this fixture to run their own posture."""
+    from offtake import rbac
+
+    monkeypatch.setenv(rbac.ROLES_FILE_ENV, str(tmp_path / "roles.json"))
+    monkeypatch.setenv(rbac.BOOTSTRAP_ADMINS_ENV, "test")
+    rbac.load()
+    rbac._SINKS.clear()
