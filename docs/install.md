@@ -31,6 +31,11 @@ docker compose up -d
 First boot initializes Airflow's metadata database (the `airflow-db` service)
 and can take a minute. Logs: `docker compose logs -f airflow`.
 
+Sign in to the control plane with the documented local-dev account
+**`offtake` / `offtake`** (compose default, verifier-only — override it
+before exposing the stack; both methods and every variable in
+[authentication.md](authentication.md)).
+
 Tear down: `docker compose down` (add `-v` to also drop the Airflow metadata
 volume).
 
@@ -106,10 +111,18 @@ pipelines/reference-ci.sh
 | `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | From address for Airflow-sent email |
 | `AIRFLOW__SMTP__SMTP_STARTTLS` | `true` | set `false` to skip STARTTLS on the notification test send's SMTP connection ([alerting.md](alerting.md)) |
 | `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` Airflow REST API user (created at container start) |
+| `OFFTAKE_AUTH_USERS` | — (compose defaults to the `offtake`/`offtake` dev verifier) | verifier lines for local password accounts, `user:pbkdf2_sha256$…` — never plaintext ([authentication.md](authentication.md)) |
+| `OFFTAKE_USERS_FILE` | — | file of the same verifier lines, merged with `OFFTAKE_AUTH_USERS` |
+| `OFFTAKE_SESSION_TTL` | `86400` | session lifetime in seconds |
+| `OFFTAKE_OIDC_ISSUER` / `OFFTAKE_OIDC_CLIENT_ID` | — | OIDC issuer and client id; both set enables single sign-on |
+| `OFFTAKE_OIDC_CLIENT_SECRET` | — | OIDC client secret, when the provider issues one |
+| `OFFTAKE_OIDC_SCOPES` | `openid profile email` | OIDC scopes |
+| `OFFTAKE_OIDC_REDIRECT_URI` | `http://localhost:8081/api/auth/oidc/callback` | registered OIDC callback; behind the proxy use `https://<host>/api/auth/oidc/callback` |
 | `AIRFLOW_BASE_URL` | `http://localhost:8080/airflow` | Airflow REST API base URL used by the orchestrator adapter |
 
 Alert channels and their behavior (including the unset case) are described in
-[alerting.md](alerting.md).
+[alerting.md](alerting.md); login methods, the dev default and session
+behavior in [authentication.md](authentication.md).
 
 ## Data on disk
 

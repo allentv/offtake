@@ -15,6 +15,7 @@ the two settings screens as siblings (Settings → screen crumbs).
 
 | Screen | Route | Served from |
 |---|---|---|
+| Login | `/login` | `GET /api/auth/methods` + `POST /api/auth/login` (outside the app shell — no nav, no breadcrumb; setup guidance when nothing is configured) |
 | Jobs list | `/jobs` | `GET /api/jobs` + last run from `GET /api/runs` |
 | Job detail | `/jobs/{name}` | job spec + `GET /api/runs?job={name}` |
 | Run history | `/runs` | `GET /api/runs` |
@@ -43,12 +44,20 @@ Caddy (`config/caddy/Caddyfile`) stays the single entrypoint on host port
 | `/docs/*`, `/docs` | generated docs under `volumes/docs/` |
 
 The API is JSON with a uniform error envelope
-(`{"error": {"code": "…", "message": "…"}}`; 404 route/job/run misses,
-500 job-spec failures, 502 an unreachable Airflow):
+(`{"error": {"code": "…", "message": "…"}}`; 401 without a session, 404
+route/job/run misses, 429 throttled logins, 500 job-spec failures, 502 an
+unreachable Airflow):
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/health` | liveness probe |
+| `GET /api/health` | liveness probe (public — no session needed) |
+| `GET /api/version` | stack version pin `{"dbt_version": <x.y.z>\|null}` (public like health — a pre-grant `offtake doctor` compares local dbt against it) |
+| `GET /api/auth/session` | current session `{subject, method}`; 401 envelope when signed out |
+| `GET /api/auth/methods` | which sign-in methods are configured → `{"password": bool, "oidc": bool}` (presence only, no config values) |
+| `POST /api/auth/login` | `{username, password}` → session cookie; 401 `invalid_credentials` (generic), 429 `throttled`, 400 `invalid_request` |
+| `POST /api/auth/logout` | revoke the session and clear the cookie |
+| `GET /api/auth/oidc/start` | 302 to the OIDC provider (PKCE); `?next=` where to land after sign-in |
+| `GET /api/auth/oidc/callback` | provider redirect → 302 into the app carrying the session cookie, or 302 to `/login?error=…` with no session |
 | `GET /api/jobs` | job specs parsed from `offtake.jobs.yml` |
 | `GET /api/runs[?job=name]` | run history, newest first (proxied from Airflow's REST API) |
 | `GET /api/runs/{run_id}` | one run |
@@ -101,6 +110,9 @@ Environment as compose sets it on `ui-api`:
 | `OFFTAKE_JOB_RETRIES` | `${OFFTAKE_JOB_RETRIES:-1}` | retry default displayed by the environments screen — the same override the DAGs read, so the screen never shows a different number than the orchestrator uses |
 | `OFFTAKE_ARTIFACTS_ROOT` | `/workspace/artifacts` | artifact store root the environments screen inventories — the bind-mount D7 store (code default `volumes/artifacts` resolves nowhere inside the container) |
 | `OFFTAKE_SLACK_WEBHOOK_URL` / `OFFTAKE_ALERT_EMAIL` / `AIRFLOW__SMTP__*` | `${…:-}` passthrough | alert channel presence and test sends — the same env vars `offtake.alerts` reads ([alerting.md](alerting.md)) |
+| `OFFTAKE_AUTH_USERS` | `${OFFTAKE_AUTH_USERS:-<dev verifier>}` | local password accounts as PBKDF2 verifier lines; the default is the documented `offtake`/`offtake` dev account ([authentication.md](authentication.md)) |
+| `OFFTAKE_USERS_FILE` / `OFFTAKE_SESSION_TTL` | `${…:-}` / `${…:-86400}` | verifier-line file (merged with the env lines); session TTL in seconds |
+| `OFFTAKE_OIDC_ISSUER` / `OFFTAKE_OIDC_CLIENT_ID` / `OFFTAKE_OIDC_CLIENT_SECRET` / `OFFTAKE_OIDC_SCOPES` / `OFFTAKE_OIDC_REDIRECT_URI` | `${…:-}` passthrough | OIDC single sign-on; empty = method not offered ([authentication.md](authentication.md)) |
 
 ## Local development
 
