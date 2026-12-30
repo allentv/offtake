@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "schemas/ci-report.schema.json",
+  "title": "Offtake CI report",
+  "description": "Stable report document emitted by `offtake ci report --format json`. Additive-only within a schema_version; breaking changes bump the version.",
+  "type": "object",
+  "required": ["schema_version", "project", "pr", "verdict", "results", "counts", "selection", "generated_at"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "enum": [1]
+    },
+    "project": {
+      "type": "string",
+      "description": "dbt project identity (dbt_project.yml name)"
+    },
+    "pr": {
+      "type": ["integer", "null"],
+      "description": "pull request number; null when the run was not a PR run"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["pass", "fail"],
+      "description": "fail iff any result status is fail or error"
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["unique_id", "status", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "unique_id": {"type": "string"},
+          "status": {"type": "string", "description": "dbt run_results status (success, fail, error, warn, skipped, …)"},
+          "message": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "required": ["total", "pass", "fail", "error", "warn", "skipped", "other"],
+      "additionalProperties": false,
+      "properties": {
+        "total": {"type": "integer", "minimum": 0},
+        "pass": {"type": "integer", "minimum": 0, "description": "success + pass statuses"},
+        "fail": {"type": "integer", "minimum": 0},
+        "error": {"type": "integer", "minimum": 0},
+        "warn": {"type": "integer", "minimum": 0},
+        "skipped": {"type": "integer", "minimum": 0},
+        "other": {"type": "integer", "minimum": 0, "description": "any status outside the named buckets"}
+      }
+    },
+    "selection": {
+      "type": ["object", "null"],
+      "description": "state selection recorded by the run; null when unrecorded",
+      "required": ["modified", "modified_downstream"],
+      "additionalProperties": false,
+      "properties": {
+        "modified": {"type": "array", "items": {"type": "string"}},
+        "modified_downstream": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "generated_at": {
+      "type": "string",
+      "description": "ISO 8601 UTC timestamp of report generation"
+    }
+  }
+}
