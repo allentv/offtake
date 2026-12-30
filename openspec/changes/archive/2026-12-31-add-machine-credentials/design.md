@@ -150,3 +150,49 @@ guard falls back to add-login's session-only behavior.
 ## Open Questions
 
 None.
+
+## Implementation notes (decisions pinned while implementing)
+
+These were implied by D1–D7 but not spelled out; recorded here for
+archive-time spec reconciliation.
+
+- **D3 realization — effective scopes are computed per route.** For a
+  bearer credential: `effective(route) = stored ∩ acceptable_scopes(route)`
+  (task 1.2 registry), and the route's `declared_permission` must be in the
+  subject's role permissions, resolved fresh per request via
+  `rbac.effective_permissions(rbac.Identity(subject))`. Role failures for
+  bearer requests surface as 403 `insufficient_scope` (spec-pinned), not
+  `forbidden`; role vocabulary never meets delta scopes directly.
+- **Vocabulary seam with add-rbac D5.** add-rbac assumed machine
+  `Identity.scopes` would carry permission-vocabulary values (`read`,
+  `run-dev`, …); this change's scopes (`ci:run`, `agent:*`, `artifacts:*`)
+  are a different vocabulary. Reconciliation: delta scopes live only in the
+  credential store and the route registry; `Identity.scopes` carries them
+  for identity/audit purposes; the bearer branch authorizes via the
+  per-route computation above and dispatches without `_require_permission`
+  (whose `scopes ∩ PERMISSIONS` would be ∅). The session path and every
+  add-rbac contract are untouched. The `authorization` main spec's
+  "machine scopes come from the permission vocabulary" wording needs
+  reconciliation at sync time (same class of seam as the add-login
+  "without a valid session" note in tasks.md).
+- **Apply refinement for machines (D1 extension).** The in-route
+  `prod-apply` refinement in `_trigger_job`/`_rerun` evaluates a machine
+  identity as `rbac.Identity(identity.subject)` (human kind → fresh role
+  permissions): the guard already admitted the route via scopes ∩ roles, so
+  the refinement's permission demand falls to the subject's roles —
+  otherwise delta scopes ∩ `PERMISSIONS` = ∅ would bar every machine from
+  triggering apply jobs. Denial stays `403 forbidden`.
+- **Registry entry semantics (D4).** `acceptable_scopes` returns
+  `frozenset()` for an explicit session-only mapping (settings, roles,
+  credential admin routes) and `None` for unmapped — both deny bearer with
+  `insufficient_scope`, but only `None` is the fail-closed gap the
+  completeness test (static scan of `_route`) guards against.
+- **Exchange responses (D6).** Validation failures → 401 `unauthorized`;
+  throttle mirrors `_login` exactly → 429 `throttled` with the
+  payload-independent key `(client, "workload-token")`; malformed/missing
+  token → 400 and does not count toward the cooldown. `aud` is enforced
+  only when `OFFTAKE_WORKLOAD_OIDC_AUDIENCE` is set (issuer-only config
+  must work per spec); `iss`/`exp`/`sub`/RS256 always enforced.
+- **No discovery/JWKS cache in `workload.py`** — deliberate deviation from
+  `oidc.py`'s cache: exchanges are rare (CI-frequency) and per-call fetch
+  keeps tests isolated.

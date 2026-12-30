@@ -108,12 +108,14 @@ or absent sessions as unauthenticated.
 
 Every API route other than health, the version pin (`GET /api/version`),
 and the authentication routes SHALL return the standard 401 error
-envelope without a valid session, and the SPA SHALL send unauthenticated
-deep links to the login screen rather than rendering protected content.
+envelope without a valid session or machine credential, and the SPA
+SHALL send unauthenticated deep links to the login screen rather than
+rendering protected content.
 
 #### Scenario: API without a session
 
-- **WHEN** a protected API route is requested without a session cookie
+- **WHEN** a protected API route is requested with no session cookie and
+  no `Authorization` header
 - **THEN** the standard error envelope with a 401 status is returned
 
 #### Scenario: Deep link while signed out
