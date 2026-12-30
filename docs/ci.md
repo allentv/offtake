@@ -18,6 +18,66 @@ map and the wiring guide.
 | Temporary schema **deleted on merge/close** | `offtake ci cleanup --pr <n>` |
 | Smart cancellation of stale runs | Configure at the CI level (e.g. cancel superseded pipeline runs on new pushes) — Offtake doesn't control this |
 | CI runs don't consume run slots | N/A — it's your infra |
+| CI job executes on vendor-controlled infrastructure | `--execution delegated` — the stack's own runner container runs dbt with **server-held** profiles and warehouse credentials |
+| A runner without warehouse/state access can't run the contract | `--execution delegated` needs only reach to `--api-url` (plus `OFFTAKE_TOKEN`); `--execution local` needs dbt + warehouse + state access |
+| Where the job runs is fixed by the platform | `--execution auto` (default): one bounded reachability probe of the stack picks the mode — never CI-vendor identity |
+
+## Execution modes — `--execution local|delegated|auto`
+
+`offtake ci run` and `offtake ci build` accept `--execution`; omitting the
+flag means `auto`. The mode never changes the meaning of any other
+argument, and the exit-code contract (0/1/2) is identical in every mode.
+
+| Mode | What happens | The invoking runner needs |
+|---|---|---|
+| `local` | The current behavior, verbatim: dbt runs on the invoking runner. **Never contacts the stack — not even a probe** | dbt, warehouse credentials, prod state access |
+| `delegated` | Packs the project (tar.gz, excluding `.git`, `target`, `logs`, `dbt_packages`, `dbt_modules`, `__pycache__`, `.venv`, `*.duckdb`), `POST /api/ci/runs`, polls `GET /api/ci/runs/{run_id}` to a terminal state, writes `target/ci-run.json`. **No fallback:** an unready stack or a failed create exits 2 with the failure printed | network reach to `--api-url` (+ `OFFTAKE_TOKEN` when the stack enforces auth); no dbt, no warehouse credentials |
+| `auto` (default) | One bounded probe decides: ready → `delegated`, otherwise `local` with one stderr line naming the deciding condition | either of the above |
+
+**The exact `auto` decision rule** — a single attempt of
+`GET {api-url}/api/ci/topology` with a 2-second timeout:
+
+- **`delegated`** iff the probe answers HTTP 200 with
+  `runner_available: true` **and** `warehouse_reachable: true`;
+- **`local`** otherwise — timeout, connection refused/unreachable, any
+  non-200, a malformed body or missing readiness fields, runner
+  unavailable (stale worker heartbeat), or warehouse unreachable — with
+  exactly one stderr line naming that deciding condition:
+
+```text
+offtake: auto -> local (runner unavailable)
+offtake: auto -> delegated (runner available and warehouse reachable)
+```
+
+The rule reads nothing but that response: CI-vendor environment variables
+(`GITHUB_ACTIONS`, `GITLAB_CI`, `JENKINS_URL`, …) never influence it, and
+the stack holds no per-vendor configuration of any kind. After `auto` has
+seen a ready stack, a create failure still exits 2 — there is no silent
+local fallback once the decision was made.
+
+Polling tolerates a bounded run of transient failures (3 consecutive →
+exit 2 with the failure printed); terminal states map to exits exactly like
+local runs (`passed` → 0, `failed` → 1, `error` → 2, taken from the API's
+`exit_code`). A delegated `ci build` needs a PR identity for the
+server-set schema: pass `--pr` or export `OFFTAKE_CI_SCHEMA`.
+
+**`target/ci-run.json` — written only in delegated mode.** After any
+terminal state is reached through the API, the CLI writes:
+
+```json
+{"v": 1, "run_id": "ci_0123456789abcdef01234567", "pr": 42, "command": "run", "status": "passed", "exit_code": 0}
+```
+
+- `v` — record contract version; `command` — `run` or `build`;
+- `run_id` — the id wrappers pass to `ci report --run`;
+- `status` — terminal `passed`/`failed`/`error`, `exit_code` 0/1/2.
+
+Local runs never write the file, so a wrapper chains the report through it:
+
+```bash
+offtake ci run --pr "$PR_NUMBER"
+offtake ci report --run $(jq -r .run_id target/ci-run.json) --format markdown
+```
 
 ## The PR run
 
@@ -50,6 +110,39 @@ offtake artifacts seed-state ... --force        # replace existing state
 
 After seeding, the next `ci build` runs
 `--select state:modified+ --defer --state <prod>` as usual.
+
+## Artifact transports — `--via store|api`
+
+CI state and run artifacts resolve one layout — `<root>/<project>/<env>/`
+(D7) — through one of two sanctioned transports. `--via` on
+`artifacts push`, `artifacts seed-state`, and the prod-state fetch inside
+`ci run`/`ci build` selects the transport (default: `store`); there is no
+env-var switch, so the choice is explicit and reviewable in pipeline YAML.
+Store-transport behavior is unchanged. An explicit `--state-dir` is a
+local path and takes precedence over `--via` for state resolution.
+
+| Path | Transport | Endpoint / location |
+|---|---|---|
+| `--via store` (default) | boto3 to the `s3://` root (`OFFTAKE_ARTIFACTS_ROOT`), or a filesystem root | `<root>/<project>/<env>/<name>` |
+| `--via api` — publish | `POST /api/artifacts/{project}/{env}/{name}` | persists under the same D7 layout; used by `artifacts push` and `artifacts seed-state` |
+| `--via api` — fetch | `GET /api/artifacts/{project}/{env}/{name}` | serves `manifest.json`, `run_results.json`, `catalog.json`; 404 envelope when absent |
+| `--via api` — CI state | `GET /api/artifacts/{project}/prod/manifest.json` | `ci run`/`ci build` download the prod manifest into a temp dir as their `--state` |
+
+Degradation and overwrite rules (API transport):
+
+- **state fetch 404** → exactly the missing-manifest degradation: the build
+  runs full with the existing warning;
+- **state fetch transport failure or any other status** → exit 2, and dbt
+  never runs;
+- **push** uploads `manifest.json` first (then `run_results.json` and
+  `catalog.json` when present); a manifest whose `metadata.project_name`
+  does not match the project is rejected with the error envelope and
+  nothing is written — the CLI prints the envelope message and exits 2, as
+  does any non-2xx or transport failure;
+- **seed-state** GETs first to keep the never-silently-replace rule:
+  exists without `--force` → exit 2 with nothing written; exists with
+  `--force` → replaced and the written location reported; absent → written
+  and reported; transport failure → exit 2.
 
 ## Blast radius (selection persistence)
 
@@ -189,11 +282,11 @@ issue/rotate/revoke takes effect **without restarting ui-api**.
 
 | Scope | What it opens |
 |---|---|
-| `ci:run` | trigger routes — `POST /api/jobs/{name}/run` |
+| `ci:run` | trigger routes — `POST /api/jobs/{name}/run`, `POST /api/ci/runs` (delegated CI create) |
 | `agent:write` | trigger routes (agent surfaces, as they land) |
-| `artifacts:read` | read routes — runs, artifacts, catalog |
+| `artifacts:read` | read routes — runs, artifacts, catalog, `GET /api/ci/topology` + `GET /api/ci/runs/{id}` (delegated status) |
 | `agent:read` | agent read routes (MCP facade, as it lands) |
-| `artifacts:write` | reserved — issueable, mapped to no route yet |
+| `artifacts:write` | artifact writes — `POST /api/artifacts/{project}/{env}/{name}` |
 
 The registry is fail-closed: a protected route with no registered scope
 admits no bearer credential (403 `insufficient_scope`), and an unknown
@@ -210,9 +303,11 @@ scope name on `issue` exits `2` and creates nothing.
 
 `OFFTAKE_TOKEN` is the **sole programmatic credential** for the ui-api.
 Machines authenticate with a bearer token (or a session cookie from
-`POST /api/auth/login`) and nothing else. The `offtake ci *` commands never
-call ui-api (design D7), so the pipeline itself needs no token — wire
-`OFFTAKE_TOKEN` only into steps that hit the API.
+`POST /api/auth/login`) and nothing else. The `--execution local` path
+never calls ui-api, but `auto`'s reachability probe and the `delegated`
+path do — when the stack enforces auth, wire `OFFTAKE_TOKEN` into the step
+that runs `offtake ci run|build` (and into any other step that hits the
+API directly).
 
 **1. Issue a credential** via the compose bootstrap (section above):
 
@@ -258,4 +353,159 @@ between ui-api and Airflow (env table:
 `pipelines/reference-ci.sh` runs the Cloud-replica flow when `PR_NUMBER` is
 set, and the plain prepare/build/docs contract otherwise. It exports
 `OFFTAKE_TOKEN` (from the CI secret store) for any extra step that calls
-the ui-api; the pipeline's own `offtake ci *` commands need no credential.
+the ui-api; the pipeline's own `offtake ci *` commands authenticate with it
+only when `auto`'s probe or a delegated run reaches the stack — never for
+`--execution local`. Export `OFFTAKE_EXECUTION` (`local`/`delegated`/`auto`)
+to pin the mode; unset, the CLI's `auto` default applies.
+
+## Reference wrappers — copy, don't import
+
+The reference bundle is **templates to copy**, not dependencies to import:
+there is nothing to publish for import, nothing to register, and every
+example below is plain pipeline YAML over the same `offtake ci *` contract.
+
+### GitHub Actions — composite template
+
+Copy `pipelines/github-actions/offtake-ci/` into your repository as
+`.github/actions/offtake-ci/` and reference it as
+`uses: ./.github/actions/offtake-ci`. It is a template, not a published
+action — the file's header comment carries a complete example workflow,
+including the PR-close cleanup job (checklist (c)):
+
+| input | drives | default |
+|---|---|---|
+| `pr` | `--pr` | required |
+| `execution` | `--execution` | `auto` |
+| `project` | `--project` | `.` |
+| `api-url` | `--api-url` | `http://localhost:8080` |
+| `token` | `OFFTAKE_TOKEN` in the step env | empty — wire your secret |
+| `skip-lint` | `--skip-lint` | `false` |
+
+Its steps gate exactly on the contract: `offtake ci run` propagates the
+CLI's exit code as the step's result (exit 2 is annotated distinctly as a
+configuration error), then `offtake ci report` renders the markdown —
+chaining `--run $(jq -r .run_id <project>/target/ci-run.json)` when the
+run was delegated, falling back to `--from <project>/target` when the
+local workspace already holds the artifacts — and a final best-effort
+step posts it with `gh pr comment --body-file` (tolerated to fail: fork
+PRs get a read-only token).
+
+### Buildkite — sketched `pipeline.yml`
+
+```yaml
+# offtake:buildkite-example — sketched Buildkite pipeline for docs/ci.md
+steps:
+  - label: "offtake ci run"
+    key: ci-run
+    command: |
+      offtake ci run --pr "$BUILDKITE_PULL_REQUEST" \
+        --project "${OFFTAKE_PROJECT_DIR:-.}" \
+        --api-url "$OFFTAKE_API_URL" \
+        --execution "${OFFTAKE_EXECUTION:-auto}"
+
+  - label: "offtake ci report"
+    key: ci-report
+    depends_on: ci-run
+    allow_dependency_failure: true
+    command: |
+      target="${OFFTAKE_PROJECT_DIR:-.}/target"
+      if [ -f "$target/ci-run.json" ]; then
+        offtake ci report --run "$(jq -r .run_id "$target/ci-run.json")" \
+          --api-url "$OFFTAKE_API_URL" --format markdown > "$target/ci-report.md"
+      elif [ -f "$target/run_results.json" ]; then
+        offtake ci report --from "$target" --format markdown > "$target/ci-report.md"
+      fi
+
+  - label: "PR comment"
+    depends_on: ci-report
+    allow_dependency_failure: true
+    command: |
+      target="${OFFTAKE_PROJECT_DIR:-.}/target"
+      if [ -n "$BUILDKITE_PULL_REQUEST" ] && [ -s "$target/ci-report.md" ]; then
+        # best-effort; Buildkite marks the step's own exit code either way
+        buildkite-agent annotate "$(cat "$target/ci-report.md")" --style info || true
+      fi
+```
+
+The run step's exit code **is** the pipeline's result: Buildkite fails the
+step on 1 and on 2 alike, and the log plus exit code distinguish a dbt
+failure from a configuration error (checklist (b)).
+
+## Conforming wrapper checklist
+
+A wrapper conforms to the Offtake CI contract when it:
+
+(a) maps the pipeline's PR identity to `--pr <n>`;
+(b) propagates the CLI's exit codes 0/1/2 unchanged as the pipeline's
+    result — an exit 2 surfaces as a configuration error, not a test failure;
+(c) wires PR-close cleanup to `offtake ci cleanup` or `POST /api/events`;
+(d) delegates cancellation to the CI-native mechanism — Offtake defines none;
+(e) supplies `OFFTAKE_TOKEN` and the stack endpoint from the CI's secret
+    store; and
+(f) passes `--execution` explicitly or leaves the `auto` default.
+
+### Self-hosted runner capability expectation
+
+What a runner needs depends only on the execution mode (see **Execution
+modes — `--execution …`** above):
+
+- **`local`** — dbt available, warehouse credentials, and prod-state
+  (artifact) access: the full contract runs where the code is checked out;
+- **`delegated`** — only network reach to the stack endpoint plus
+  `OFFTAKE_TOKEN`: no dbt, no warehouse credentials, no state access.
+
+### Anti-goal: vendor invisibility
+
+There is **no server-side CI adapter registry**, no registration step, no
+plugin API, and no per-vendor configuration surface: adapter selection
+lives entirely in the caller's pipeline YAML — the examples above are just
+YAML over the CLI. The API cannot tell which CI system called it, and
+must not try to.
+
+## CI report — `offtake ci report`
+
+`offtake ci report` turns a run's artifacts into the stable, machine-readable
+CI report — the sanctioned deep-integration surface for PR comments and any
+external tooling (Jenkins plugins and the like). Exactly one origin:
+
+- `--from <dir>` (default `target/`) — read `run_results.json` plus an
+  optional `selection.json` from a directory;
+- `--run <id>` — fetch both via `GET {api-url}/api/runs/{id}/artifacts/…`,
+  where the API base is `--api-url` (env `OFFTAKE_API_URL`, default
+  `http://localhost:8080`).
+
+**Schema.** `--format json` (the default) emits a document conforming to the
+committed JSON Schema `schemas/ci-report.schema.json` — additive-only within
+a `schema_version`, breaking changes bump the version. Fields:
+
+| field | type | meaning |
+| --- | --- | --- |
+| `schema_version` | integer | report contract version (`1` today) |
+| `project` | string | dbt project identity (`dbt_project.yml` name) |
+| `pr` | integer \| null | PR number; null when not a PR run (flag `--pr`, else derived from `OFFTAKE_CI_SCHEMA`) |
+| `verdict` | `pass` \| `fail` | `fail` iff any result status is `fail` or `error` |
+| `results[]` | array | one entry per node: `unique_id`, `status`, `message` (null when absent) |
+| `counts` | object | `total`, `pass`, `fail`, `error`, `warn`, `skipped`, `other` |
+| `selection` | object \| null | `modified` and `modified_downstream` unique-id arrays; null when unrecorded |
+| `generated_at` | string | ISO 8601 UTC timestamp of generation |
+
+**Exit contract.** The command exits 0 whenever it produces the report — a
+failed run still reports successfully — and 2 when an input is missing or
+unparseable, naming the offending input on stderr. `--format markdown`
+renders exactly the same data (verdict, counts, failing nodes, selection
+rows) and adds nothing to it.
+
+**Wrapper usage.** After a delegated run the CLI has written
+`target/ci-run.json`, so a wrapper chains the report through its run id:
+
+```bash
+offtake ci run --pr "$PR_NUMBER"
+offtake ci report --run $(jq -r .run_id target/ci-run.json) --format markdown
+```
+
+For a local run the artifacts are already in the workspace, so the default
+origin needs no flags:
+
+```bash
+offtake ci report --format json          # reads target/run_results.json (+ selection.json)
+```
