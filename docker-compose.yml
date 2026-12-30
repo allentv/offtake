@@ -111,7 +111,13 @@ services:
     build:
       context: . # repo root: Dockerfile copies pyproject.toml, LICENSE, src/
       dockerfile: runner/Dockerfile
-    profiles: ["runner"] # not started by default; `docker compose run runner <args>`
+    profiles: ["runner"] # not started by default; `docker compose --profile runner up -d runner`
+    # Delegated dispatch (add-ci-runner-topology D1): the default command runs
+    # the pull-based CI worker loop (claims queued runs off the artifacts
+    # mount). The entrypoint is `offtake` (same pattern as rustfs-init), so
+    # one-offs still work by overriding the command:
+    # `docker compose run runner <args>`.
+    command: ["ci", "worker"]
     working_dir: /workspace/project
     environment:
       # Object store (replaces the local bind mount as the artifact store;
@@ -121,6 +127,14 @@ services:
       AWS_ACCESS_KEY_ID: ${OFFTAKE_RUSTFS_ACCESS_KEY:-offtake}
       AWS_SECRET_ACCESS_KEY: ${OFFTAKE_RUSTFS_SECRET_KEY:-offtake-secret}
       OFFTAKE_DUCKDB_PATH: /workspace/warehouse/offtake.duckdb
+      # Stack-held dbt profiles (D4): the worker always passes
+      # `--profiles-dir` pointing here (the mounted sample project's dir), so
+      # an uploaded project's profiles.yml never authenticates to the warehouse.
+      OFFTAKE_PROFILES_DIR: /workspace/project
+      # Per-run worker workspaces (D1): unpacked source lives under
+      # <root>/<run_id> — container-local and ephemeral, so deliberately no
+      # host mount for it.
+      OFFTAKE_CI_WORKSPACE_ROOT: /workspace/ci-workspaces
     depends_on:
       rustfs:
         condition: service_started
@@ -193,9 +207,12 @@ services:
       AIRFLOW__SMTP__SMTP_STARTTLS: ${AIRFLOW__SMTP__SMTP_STARTTLS:-}
     volumes:
       - ./examples/sample_project:/workspace/project:ro
-      # Run snapshots (design D4) — read-only: results/artifacts/freshness
-      # endpoints serve from here.
-      - ./volumes/artifacts:/workspace/artifacts:ro
+      # Run snapshots (design D4) — results/artifacts/freshness endpoints
+      # serve from here, and CI run staging (add-ci-runner-topology D1/D2)
+      # writes runs/ci/<id>/{run.json,source.tar.gz} run records + status
+      # through this mount — hence read-write (the write surface is exactly
+      # the run/status directories).
+      - ./volumes/artifacts:/workspace/artifacts
       # RBAC role store (add-rbac D3) — writable: role mutations persist here.
       - ./volumes/state:/workspace/state
       # Credential store (add-machine-credentials D2) — writable: the

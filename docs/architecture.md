@@ -48,7 +48,7 @@ flowchart TB
 | `ui-api` | built from `runner/Dockerfile` (`python -m offtake.webapi`) | Control-plane JSON API for the UI: job specs, run-history proxy to Airflow, run snapshots (reads `offtake.jobs.yml` + `/workspace/artifacts`) | internal 8081 |
 | `airflow` | derived image (`airflow/Dockerfile`): `apache/airflow:2.10.5` + `dbt-oss` + offtake, LocalExecutor | Scheduling, manual triggers, run history; DAG tasks run dbt in-container; a fixed `offtake` REST API user (env-configured password, `OFFTAKE_AIRFLOW_API_PASSWORD`) is created at startup | internal |
 | `airflow-db` | postgres:16-alpine | Airflow metadata **only** — unrelated to dbt warehouse targets | internal |
-| `runner` | built from `runner/` (`dbt-oss` + offtake) | dbt execution for CI and manual runs — the CI entrypoint; DAG tasks do not use it (they run in `airflow`, D2) | — |
+| `runner` | built from `runner/` (`dbt-oss` + offtake) | CI execution worker: default command `offtake ci worker` runs the worker loop for delegated runs — a pull-based claim of queued CI runs off the shared artifacts mount, then `ci run`/`ci build` in a per-run workspace; manual one-offs still run dbt via `docker compose run runner <args>`. DAG tasks do not use it (they run in `airflow`, D2) | — |
 | `rustfs` | rustfs/rustfs | S3-compatible object store: artifact state (D7), bucket `offtake-artifacts` | 9000 API, 9001 console |
 | `rustfs-init` | runner image (`offtake artifacts ensure`) | Idempotent bucket bootstrap (`--profile tools`) | — |
 | warehouse | bind mount `volumes/warehouse` | DuckDB file (D5) | — |
@@ -57,8 +57,11 @@ Notes:
 
 - Postgres appears here solely as Airflow's metadata database. The *dbt*
   warehouse-target gap (no Postgres adapter in dbt v2, D6) is unaffected by it.
-- The runner service is not started by default (`profiles: ["runner"]`); it is
-  invoked via `docker compose run runner …` and by CI.
+- The runner service is not started by default (`profiles: ["runner"]`), so
+  default stacks stay local-mode (no worker → `auto` resolves to `local`);
+  enable it with `docker compose --profile runner up -d runner` to run the
+  CI worker loop for delegated runs. One-off commands override the default
+  worker command: `docker compose run runner <args>` — CI invokes it this way.
 - Image pins live in `docker-compose.yml` and `airflow/Dockerfile`. The pin
   itself is evaluated: **Airflow 2.10.5** is pinned and its derived image
   (dbt-oss + offtake) builds. Evaluating **Airflow 3.x** remains future work —
