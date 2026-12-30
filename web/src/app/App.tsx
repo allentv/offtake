@@ -1,5 +1,7 @@
 import { useEffect } from "react";
-import { Link, NavLink, Outlet, useLocation, useMatches } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useLoaderData, useMatches, useNavigate } from "react-router-dom";
+import { apiPost } from "./api";
+import type { Session } from "./session";
 
 type NavItem = { to: string; label: string };
 
@@ -42,6 +44,19 @@ function navLinkClass({ isActive }: { isActive: boolean }): string {
 export default function App() {
   const { pathname } = useLocation();
   const matches = useMatches();
+  // Loader data when guarded (production router); tests that render the
+  // shell without the guard see undefined and simply show no identity.
+  const session = useLoaderData() as Session | null | undefined;
+  const navigate = useNavigate();
+  const handleLogout = async () => {
+    try {
+      await apiPost("/api/auth/logout");
+    } catch {
+      // Revocation unreachable: the local redirect still applies; the
+      // server drops the session at its TTL.
+    }
+    navigate("/login", { replace: true });
+  };
   const crumbs = matches.flatMap<CrumbEntry>((match) => {
     const handle = match.handle as { crumb?: Crumb; to?: string } | undefined;
     if (!handle?.crumb) return [];
@@ -181,8 +196,8 @@ export default function App() {
             </a>
           </nav>
         </div>
-        <header className="border-b border-border px-6 py-3">
-          <nav aria-label="Breadcrumb">
+        <header className="flex items-center gap-4 border-b border-border px-6 py-3">
+          <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
             <ol className="flex flex-wrap items-center gap-1 text-sm text-muted">
               {crumbs.map((crumb, index) => {
                 const isCurrent = index === crumbs.length - 1;
@@ -205,6 +220,18 @@ export default function App() {
               })}
             </ol>
           </nav>
+          {session?.subject ? (
+            <div className="flex shrink-0 items-center gap-3">
+              <span className="text-sm text-muted">{session.subject}</span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="rounded border border-border px-3 py-1 text-sm font-medium hover:bg-surface-alt"
+              >
+                Log out
+              </button>
+            </div>
+          ) : null}
         </header>
         <main id="main" tabIndex={-1} className="min-w-0 flex-1 px-6 py-5">
           <Outlet />

@@ -16,35 +16,40 @@ interface ErrorEnvelope {
   error?: { code?: string; message?: string };
 }
 
-async function send<T>(method: "GET" | "POST", path: string): Promise<T> {
+async function send<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method,
-    headers: { Accept: "application/json" },
+    headers:
+      body === undefined
+        ? { Accept: "application/json" }
+        : { Accept: "application/json", "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
-  let body: unknown = null;
+  let payload: unknown = null;
   try {
-    body = await response.json();
+    payload = await response.json();
   } catch {
-    body = null;
+    payload = null;
   }
   if (!response.ok) {
-    const envelope = (body ?? {}) as ErrorEnvelope;
+    const envelope = (payload ?? {}) as ErrorEnvelope;
     throw new ApiError(
       response.status,
       envelope.error?.code ?? "unknown_error",
       envelope.error?.message ?? `request failed with status ${response.status}`,
     );
   }
-  return body as T;
+  return payload as T;
 }
 
 export function apiGet<T>(path: string): Promise<T> {
   return send("GET", path);
 }
 
-/** Trigger endpoints take no request body — POST alone identifies the action. */
-export function apiPost<T>(path: string): Promise<T> {
-  return send("POST", path);
+/** Trigger endpoints take no request body — POST alone identifies the action;
+ *  mutation endpoints with JSON input (login) pass the body. */
+export function apiPost<T>(path: string, body?: unknown): Promise<T> {
+  return send("POST", path, body);
 }
 
 /**

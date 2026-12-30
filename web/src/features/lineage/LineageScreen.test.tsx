@@ -226,20 +226,23 @@ describe("LineageScreen", () => {
 
   it("shows an error notice with a working retry on API failures", async () => {
     const user = userEvent.setup();
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 500,
-        json: async () => ({
-          error: { code: "internal_error", message: "backend exploded" },
-        }),
-      } as Response)
-      .mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => GRAPH,
-      } as Response);
+    // URL-aware: the root session loader also fetches, so ordered Once
+    // responses would be consumed by the wrong request.
+    let graphRequests = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/auth/session") {
+        return { ok: true, status: 200, json: async () => ({ subject: "dev", method: "password" }) } as Response;
+      }
+      if (graphRequests++ === 0) {
+        return {
+          ok: false,
+          status: 500,
+          json: async () => ({ error: { code: "internal_error", message: "backend exploded" } }),
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => GRAPH } as Response;
+    });
     vi.stubGlobal("fetch", fetchMock);
     const { container } = renderAt("/lineage");
 
