@@ -166,7 +166,7 @@ def test_create_invalid_payload_is_envelope_and_no_run_directory(body: bytes, co
 
 
 def test_create_oversize_source_is_413_envelope(monkeypatch: pytest.MonkeyPatch, mount: Path) -> None:
-    monkeypatch.setattr(webapi, "CI_SOURCE_MAX_BYTES", 16)
+    monkeypatch.setattr(webapi.ci, "CI_SOURCE_MAX_BYTES", 16)
     status, payload = _post(_encode(_create_body()), mount)
     _assert_envelope(status, payload, 413, "payload_too_large")
     assert not (mount / "runs").exists()

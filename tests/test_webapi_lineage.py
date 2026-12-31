@@ -1,9 +1,11 @@
 """Lineage + blast-radius endpoints (add-lineage-blast-radius, design D2).
 
 Pure ``route_request`` tests over a temp mount — no sockets, no Airflow.
+The s3 cases (add-object-store-snapshots D6) seed ``fake_s3`` instead.
 """
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -162,3 +164,52 @@ def test_blast_radius_run_id_cannot_traverse_the_mount(mount: Path, run_id: str)
     status, payload = _get(f"/api/runs/{run_id}/blast-radius", mount)
     assert status == 404
     assert payload["error"]["code"] == "not_found"
+
+
+# --- s3-backed serving (add-object-store-snapshots D2/D6) --------------------
+
+
+def _set_s3_root(monkeypatch) -> None:
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store/root")
+
+
+def test_lineage_s3_snapshot_manifest_is_served(monkeypatch, fake_s3):
+    _set_s3_root(monkeypatch)
+    fake_s3.objects[f"root/runs/ship/{RUN}/manifest.json"] = (
+        json.dumps(MANIFEST),
+        datetime(2026, 6, 1, tzinfo=UTC),
+    )
+
+    status, payload = route_request("GET", "/api/lineage")
+
+    assert status == 200
+    assert set(payload) == {"nodes", "edges"}
+    assert len(payload["nodes"]) == 4
+
+
+def test_blast_radius_s3_selection_is_served(monkeypatch, fake_s3):
+    _set_s3_root(monkeypatch)
+    stamp = datetime(2026, 6, 1, tzinfo=UTC)
+    base = f"root/runs/ship/{RUN}"
+    fake_s3.objects[f"{base}/selection.json"] = (json.dumps(SELECTION), stamp)
+    fake_s3.objects[f"{base}/manifest.json"] = (json.dumps(MANIFEST), stamp)
+
+    status, payload = route_request("GET", f"/api/runs/{RUN}/blast-radius")
+
+    assert status == 200
+    assert payload == {
+        "modified": ["model.proj.orders"],
+        "downstream": ["model.proj.customers", "exposure.proj.dashboard"],
+    }
+
+
+def test_blast_radius_s3_connectivity_is_store_unavailable(monkeypatch, fake_s3):
+    from botocore.exceptions import EndpointConnectionError
+
+    _set_s3_root(monkeypatch)
+    fake_s3.exc = EndpointConnectionError(endpoint_url="http://store")
+
+    status, payload = route_request("GET", f"/api/runs/{RUN}/blast-radius")
+
+    assert status == 503
+    assert payload["error"]["code"] == "store_unavailable"

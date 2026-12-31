@@ -149,7 +149,7 @@ def _workload_env(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _isolated_store_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every exchange below injects ``store=``; never build the process singleton."""
-    monkeypatch.setattr(webapi, "_credential_store_instance", None)
+    monkeypatch.setattr(webapi.auth, "_credential_store_instance", None)
 
 
 @pytest.fixture()

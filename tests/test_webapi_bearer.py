@@ -38,7 +38,7 @@ def _rbac_default(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 @pytest.fixture(autouse=True)
 def _no_airflow(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run lists resolve in-process: these tests exercise the guard, not the proxy."""
-    monkeypatch.setattr(webapi, "list_runs", lambda job=None: [])
+    monkeypatch.setattr(webapi.runs, "list_runs", lambda job=None: [])
 
 
 @pytest.fixture()
@@ -50,7 +50,7 @@ def triggered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         calls.append(name)
         return run_id or f"{name}__20261230T000000000000"
 
-    monkeypatch.setattr(webapi.AirflowAdapter, "trigger", fake_trigger)
+    monkeypatch.setattr(webapi.runs.AirflowAdapter, "trigger", fake_trigger)
     return calls
 
 
@@ -238,7 +238,7 @@ def test_trigger_routes_accept_either_trigger_scope(
 
 @pytest.mark.parametrize("scope", ["ci:run", "agent:write"])
 def test_rerun_accepts_either_trigger_scope(scope, monkeypatch, jobs_file, store, triggered) -> None:
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: {"dag_run_id": run_id, "dag_id": "nightly"})
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: {"dag_run_id": run_id, "dag_id": "nightly"})
     rbac.set_role("bot", "developer")
     headers = bearer(issue(store, (scope,)))
 
@@ -400,7 +400,7 @@ def test_machine_developer_is_refused_an_apply_job(jobs_file, store, triggered) 
 def test_machine_rerun_of_an_apply_run_follows_the_role(
     monkeypatch, jobs_file, store, triggered
 ) -> None:
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: {"dag_run_id": run_id, "dag_id": "ship"})
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: {"dag_run_id": run_id, "dag_id": "ship"})
     headers = bearer(issue(store, ("ci:run",)))
     rbac.set_role("root", "admin")  # another admin, so demoting bot is legal (D6)
 
@@ -428,7 +428,7 @@ def test_machine_rerun_of_an_apply_run_follows_the_role(
 def test_machine_rerun_of_a_non_apply_run_needs_no_prod_apply(
     monkeypatch, jobs_file, store, triggered
 ) -> None:
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: {"dag_run_id": run_id, "dag_id": "nightly"})
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: {"dag_run_id": run_id, "dag_id": "nightly"})
     rbac.set_role("bot", "developer")
     headers = bearer(issue(store, ("ci:run",)))
 

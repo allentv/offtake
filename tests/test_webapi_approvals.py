@@ -47,7 +47,7 @@ def _install_adapter(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
             calls.append({"job": job_name, "run_id": run_id})
             return run_id or f"{job_name}__20261231T120000000000"
 
-    monkeypatch.setattr(webapi, "AirflowAdapter", FakeAdapter)
+    monkeypatch.setattr(webapi.runs, "AirflowAdapter", FakeAdapter)
     return calls
 
 
@@ -105,7 +105,7 @@ def test_rerun_of_gated_apply_requests_fresh_approval(
     monkeypatch: pytest.MonkeyPatch, jobs_file: Path, tmp_path: Path
 ) -> None:
     _install_adapter(monkeypatch)
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: {"dag_id": "ship"})
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: {"dag_id": "ship"})
 
     status, payload = route_request(
         "POST", "/api/runs/ship__old/rerun", jobs_file=jobs_file, mount=tmp_path
@@ -123,7 +123,7 @@ def test_rerun_of_non_apply_run_returns_the_unchanged_shape(
     monkeypatch: pytest.MonkeyPatch, jobs_file: Path, tmp_path: Path
 ) -> None:
     _install_adapter(monkeypatch)
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: {"dag_id": "nightly"})
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: {"dag_id": "nightly"})
 
     status, payload = route_request(
         "POST", "/api/runs/nightly__old/rerun", jobs_file=jobs_file, mount=tmp_path
@@ -143,13 +143,13 @@ def _record(mount: Path, run_id: str = "ship__r1", requester: str = "alice") -> 
 
 def _stub_run(monkeypatch: pytest.MonkeyPatch, state: str = "running") -> None:
     monkeypatch.setattr(
-        webapi, "find_run", lambda run_id, *a, **k: {"dag_run_id": run_id, "state": state}
+        webapi.runs, "find_run", lambda run_id, *a, **k: {"dag_run_id": run_id, "state": state}
     )
 
 
 def _stub_history(monkeypatch: pytest.MonkeyPatch, run_ids: list[str]) -> None:
     monkeypatch.setattr(
-        webapi,
+        webapi.runs,
         "list_runs",
         lambda *a, **k: [{"dag_run_id": run_id, "state": "running"} for run_id in run_ids],
     )
@@ -376,7 +376,7 @@ def test_decide_on_a_vanished_run_is_404(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _record(tmp_path, requester="alice")
-    monkeypatch.setattr(webapi, "find_run", lambda run_id, *a, **k: None)
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id, *a, **k: None)
 
     status, payload = route_request(
         "POST", "/api/apply-requests/ship__r1/approve", mount=tmp_path

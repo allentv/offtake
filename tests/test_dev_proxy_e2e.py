@@ -1,6 +1,6 @@
 """End-to-end dev-proxy grant lifecycle (add-dev-proxy task 8.1).
 
-The binding scenario runs against the real stack: a ``ControlPlaneServer``
+The binding scenario runs against the real stack: a real uvicorn server
 thread on loopback, the real login flow whose ``open_url`` hook plays the
 browser (it parses the approval URL and POSTs the decision with a real
 session cookie), ``dev up`` as a real subprocess serving AF_UNIX, a real
@@ -26,9 +26,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import uvicorn
 
 from offtake import auth, cli, devlogin, proxy, rbac
-from offtake.webapi import ControlPlaneServer
+from offtake.webapi import get_app
 
 # Loopback-only bounds: generous for a cold subprocess import, tight enough
 # that a hang fails this test rather than the suite.
@@ -66,17 +67,27 @@ def _isolated_dev_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 @pytest.fixture()
 def stack(jobs_file: Path) -> Iterator[str]:
-    """A real ControlPlaneServer on an ephemeral loopback port."""
-    server = ControlPlaneServer(("127.0.0.1", 0), jobs_file)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    """A real uvicorn server on an ephemeral loopback port (adopt-fastapi-stack D5)."""
+    app = get_app()
+    # Process-wide jobs-file seam for the real server path (the facade
+    # injects its own; uvicorn has no per-request keyword arguments).
+    app.state.jobs_file = jobs_file
+    config = uvicorn.Config(app=app, host="127.0.0.1", port=0, log_level="warning", log_config=None)
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}"
+        deadline = time.time() + DEADLINE
+        while not server.started:
+            assert time.time() < deadline, "uvicorn did not start in time"
+            time.sleep(INTERVAL)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        yield f"http://127.0.0.1:{port}"
     finally:
-        server.shutdown()
-        server.server_close()
+        server.should_exit = True
         thread.join(timeout=DEADLINE)
         assert not thread.is_alive()
+        app.state.jobs_file = None
 
 
 def _cookie(token: str) -> str:

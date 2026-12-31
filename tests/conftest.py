@@ -1,8 +1,11 @@
 """Shared fixtures for the offtake test suite."""
 
+import io
 from pathlib import Path
 
 import pytest
+
+from offtake import artifacts
 
 JOBS_YML = """\
 version: 1
@@ -66,3 +69,64 @@ def _isolated_audit_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     from offtake import audit
 
     monkeypatch.setenv(audit.DB_ENV, str(tmp_path / "audit.db"))
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_artifacts_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Store-root resolution is env-driven (add-object-store-snapshots D2):
+    no test may inherit the invoking shell's ``OFFTAKE_ARTIFACTS_ROOT``."""
+    monkeypatch.delenv(artifacts.ARTIFACTS_ROOT_ENV, raising=False)
+
+
+class FakeS3Store:
+    """In-memory S3 double for ``artifacts._s3_client`` (design D6).
+
+    ``objects`` maps key -> ``(text, LastModified)``; set ``exc`` to fail
+    every call (the connectivity path). Contents-listing only — no sockets,
+    no credentials, no delimiter consumers among the read paths.
+    """
+
+    def __init__(self) -> None:
+        self.objects: dict[str, tuple[str, object]] = {}
+        self.exc: Exception | None = None
+
+    def _check(self) -> None:
+        if self.exc is not None:
+            raise self.exc
+
+    def list_objects_v2(self, Bucket, Prefix, Delimiter=None, ContinuationToken=None):
+        self._check()
+        return {
+            "Contents": [
+                {"Key": key, "LastModified": stamp}
+                for key, (_text, stamp) in sorted(self.objects.items())
+                if key.startswith(Prefix)
+            ]
+        }
+
+    def get_object(self, Bucket, Key):
+        from botocore.exceptions import ClientError
+
+        self._check()
+        if Key not in self.objects:
+            raise ClientError(
+                {"Error": {"Code": "NoSuchKey", "Message": "NoSuchKey"}}, "GetObject"
+            )
+        text, _stamp = self.objects[Key]
+        return {"Body": io.BytesIO(text.encode())}
+
+    def head_object(self, Bucket, Key):
+        from botocore.exceptions import ClientError
+
+        self._check()
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
+        return {}
+
+
+@pytest.fixture
+def fake_s3(monkeypatch: pytest.MonkeyPatch) -> FakeS3Store:
+    """Route every S3 call to an in-memory store the test seeds itself."""
+    store = FakeS3Store()
+    monkeypatch.setattr(artifacts, "_s3_client", lambda: store)
+    return store

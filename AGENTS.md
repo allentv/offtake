@@ -48,10 +48,17 @@ tests mock the dbt subprocess.
 ## Layout
 
 ```
-src/offtake/            the CLI package
-  cli.py                 `offtake ci prepare|build|run|cleanup`, `offtake docs build` (CI contract;
+src/offtake/            the CLI + control-plane package
+  cli.py                 argparse facade + `main` for the CLI contract; command groups live in
+                         sibling `cli_*.py` modules (core/transport/ci/commands/credentials/parser):
+                         `offtake ci prepare|build|run|cleanup`, `offtake docs build` (CI contract;
                          `run`/`cleanup` replicate the dbt Cloud CI job — docs/ci.md),
                          `offtake artifacts ensure|push` (RustFS/S3 store — docs/architecture.md)
+  webapi/                control-plane HTTP package: `route_request` (pure dispatch) in routes.py,
+                         handlers in auth/runs/reads/ci/admin/payloads, server.py + __main__
+                         (`python -m offtake.webapi`); monkeypatch seams live in the module that
+                         calls them (runs: find_run/list_runs/AirflowAdapter, auth: credential
+                         store, ci: CI_SOURCE_MAX_BYTES)
   jobspec.py             job spec YAML schema v1 + validation
   audit.py               append-only audit trail: `emit` seam, SQLite store, `offtake audit verify`
   schemas/               committed JSON Schemas (external-wire contracts; audit-event.v1.json)
@@ -59,7 +66,8 @@ src/offtake/            the CLI package
   auth.py                sessions, password accounts, attempt throttle (login)
   oidc.py                OIDC sign-in: discovery, PKCE, token exchange (login)
   profiles.py            profiles.yml rendering (DuckDB target today)
-  orchestrators/         OrchestratorAdapter protocol (§6.1); Airflow impl is M1
+  orchestrators/         OrchestratorAdapter protocol (§6.1); Airflow impl in `airflow.py`
+                         facade + `airflow_api|commands|tasks.py` siblings (M1)
 .githooks/                pre-commit hook — runs the local gate before each commit
 .woodpecker.yml           CI: ruff + pytest + pyrefly, compose config, Caddyfile validate, image build
 docker-compose.yml       MVP stack: proxy, airflow + metadata db, runner
@@ -87,13 +95,17 @@ openspec/                specs (current behavior) and changes (planned work)
 
 ## Conventions
 
-- Python ≥ 3.11, stdlib-first; runtime deps are PyYAML, boto3 (S3
-  artifact store), PyJWT with its `[crypto]` extra (`cryptography`) —
-  OIDC ID-token signature verification (added by `add-login`, design D4)
-  and device keypairs/request signing (added by `add-dev-proxy`, design
-  D2), each a flagged rule amendment — and jsonschema (audit-event
-  validation at emission — `add-audit-log` task 1.1, the named hand-off
-  from `add-ci-event-ingress`).
+- Python ≥ 3.11 with a **closed approved runtime-dependency list** —
+  stdlib-first was retired by `adopt-fastapi-stack` (2026-12-31); a
+  package outside the list needs a flagged amendment in the change that
+  needs it, the way every earlier addition was. The list: PyYAML,
+  boto3 (S3 artifact store), PyJWT with its `[crypto]` extra
+  (`cryptography`) — OIDC ID-token signature verification (`add-login`
+  D4) and device keypairs/request signing (`add-dev-proxy`, D2) —
+  jsonschema (audit-event validation at emission, `add-audit-log` 1.1),
+  and fastapi, uvicorn, pydantic, fastmcp — the control-plane HTTP
+  stack and MCP server (`adopt-fastapi-stack`, which also pins their
+  versions in `pyproject.toml`).
 - Frontend (`web/`): follow
   [.agents/skills/react-conventions/SKILL.md](.agents/skills/react-conventions/SKILL.md)
   for React/TypeScript work. The repo also vendors UI skills under
@@ -101,6 +113,11 @@ openspec/                specs (current behavior) and changes (planned work)
   React set (`vercel-react-best-practices`, `vercel-composition-patterns`,
   `web-design-guidelines`) — load them for design and React-performance work.
 - Tests live in `tests/`, deterministic, no network, no docker, no dbt binary.
+- **500-line file budget**: no source file over 500 lines — `tests/`, `src/`,
+  `dags/`, and `web/src` alike, enforced by `tests/test_file_lengths.py`
+  (it rides `uv run pytest`, so the gate and CI both catch it). Split
+  oversized files into cohesive modules *before* crossing the budget; never
+  raise the limit or exclude paths to make a check pass.
 - Docs live in `docs/`; deep-scope decisions live in `MVP-SCOPE.md` — update
   them in the same change as the behavior they describe.
 - One idea per document; don't duplicate content between README, docs/, and

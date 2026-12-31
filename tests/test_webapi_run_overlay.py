@@ -31,7 +31,7 @@ def test_pending_apply_in_run_history_reads_pending_approval(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _record(tmp_path, "ship__r1")
-    monkeypatch.setattr(webapi, "list_runs", lambda job=None, limit=None: [
+    monkeypatch.setattr(webapi.runs, "list_runs", lambda job=None, limit=None: [
         _history_run("ship__r1", "running")
     ])
 
@@ -49,7 +49,7 @@ def test_rejected_apply_reads_cancelled(
 ) -> None:
     _record(tmp_path, "ship__r1")
     approvals.decide("ship__r1", "rejected", "admin", reason="no", mount=tmp_path)
-    monkeypatch.setattr(webapi, "list_runs", lambda job=None, limit=None: [
+    monkeypatch.setattr(webapi.runs, "list_runs", lambda job=None, limit=None: [
         _history_run("ship__r1", "failed")  # gate failed the run
     ])
 
@@ -67,7 +67,7 @@ def test_pending_record_on_a_failed_run_reads_error(
     # Run died while the request pended: history shows the honest failure,
     # never a stale Pending approval.
     _record(tmp_path, "ship__r1")
-    monkeypatch.setattr(webapi, "list_runs", lambda job=None, limit=None: [
+    monkeypatch.setattr(webapi.runs, "list_runs", lambda job=None, limit=None: [
         _history_run("ship__r1", "failed")
     ])
 
@@ -82,7 +82,7 @@ def test_pending_record_on_a_failed_run_reads_error(
 def test_non_apply_runs_are_unaffected(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(webapi, "list_runs", lambda job=None, limit=None: [
+    monkeypatch.setattr(webapi.runs, "list_runs", lambda job=None, limit=None: [
         _history_run("nightly__20261231T030000000000", "success", job="nightly"),
         _history_run("nightly__20261231T040000000000", "failed", job="nightly"),
     ])
@@ -101,9 +101,9 @@ def test_run_detail_carries_the_approval_overlay(
 ) -> None:
     _record(tmp_path, "ship__r1")
     monkeypatch.setattr(
-        webapi, "find_run", lambda run_id, *a, **k: _history_run(run_id, "queued")
+        webapi.runs, "find_run", lambda run_id, *a, **k: _history_run(run_id, "queued")
     )
-    monkeypatch.setattr(webapi, "list_run_steps", lambda dag_id, run_id: [])
+    monkeypatch.setattr(webapi.runs, "list_run_steps", lambda dag_id, run_id: [])
 
     status, payload = route_request("GET", "/api/runs/ship__r1", mount=tmp_path)
 

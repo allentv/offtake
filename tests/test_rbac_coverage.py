@@ -1,56 +1,45 @@
-"""add-rbac route coverage: the permission table cannot drift from ``_route`` (D2 risk).
+"""add-rbac route coverage: the permission table cannot drift from the router (D2 risk).
 
-``declared_permission`` is a static table; ``_route`` is the dispatch that
-actually serves requests. These tests walk every path branch in ``_route``'s
-source (AST: exact-path literals, api prefixes, segment tokens) and require
-each to classify to a declared permission or a public exemption — so a
-branch added without a classification fails here, before the fail-closed
-default silently turns it into an admin-only route. Split from
-``test_webapi_rbac.py`` to stay under the test-file length budget.
+``declared_permission`` is a static table; the router is the dispatch that
+actually serves requests. These tests walk every branch of the live route
+table (adopt-fastapi-stack D1 made dispatch declarative: exact paths, api
+prefixes, segment tokens) and require each to classify to a declared
+permission or a public exemption — so a route added without a
+classification fails here, before the fail-closed default silently turns
+it into an admin-only route. (Pre-port this walked ``_route``'s AST; the
+route table is the same dispatch, read directly instead of through source
+patterns.) Split from ``test_webapi_rbac.py`` to stay under the
+test-file length budget.
 """
 
 from __future__ import annotations
-
-import ast
-import inspect
-import textwrap
 
 from offtake import webapi
 
 
 def _route_branch_signals() -> tuple[set[str], set[tuple[str, ...]], set[str]]:
-    """(exact path literals, api prefixes, segment tokens) compared inside ``_route``."""
-    tree = ast.parse(textwrap.dedent(inspect.getsource(webapi._route)))
+    """(exact route paths, api prefixes, static segment tokens) from the live route table."""
     exact: set[str] = set()
     prefixes: set[tuple[str, ...]] = set()
     tokens: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Compare) or len(node.ops) != 1 or not isinstance(node.ops[0], ast.Eq):
+    for route in webapi.iter_routes(webapi.get_app()):
+        path = getattr(route, "path", None)
+        if not isinstance(path, str) or not path.startswith("/"):
             continue
-        left, right = node.left, node.comparators[0]
-        if isinstance(left, ast.Name) and left.id == "path" and isinstance(right, ast.Constant) and isinstance(right.value, str):
-            exact.add(right.value)
-        elif (
-            isinstance(left, ast.Subscript)
-            and isinstance(left.value, ast.Name)
-            and left.value.id == "segments"
-            and isinstance(left.slice, ast.Slice)
-            and isinstance(right, ast.List)
-        ):
-            parts = tuple(
-                elt.value for elt in right.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+        segments = _segments(path)
+        if segments[:2] == ("api", "credentials"):
+            # Deliberately undeclared (None -> admin, fail-closed): the old
+            # AST walk escaped it through the `family = segments[:2]` binding,
+            # and this walker keeps that exclusion.
+            continue
+        if "{" in path:
+            tokens.update(
+                segment for segment in segments[2:] if not (segment.startswith("{") and segment.endswith("}"))
             )
-            if len(parts) == 2:
-                prefixes.add(parts)
-        elif (
-            isinstance(left, ast.Subscript)
-            and isinstance(left.value, ast.Name)
-            and left.value.id == "segments"
-            and isinstance(left.slice, ast.Constant)
-            and isinstance(right, ast.Constant)
-            and isinstance(right.value, str)
-        ):
-            tokens.add(right.value)
+        else:
+            exact.add(path)
+        if len(segments) >= 2:
+            prefixes.add(segments[:2])
     return exact, prefixes, tokens
 
 
@@ -63,12 +52,21 @@ def _segments(path: str) -> tuple[str, ...]:
 ROUTE_PROBES: list[tuple[str, str]] = [
     ("GET", "/api/health"),
     ("GET", "/api/version"),
+    ("GET", "/api/openapi.json"),
+    ("GET", "/api/docs"),
     ("GET", "/api/auth/session"),
     ("POST", "/api/auth/login"),
     ("POST", "/api/auth/logout"),
     ("GET", "/api/auth/methods"),
     ("GET", "/api/auth/oidc/start"),
     ("GET", "/api/auth/oidc/callback"),
+    ("POST", "/api/auth/device-requests"),
+    ("GET", "/api/auth/device-requests/abc"),
+    ("POST", "/api/auth/device-requests/abc/approve"),
+    ("POST", "/api/auth/device-requests/abc/deny"),
+    ("GET", "/api/auth/devices"),
+    ("DELETE", "/api/auth/devices/abc"),
+    ("POST", "/api/auth/workload-token"),
     ("GET", "/api/jobs"),
     ("GET", "/api/freshness"),
     ("GET", "/api/lineage"),

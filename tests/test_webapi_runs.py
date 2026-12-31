@@ -310,7 +310,7 @@ def _install_adapter(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             triggered.append(job_name)
             return f"{job_name}__20261229T120000000000"
 
-    monkeypatch.setattr("offtake.webapi.AirflowAdapter", FakeAdapter)
+    monkeypatch.setattr("offtake.webapi.runs.AirflowAdapter", FakeAdapter)
     return triggered
 
 

@@ -46,7 +46,7 @@ def triggered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         calls.append(name)
         return run_id or f"{name}__20261230T000000000000"
 
-    monkeypatch.setattr(webapi.AirflowAdapter, "trigger", fake_trigger)
+    monkeypatch.setattr(webapi.runs.AirflowAdapter, "trigger", fake_trigger)
     return calls
 
 
@@ -167,7 +167,7 @@ def test_developer_cannot_trigger_an_apply_job(jobs_file, triggered) -> None:
 
 
 def test_developer_cannot_rerun_an_apply_run(monkeypatch, jobs_file, triggered) -> None:
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: {"dag_run_id": run_id, "dag_id": "ship"})
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: {"dag_run_id": run_id, "dag_id": "ship"})
     developer = as_role("sam", "developer")
 
     status, payload = route_request("POST", "/api/runs/ship__1/rerun", jobs_file=jobs_file, cookie=developer)
@@ -184,7 +184,7 @@ def test_developer_cannot_rerun_an_apply_run(monkeypatch, jobs_file, triggered) 
 
 
 def test_developer_reruns_a_non_apply_run(monkeypatch, jobs_file, triggered) -> None:
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: {"dag_run_id": run_id, "dag_id": "nightly"})
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: {"dag_run_id": run_id, "dag_id": "nightly"})
     developer = as_role("sam", "developer")
 
     status, _ = route_request("POST", "/api/runs/nightly__1/rerun", jobs_file=jobs_file, cookie=developer)

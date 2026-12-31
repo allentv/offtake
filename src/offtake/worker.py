@@ -326,7 +326,7 @@ def _execute_claimed(
             project_dir=workspace,
             dag_id="ci",
             run_id=run_id,
-            mount=mount,
+            root=mount,
             logs_root=logs_root,
         )
         status = STATUS_BY_EXIT.get(exit_code)

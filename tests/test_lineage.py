@@ -6,6 +6,7 @@ No dbt binary: the subprocess seam (``lineage.subprocess.run``) or the
 
 import json
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -238,9 +239,56 @@ def test_find_manifest_falls_back_to_artifact_store(tmp_path, monkeypatch):
     assert lineage.find_manifest(tmp_path / "no-runs", "proj") == stored
 
 
-def test_find_manifest_s3_root_fallback_is_out_of_scope(tmp_path, monkeypatch):
+def test_find_manifest_s3_store_is_served(monkeypatch, fake_s3):
+    """s3 store root: newest run snapshot by LastModified (design D2)."""
     monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store/root")
-    assert lineage.find_manifest(tmp_path / "no-runs", "proj") is None
+    stamp_old = datetime(2026, 1, 1, tzinfo=UTC)
+    stamp_new = datetime(2026, 6, 1, tzinfo=UTC)
+    fake_s3.objects["root/runs/nightly/run-1/manifest.json"] = ("{}", stamp_old)
+    fake_s3.objects["root/runs/ship/run-2/manifest.json"] = ("{}", stamp_new)
+    fake_s3.objects["root/runs/ship/run-2/selection.json"] = ("{}", stamp_new)
+
+    assert lineage.find_manifest("s3://store/root", "proj") == (
+        "s3://store/root/runs/ship/run-2/manifest.json"
+    )
+
+
+def test_find_manifest_s3_falls_back_to_env_manifest(monkeypatch, fake_s3):
+    """No run snapshots → the store's ``<project>/<env>/manifest.json`` (D2)."""
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store/root")
+    fake_s3.objects["root/proj/prod/manifest.json"] = ("{}", datetime.now(UTC))
+
+    assert lineage.find_manifest("s3://store/root", "proj") == (
+        "s3://store/root/proj/prod/manifest.json"
+    )
+
+
+def test_find_manifest_s3_absent_is_none(monkeypatch, fake_s3):
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store/root")
+
+    assert lineage.find_manifest("s3://store/root", "proj") is None
+
+
+def test_find_manifest_s3_connectivity_raises(monkeypatch, fake_s3):
+    from botocore.exceptions import EndpointConnectionError
+
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store/root")
+    fake_s3.exc = EndpointConnectionError(endpoint_url="http://store")
+
+    with pytest.raises(artifacts.ArtifactStoreError, match="cannot reach"):
+        lineage.find_manifest("s3://store/root", "proj")
+
+
+def test_find_manifest_local_root_with_s3_env_falls_back_to_store(
+    tmp_path, monkeypatch, fake_s3
+):
+    """A filesystem run root misses → the env store answers, s3 branch (D2)."""
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store/root")
+    fake_s3.objects["root/proj/prod/manifest.json"] = ("{}", datetime.now(UTC))
+
+    assert lineage.find_manifest(tmp_path / "no-runs", "proj") == (
+        "s3://store/root/proj/prod/manifest.json"
+    )
 
 
 def test_find_manifest_returns_none_without_any_manifest(tmp_path, monkeypatch):

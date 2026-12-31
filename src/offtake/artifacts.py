@@ -192,6 +192,93 @@ def upload_artifacts(target_dir: Path, uri: str) -> list[str]:
     return written
 
 
+def get_object_text(uri: str) -> str | None:
+    """Text body of an ``s3://`` object; None when absent (NoSuchKey).
+
+    Connectivity and credential failures raise
+    :class:`ArtifactStoreError` — callers map that to the
+    ``store_unavailable`` envelope, never to a silent miss (design D2).
+    """
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    bucket, key = s3_split(uri)
+    try:
+        response = _s3_client().get_object(Bucket=bucket, Key=key)
+        return response["Body"].read().decode("utf-8", errors="replace")
+    except ClientError as e:
+        code = str(e.response.get("Error", {}).get("Code", ""))
+        if code in ("404", "NoSuchKey", "NotFound"):
+            return None
+        raise ArtifactStoreError(f"cannot read {uri}: {e}") from e
+    except BotoCoreError as e:
+        raise ArtifactStoreError(f"cannot reach object store for {uri}: {e}") from e
+
+
+def list_objects(uri: str, *, delimiter: str | None = None) -> tuple[list[dict], list[str]]:
+    """Every ``Contents`` summary and ``CommonPrefix`` under an ``s3://`` prefix.
+
+    Paginates through all ``list_objects_v2`` pages (a runs tree outgrows
+    one page); ``delimiter="/"`` yields directory-like prefixes instead of
+    deep keys. Failures raise :class:`ArtifactStoreError`.
+    """
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    bucket, prefix = s3_split(uri)
+    client = _s3_client()
+    contents: list[dict] = []
+    prefixes: list[str] = []
+    token: str | None = None
+    while True:
+        kwargs: dict = {"Bucket": bucket, "Prefix": prefix}
+        if delimiter:
+            kwargs["Delimiter"] = delimiter
+        if token:
+            kwargs["ContinuationToken"] = token
+        try:
+            page = client.list_objects_v2(**kwargs)
+        except ClientError as e:
+            raise ArtifactStoreError(f"cannot list s3://{bucket}/{prefix}: {e}") from e
+        except BotoCoreError as e:
+            raise ArtifactStoreError(
+                f"cannot reach object store for s3://{bucket}/{prefix}: {e}"
+            ) from e
+        contents.extend(page.get("Contents", []))
+        prefixes.extend(cp["Prefix"] for cp in page.get("CommonPrefixes", []))
+        if not page.get("IsTruncated"):
+            return contents, prefixes
+        token = page.get("NextContinuationToken")
+        if not token:
+            return contents, prefixes
+
+
+def object_exists(uri: str) -> bool:
+    """True when the ``s3://`` object is present; store failures raise."""
+    bucket, key = s3_split(uri)
+    return _s3_object_exists(_s3_client(), bucket, key)
+
+
+def join_location(root: Path | str, *parts: str) -> Path | str:
+    """``<root>/<parts>`` for a filesystem path or an ``s3://`` prefix."""
+    if is_s3_uri(str(root)):
+        return "/".join([str(root).rstrip("/"), *(p.strip("/") for p in parts)])
+    return Path(root).joinpath(*parts)
+
+
+def read_text(location: Path | str) -> str | None:
+    """Text at a file location — filesystem path or ``s3://`` object URI.
+
+    None when absent; ``OSError`` for local read failures;
+    :class:`ArtifactStoreError` for store connectivity (design D2: the
+    network is now part of this read path, and its failures are loud).
+    """
+    if is_s3_uri(str(location)):
+        return get_object_text(str(location))
+    path = Path(location)
+    if not path.is_file():
+        return None
+    return path.read_text()
+
+
 # --- environment inventory (settings screen, design D1) --------------------
 
 

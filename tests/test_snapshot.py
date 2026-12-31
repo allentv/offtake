@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from offtake import artifacts
 from offtake.jobspec import Job
 from offtake.orchestrators.airflow import RUN_SNAPSHOT_TASK, render_dag
 from offtake.snapshot import find_run_logs, snapshot_run
@@ -48,13 +49,15 @@ def test_snapshot_copies_results_manifest_freshness_and_logs(tmp_path: Path):
         },
     )
 
-    dest = snapshot_run(
-        project,
-        dag_id=DAG,
-        run_id=RUN,
-        freshness=True,
-        mount=tmp_path / "mount",
-        logs_root=_run_logs(tmp_path, "prefixed"),
+    dest = Path(
+        snapshot_run(
+            project,
+            dag_id=DAG,
+            run_id=RUN,
+            freshness=True,
+            root=tmp_path / "mount",
+            logs_root=_run_logs(tmp_path, "prefixed"),
+        )
     )
 
     assert dest == tmp_path / "mount" / "runs" / DAG / RUN
@@ -67,12 +70,14 @@ def test_snapshot_copies_results_manifest_freshness_and_logs(tmp_path: Path):
 def test_missing_optional_files_tolerated(tmp_path: Path):
     # Failed/aborted run: nothing in target/, no logs flushed yet.
     project = _project_with(tmp_path, {})
-    dest = snapshot_run(
-        project,
-        dag_id=DAG,
-        run_id=RUN,
-        mount=tmp_path / "mount",
-        logs_root=tmp_path / "no-logs",
+    dest = Path(
+        snapshot_run(
+            project,
+            dag_id=DAG,
+            run_id=RUN,
+            root=tmp_path / "mount",
+            logs_root=tmp_path / "no-logs",
+        )
     )
     assert dest.is_dir()
     assert list(dest.iterdir()) == []
@@ -82,19 +87,90 @@ def test_snapshot_copies_selection_when_present(tmp_path: Path):
     body = '{"modified": ["model.p.a"], "modified_downstream": ["model.p.a", "model.p.b"]}'
     project = _project_with(tmp_path, {"selection.json": body})
 
-    dest = snapshot_run(
-        project, dag_id=DAG, run_id=RUN, mount=tmp_path / "mount"
+    dest = Path(
+        snapshot_run(
+            project, dag_id=DAG, run_id=RUN, root=tmp_path / "mount"
+        )
     )
 
     assert (dest / "selection.json").read_text() == body
+
+
+# --- s3 destination (add-object-store-snapshots D1) --------------------------
+
+
+class _FakeClient:
+    """The one boto3 surface ``_upload_snapshot`` touches."""
+
+    def __init__(self):
+        self.uploads: list[tuple[str, str, str]] = []
+
+    def upload_file(self, src: str, bucket: str, key: str) -> None:
+        self.uploads.append((bucket, key, Path(src).read_text()))
+
+
+def test_snapshot_uploads_to_s3_prefix(tmp_path: Path, monkeypatch):
+    project = _project_with(
+        tmp_path,
+        {"run_results.json": '{"results": []}', "manifest.json": '{"nodes": {}}'},
+    )
+    fake = _FakeClient()
+    monkeypatch.setattr(artifacts, "_s3_client", lambda: fake)
+
+    dest = snapshot_run(
+        project,
+        dag_id=DAG,
+        run_id=RUN,
+        root="s3://bucket/store",
+        logs_root=_run_logs(tmp_path, "plain"),
+    )
+
+    assert dest == "s3://bucket/store/runs/" + DAG + "/" + RUN
+    uploaded = {(bucket, key): body for bucket, key, body in fake.uploads}
+    prefix = f"store/runs/{DAG}/{RUN}"
+    assert uploaded[("bucket", f"{prefix}/run_results.json")] == '{"results": []}'
+    assert uploaded[("bucket", f"{prefix}/manifest.json")] == '{"nodes": {}}'
+    assert uploaded[("bucket", f"{prefix}/logs/build/attempt=1.log")] == "dbt build output"
+
+
+def test_snapshot_s3_skips_absent_inputs(tmp_path: Path, monkeypatch):
+    # Failed run, no flushed logs: nothing to upload, no client calls, no raise.
+    project = _project_with(tmp_path, {})
+    fake = _FakeClient()
+    monkeypatch.setattr(artifacts, "_s3_client", lambda: fake)
+
+    dest = snapshot_run(
+        project,
+        dag_id=DAG,
+        run_id=RUN,
+        root="s3://bucket/store",
+        logs_root=tmp_path / "no-logs",
+    )
+
+    assert dest == f"s3://bucket/store/runs/{DAG}/{RUN}"
+    assert fake.uploads == []
+
+
+def test_snapshot_defaults_to_env_root(tmp_path: Path, monkeypatch):
+    project = _project_with(tmp_path, {"manifest.json": '{"nodes": {}}'})
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "env-root"))
+
+    dest = Path(
+        snapshot_run(project, dag_id=DAG, run_id=RUN, logs_root=tmp_path / "no-logs")
+    )
+
+    assert dest == tmp_path / "env-root" / "runs" / DAG / RUN
+    assert (dest / "manifest.json").is_file()
 
 
 def test_snapshot_without_selection_succeeds(tmp_path: Path):
     # Full build: no selection.json in target/ — the snapshot just skips it.
     project = _project_with(tmp_path, {"manifest.json": '{"nodes": {}}'})
 
-    dest = snapshot_run(
-        project, dag_id=DAG, run_id=RUN, mount=tmp_path / "mount"
+    dest = Path(
+        snapshot_run(
+            project, dag_id=DAG, run_id=RUN, root=tmp_path / "mount"
+        )
     )
 
     assert not (dest / "selection.json").exists()
@@ -106,13 +182,15 @@ def test_stale_freshness_file_excluded_for_non_freshness_jobs(tmp_path: Path):
     project = _project_with(
         tmp_path, {"run_results.json": "{}", "freshness.json": '{"stale": true}'}
     )
-    dest = snapshot_run(
-        project,
-        dag_id=DAG,
-        run_id=RUN,
-        freshness=False,
-        mount=tmp_path / "mount",
-        logs_root=tmp_path / "logs",
+    dest = Path(
+        snapshot_run(
+            project,
+            dag_id=DAG,
+            run_id=RUN,
+            freshness=False,
+            root=tmp_path / "mount",
+            logs_root=tmp_path / "logs",
+        )
     )
     assert (dest / "run_results.json").is_file()
     assert not (dest / "freshness.json").exists()
@@ -169,8 +247,10 @@ class _FakeDagRun:
 def _snapshot_callable_for(monkeypatch, job: Job):
     captured: dict = {}
 
-    def fake_snapshot(project, *, dag_id, run_id, freshness=False):
-        captured.update(project=project, dag_id=dag_id, run_id=run_id, freshness=freshness)
+    def fake_snapshot(project, *, dag_id, run_id, freshness=False, root=None):
+        captured.update(
+            project=project, dag_id=dag_id, run_id=run_id, freshness=freshness, root=root
+        )
 
     monkeypatch.setattr("offtake.orchestrators.airflow.snapshot_run", fake_snapshot)
     snapshot = render_dag(job, "/workspace/project").tasks[-1].python_callable
@@ -178,7 +258,10 @@ def _snapshot_callable_for(monkeypatch, job: Job):
     return snapshot, captured
 
 
-def test_snapshot_callable_receives_run_context(monkeypatch):
+def test_snapshot_callable_receives_run_context(monkeypatch, tmp_path: Path):
+    # The callable resolves the env root at execution time (design D1) so a
+    # store configured after DAG render still receives the snapshot.
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     snapshot, captured = _snapshot_callable_for(monkeypatch, Job(name="n", freshness=True))
     snapshot(run_id=RUN, dag_run=_FakeDagRun({"build": "success", "snapshot_run": "success"}))
 
@@ -187,6 +270,7 @@ def test_snapshot_callable_receives_run_context(monkeypatch):
         "dag_id": "n",
         "run_id": RUN,
         "freshness": True,
+        "root": str(tmp_path / "store"),
     }
 
 

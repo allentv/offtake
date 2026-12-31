@@ -94,8 +94,10 @@ def test_environments_store_error_is_standard_envelope(monkeypatch, tmp_path):
 
     status, payload = route_request("GET", "/api/environments")
 
-    assert status == 500
-    assert payload["error"]["code"] == "internal_error"
+    # add-object-store-snapshots D2: store failures are connectivity, not
+    # internal errors — the store_unavailable envelope (5xx, same shape).
+    assert status == 503
+    assert payload["error"]["code"] == "store_unavailable"
     assert "not a directory" in payload["error"]["message"]
 
 

@@ -90,6 +90,10 @@ services:
       - ./dags:/opt/airflow/dags
       # Not :ro — DAG tasks run dbt here and write target/ and logs/.
       - ./examples/sample_project:/workspace/project
+      # Coordination mount (add-object-store-snapshots D4, amended):
+      # snapshots go to the store; the await_approval sensor still reads
+      # approvals/<run_id>.json here (written by ui-api). Retired by the
+      # follow-up change that migrates the coordination flows.
       - ./volumes/artifacts:/workspace/artifacts
       - ./volumes/warehouse:/workspace/warehouse
     # Not `airflow standalone`: its random password would break the REST API.
@@ -151,6 +155,9 @@ services:
       context: . # repo root: same image as runner/rustfs-init
       dockerfile: runner/Dockerfile
     entrypoint: ["python", "-m", "offtake.webapi"]
+    depends_on:
+      rustfs: # snapshot/lineage/freshness/catalog reads go through the store (D4)
+        condition: service_started
     environment:
       OFFTAKE_PROJECT_DIR: /workspace/project
       # Run-history proxy (design D3): reach the airflow REST API over the
@@ -164,12 +171,14 @@ services:
       # Environments screen: the retry default it displays must match the
       # DAG's actual override (environment-settings design D3).
       OFFTAKE_JOB_RETRIES: ${OFFTAKE_JOB_RETRIES:-1}
-      # Bind-mount D7 store: the container's cwd-relative default
-      # (volumes/artifacts under /workspace/project) does not exist, so the
-      # environments screen would inventory an empty path. Point at the
-      # mount that actually holds <project>/<env>/ state. Host-side runs
-      # keep the code default (repo-root volumes/artifacts).
-      OFFTAKE_ARTIFACTS_ROOT: /workspace/artifacts
+      # Object store (add-object-store-snapshots D4, amended): snapshot,
+      # lineage, freshness, catalog and environments reads serve from the
+      # store — same values airflow uses. Host-side runs keep the code
+      # default (repo-root volumes/artifacts).
+      OFFTAKE_ARTIFACTS_ROOT: s3://offtake-artifacts
+      AWS_ENDPOINT_URL: http://rustfs:9000
+      AWS_ACCESS_KEY_ID: ${OFFTAKE_RUSTFS_ACCESS_KEY:-offtake}
+      AWS_SECRET_ACCESS_KEY: ${OFFTAKE_RUSTFS_SECRET_KEY:-offtake-secret}
       # Login (add-login D3): documented local-dev account offtake/offtake
       # as a PBKDF2 verifier line — never the password itself, mirroring the
       # Airflow default-credential posture above. Production must override.
@@ -218,14 +227,15 @@ services:
       AIRFLOW__SMTP__SMTP_STARTTLS: ${AIRFLOW__SMTP__SMTP_STARTTLS:-}
     volumes:
       - ./examples/sample_project:/workspace/project:ro
-      # Run snapshots (design D4) — results/artifacts/freshness endpoints
-      # serve from here, and CI run staging (add-ci-runner-topology D1/D2)
-      # writes runs/ci/<id>/{run.json,source.tar.gz} run records + status
-      # through this mount — hence read-write. The write surface is the
-      # run/status directories plus approval records
-      # (add-prod-apply-approval D2): ui-api persists
-      # approvals/<run_id>.json and the DAG's await_approval sensor reads
-      # it back through this same shared channel.
+      # Coordination mount (add-object-store-snapshots D4, amended):
+      # snapshots now write to and read from the store, but three flows
+      # still share it — CI run staging (add-ci-runner-topology D1/D2:
+      # runs/ci/<id>/ records + _ci/worker.json heartbeat), approval
+      # records (add-prod-apply-approval D2: ui-api persists
+      # approvals/<run_id>.json, the DAG's await_approval sensor in the
+      # airflow container reads it back), and the D7 artifact transport
+      # (POST/GET /api/artifacts/…) — hence read-write. A follow-up
+      # change migrates all three to the store and retires the mount.
       - ./volumes/artifacts:/workspace/artifacts
       # RBAC role store (add-rbac D3) — writable: role mutations persist here.
       - ./volumes/state:/workspace/state

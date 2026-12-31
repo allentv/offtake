@@ -22,7 +22,7 @@ import {
   nodeOutcome,
   type Outcome,
   type RunResultsResponse,
-} from "../runs/RunDetail";
+} from "../runs/results";
 
 /** Per-resource-type node treatment: badge letter + palette (spec: distinct
  *  visual treatment per type, with a legend). */

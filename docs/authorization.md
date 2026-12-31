@@ -25,7 +25,8 @@ already-valid sessions and machine credentials alike.
 
 ## The fail-closed rules
 
-Two of them, in this order inside `route_request`:
+Two of them, enforced in this order by the control-plane guard
+(`offtake.webapi.guard`, on every request `route_request` dispatches):
 
 1. **401 before 403.** No valid session → the login guard's 401 envelope,
    before authorization runs. A 403 is only ever produced for an

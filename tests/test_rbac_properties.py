@@ -92,13 +92,13 @@ def audit_events(_rbac_default: None) -> list[dict]:
 def _no_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
     """Dispatch determinism: no socket I/O ever, whatever the path."""
     monkeypatch.setattr(
-        webapi.AirflowAdapter,
+        webapi.runs.AirflowAdapter,
         "trigger",
         lambda self, name, overrides=None, run_id=None: run_id or f"{name}__run",
     )
-    monkeypatch.setattr(webapi, "find_run", lambda run_id, *args: None)
-    monkeypatch.setattr(webapi, "list_runs", lambda job=None, limit=None: [])
-    monkeypatch.setattr(webapi, "list_run_steps", lambda dag, run_id: [])
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id, *args: None)
+    monkeypatch.setattr(webapi.runs, "list_runs", lambda job=None, limit=None: [])
+    monkeypatch.setattr(webapi.runs, "list_run_steps", lambda dag, run_id: [])
 
 
 def _reset_store(assignments: dict[str, str]) -> None:

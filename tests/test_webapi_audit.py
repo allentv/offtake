@@ -63,7 +63,7 @@ def triggered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         names.append(name)
         return f"{name}__run1"
 
-    monkeypatch.setattr(webapi.AirflowAdapter, "trigger", _trigger)
+    monkeypatch.setattr(webapi.runs.AirflowAdapter, "trigger", _trigger)
     return names
 
 
@@ -201,7 +201,7 @@ def test_trigger_emits_one_event_with_the_actor_and_unchanged_response(
 def test_rerun_emits_with_the_actor_carried_through(
     monkeypatch: pytest.MonkeyPatch, triggered: list[str], jobs_file
 ) -> None:
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: {"dag_id": "nightly"})
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: {"dag_id": "nightly"})
     status, payload = route_request("POST", "/api/runs/r1/rerun", jobs_file=jobs_file)
     assert status == 200
     assert payload == {"run_id": "nightly__run1"}
@@ -221,7 +221,7 @@ def test_rejected_trigger_and_rerun_still_emit_failure_events(
     status, payload = route_request("POST", "/api/jobs/nope/run", jobs_file=jobs_file)
     assert (status, payload["error"]["code"]) == (404, "not_found")
 
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: None)
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: None)
     status, payload = route_request("POST", "/api/runs/ghost/rerun", jobs_file=jobs_file)
     assert (status, payload["error"]["code"]) == (404, "not_found")
 
@@ -265,9 +265,9 @@ def test_this_changes_call_sites_emit_only_committed_catalog_actions(
     schema = _schema()
     route_request("POST", "/api/jobs/nightly/run", jobs_file=jobs_file)  # run.trigger success
     route_request("POST", "/api/jobs/nope/run", jobs_file=jobs_file)  # run.trigger failure
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: {"dag_id": "nightly"})
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: {"dag_id": "nightly"})
     route_request("POST", "/api/runs/r1/rerun", jobs_file=jobs_file)  # run.rerun success
-    monkeypatch.setattr(webapi, "find_run", lambda run_id: None)
+    monkeypatch.setattr(webapi.runs, "find_run", lambda run_id: None)
     route_request("POST", "/api/runs/ghost/rerun", jobs_file=jobs_file)  # run.rerun failure
 
     events, next_cursor = audit.query(limit=50)

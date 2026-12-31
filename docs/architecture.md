@@ -45,7 +45,7 @@ flowchart TB
 | Component | Tech | Role | Port |
 |---|---|---|---|
 | `proxy` | caddy:2-alpine | Single entrypoint: `/` (control-plane UI), `/api/`, `/airflow/`, `/docs/` (Caddyfile; see [ui.md](ui.md)) | 8080 → 80 |
-| `ui-api` | built from `runner/Dockerfile` (`python -m offtake.webapi`) | Control-plane JSON API for the UI: job specs, run-history proxy to Airflow, run snapshots (reads `offtake.jobs.yml` + `/workspace/artifacts`) | internal 8081 |
+| `ui-api` | built from `runner/Dockerfile` (`python -m offtake.webapi`: FastAPI app + uvicorn, one worker) | Control-plane JSON API for the UI: declarative routers behind one ordered auth guard, job specs, run-history proxy to Airflow, run snapshots/lineage/freshness/catalog from the artifact store (`$OFFTAKE_ARTIFACTS_ROOT`); coordination files (approvals, CI staging, D7 transport) on the shared `volumes/artifacts` mount; generated OpenAPI contract at `/api/openapi.json` + `/api/docs` | internal 8081 |
 | `airflow` | derived image (`airflow/Dockerfile`): `apache/airflow:2.10.5` + `dbt-oss` + offtake, LocalExecutor | Scheduling, manual triggers, run history; DAG tasks run dbt in-container; a fixed `offtake` REST API user (env-configured password, `OFFTAKE_AIRFLOW_API_PASSWORD`) is created at startup | internal |
 | `airflow-db` | postgres:16-alpine | Airflow metadata **only** — unrelated to dbt warehouse targets | internal |
 | `runner` | built from `runner/` (`dbt-oss` + offtake) | CI execution worker: default command `offtake ci worker` runs the worker loop for delegated runs — a pull-based claim of queued CI runs off the shared artifacts mount, then `ci run`/`ci build` in a per-run workspace; manual one-offs still run dbt via `docker compose run runner <args>`. DAG tasks do not use it (they run in `airflow`, D2) | — |
@@ -86,7 +86,8 @@ Notes:
    ([alerting.md](alerting.md)). Jobs declared `apply: true` render the
    serialized prod-write chain instead of a plain build — flow 4 below.
 4. `manifest.json` / `run_results.json` are written under
-   `volumes/artifacts/<project>/<env>/` (contract D7).
+   `<root>/<project>/<env>/` (contract D7; `root` = `$OFFTAKE_ARTIFACTS_ROOT`,
+   filesystem or `s3://`).
 5. Docs are regenerated; the static site under `volumes/docs/` updates.
 
 ### 2. CI (works today at the contract level)
@@ -193,14 +194,50 @@ workspace, so the prod path is unreachable for dev-identified runs.
 ### Artifact store — `src/offtake/artifacts.py`
 
 ```
-<root>/<project>/<env>/manifest.json     # state comparisons, docs
-<root>/<project>/<env>/run_results.json  # run outcomes
+<root>/<project>/<env>/manifest.json     # state comparisons, docs (D7)
+<root>/<project>/<env>/run_results.json  # run outcomes (D7)
+<root>/runs/<dag_id>/<run_id>/…          # run snapshots: manifest.json,
+                                         # run_results.json, freshness.json,
+                                         # selection.json, logs/<task>/attempt=N.log
 ```
 
 `root` = `$OFFTAKE_ARTIFACTS_ROOT`: a filesystem path (bind-mount mode) **or**
 an `s3://bucket/prefix` URI — the compose stack ships **RustFS** as the object
-store and sets the runner to `s3://offtake-artifacts`. `<project>` keys on the
+store and sets `airflow`, `runner`, **and** `ui-api` to `s3://offtake-artifacts`
+(add-object-store-snapshots D4; ui-api serves run detail, lineage, freshness,
+and catalog reads from the store — store connectivity failures surface as the
+standard `503 store_unavailable` envelope). `<project>` keys on the
 **dbt project name** (`dbt_project.yml`), so host and container paths agree.
+
+The `runs/` prefix sits **beside** `<project>/<env>/`, never inside it, so a
+runs retention rule can never expire a state baseline.
+
+#### Run-snapshot retention
+
+Retention is an ops-level lifecycle rule on the `runs/` prefix — scope every
+rule to `runs/`, never to `<project>/<env>/` (that layout is state, not
+history). Examples:
+
+```bash
+# AWS S3 lifecycle: expire objects under <prefix>/runs/ after 30 days
+aws s3api put-bucket-lifecycle-configuration \
+  --bucket offtake-artifacts \
+  --lifecycle-configuration '{"Rules":[{"ID":"runs-30d","Status":"Enabled", \
+    "Prefix":"<prefix>/runs/","Expiration":{"Days":30}}]}'
+```
+
+RustFS (compose) supports prefix lifecycle rules the same way through its S3
+API — configure the equivalent `runs/` prefix rule on the `offtake-artifacts`
+bucket. No rule is automated by offtake; the store owns retention.
+
+**Migrating pre-cutover snapshots** (written to the `volumes/artifacts` bind
+mount before this change): they are not served afterward (documented cutover,
+design D5). Keep them with one bulk upload:
+
+```bash
+aws s3 cp volumes/artifacts/runs <root>/runs --recursive \
+  --endpoint-url "${AWS_ENDPOINT_URL:-https://s3.amazonaws.com}"
+```
 
 Commands: `offtake artifacts ensure` (bucket bootstrap, idempotent),
 `offtake artifacts push` (publish a run's artifacts — prod/deploy pipelines;
@@ -238,7 +275,7 @@ the server runs against the same bytes it writes.
 | `OFFTAKE_TARGET` | — | CLI `--target` default |
 | `OFFTAKE_PROFILES_DIR` | project dir | CLI `--profiles-dir` default |
 | `OFFTAKE_STATE_DIR` | `<artifacts>/<dbt-project-name>/prod` | CLI `--state-dir` default |
-| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` (compose: `s3://offtake-artifacts` on `airflow`/`runner`, `/workspace/artifacts` on `ui-api`) | artifact store root: path **or** `s3://bucket/prefix` |
+| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` (compose: `s3://offtake-artifacts` on `airflow`/`runner`/`ui-api`) | artifact store root — the store, a filesystem path **or** `s3://bucket/prefix`; snapshots (`runs/…`) and D7 state (`<project>/<env>/…`) both live under it, and ui-api's snapshot/lineage/freshness/catalog reads resolve from it |
 | `AWS_ENDPOINT_URL` | — | boto3 endpoint (compose sets `http://rustfs:9000`) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | store credentials (compose defaults: `offtake` / `offtake-secret`) |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile (its parent dir is the warehouse root for dev files) |

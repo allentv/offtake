@@ -51,6 +51,13 @@ The API is JSON with a uniform error envelope
 without the required permission, 404 route/job/run misses, 429 throttled
 logins, 500 job-spec failures, 502 an unreachable Airflow).
 
+Request and response **shapes** are published at
+`GET /api/openapi.json` — generated from the same routes and Pydantic
+models that serve traffic, so it cannot drift — with an interactive
+page at `GET /api/docs` (local assets, no external fetches; `/docs/`
+stays the dbt docs site). Both are public like health; the permission
+table below stays authoritative for access control.
+
 Every endpoint demands a permission: the minimum role that serves it
 (`viewer` ⊂ `developer` ⊂ `admin`), or `exempt` for the public and
 authentication routes that skip authorization. Unlisted routes default to
@@ -61,6 +68,8 @@ authentication routes that skip authorization. Unlisted routes default to
 |---|---|---|
 | `GET /api/health` | exempt (public) | liveness probe (no session needed) |
 | `GET /api/version` | exempt (public) | stack version pin `{"dbt_version": <x.y.z>\|null}` (public like health — a pre-grant `offtake doctor` compares local dbt against it) |
+| `GET /api/openapi.json` | exempt (public) | the generated OpenAPI contract — every route with request/response schemas and the shared error envelopes; structure only, never config values |
+| `GET /api/docs` | exempt (public) | interactive documentation over that contract (served from local assets; `/docs/` remains the dbt docs site) |
 | `GET /api/auth/session` | exempt (auth) | current session `{subject, method, roles}`; 401 envelope when signed out |
 | `GET /api/auth/methods` | exempt (auth) | which sign-in methods are configured → `{"password": bool, "oidc": bool}` (presence only, no config values) |
 | `POST /api/auth/login` | exempt (auth) | `{username, password}` → session cookie; 401 `invalid_credentials` (generic), 429 `throttled`, 400 `invalid_request` |
@@ -99,6 +108,14 @@ authentication routes that skip authorization. Unlisted routes default to
 | `PUT /api/roles/{subject}` | admin (`roles`) | set `{role: "viewer"\|"developer"\|"admin"}`; 400 `bad_request` for an unknown role, 409 `conflict` when it would remove the last admin |
 | `DELETE /api/roles/{subject}` | admin (`roles`) | revoke an assignment (404 when the subject holds none); 409 `conflict` for the last admin |
 | `GET /api/audit` | admin | the append-only audit trail — `{events, next_cursor}` newest first with `actor`, `action` (device lifecycle: `device.grant`, `device.revoke`), and `since` (RFC 3339, inclusive, AND-ed) filters, `limit` 1–500 (default 50), opaque `cursor` continuation; 400 `invalid_query` for a malformed filter/cursor/limit, 405 for a non-GET method, unknown parameters ignored; an empty trail → `{"events": [], "next_cursor": null}` |
+
+Snapshot-backed reads (`results`, `artifacts/{name}`, `blast-radius`,
+`freshness`, `lineage`, `catalog`) resolve from `$OFFTAKE_ARTIFACTS_ROOT` —
+a filesystem root or an `s3://` prefix served over the object store (an
+absent object is the usual 404/null envelope; an unreachable store is
+`503 store_unavailable`, same envelope shape). Pre-cutover snapshots left
+on the `volumes/artifacts` bind mount are not served — see the migration
+note in [architecture.md](architecture.md).
 
 Example payloads (kept in sync with `tests/test_webapi_lineage.py`):
 
@@ -165,10 +182,15 @@ Two pieces in `docker-compose.yml`:
   Build the SPA before `docker compose up` (see below) or the root serves an
   empty directory.
 - **`ui-api`** — the runner image with `python -m offtake.webapi`
-  (stdlib-only HTTP server, port 8081 inside the stack). It reads
-  `offtake.jobs.yml` from the mounted project, run snapshots from
-  `/workspace/artifacts`, and keeps the role store on the writable
-  `/workspace/state` mount.
+  (a FastAPI app served by uvicorn, one worker, port 8081 inside the
+  stack). It reads
+  `offtake.jobs.yml` from the mounted project, serves run snapshots,
+  lineage, freshness, and catalog from the artifact store
+  (`$OFFTAKE_ARTIFACTS_ROOT` — `s3://offtake-artifacts` in compose),
+  and keeps the role store on the writable `/workspace/state` mount.
+  The `volumes/artifacts` mount it still carries is coordination only
+  (approval records, CI staging, the D7 artifact transport) — see
+  [architecture.md](architecture.md) for the planned retirement.
 
 Environment as compose sets it on `ui-api`:
 
@@ -178,7 +200,7 @@ Environment as compose sets it on `ui-api`:
 | `AIRFLOW_BASE_URL` | `http://airflow:8080/airflow` | Airflow REST base for the run-history proxy (code default `http://localhost:8080/airflow`, for host-side use) |
 | `OFFTAKE_AIRFLOW_API_PASSWORD` | `${OFFTAKE_AIRFLOW_API_PASSWORD:-offtake}` | password of the fixed `offtake` REST user created at Airflow start — **server-side only**: the ui-api → Airflow proxy credential, never sent by clients or CI; `OFFTAKE_AIRFLOW_API_USER` defaults to `offtake` in code |
 | `OFFTAKE_JOB_RETRIES` | `${OFFTAKE_JOB_RETRIES:-1}` | retry default displayed by the environments screen — the same override the DAGs read, so the screen never shows a different number than the orchestrator uses |
-| `OFFTAKE_ARTIFACTS_ROOT` | `/workspace/artifacts` | artifact store root the environments screen inventories — the bind-mount D7 store (code default `volumes/artifacts` resolves nowhere inside the container) |
+| `OFFTAKE_ARTIFACTS_ROOT` | `s3://offtake-artifacts` | artifact store root: the store the environments screen inventories **and** the source for run detail (results/logs), lineage, freshness, and catalog reads; `AWS_ENDPOINT_URL`/`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` point boto3 at RustFS. A filesystem path is also accepted (host-side runs default to `volumes/artifacts`); unreachable stores surface as `503 store_unavailable` |
 | `OFFTAKE_SLACK_WEBHOOK_URL` / `OFFTAKE_ALERT_EMAIL` / `AIRFLOW__SMTP__*` | `${…:-}` passthrough | alert channel presence and test sends — the same env vars `offtake.alerts` reads ([alerting.md](alerting.md)) |
 | `OFFTAKE_AUTH_USERS` | `${OFFTAKE_AUTH_USERS:-<dev verifier>}` | local password accounts as PBKDF2 verifier lines; the default is the documented `offtake`/`offtake` dev account ([authentication.md](authentication.md)) |
 | `OFFTAKE_USERS_FILE` / `OFFTAKE_SESSION_TTL` | `${…:-}` / `${…:-86400}` | verifier-line file (merged with the env lines); session TTL in seconds |

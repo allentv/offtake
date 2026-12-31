@@ -45,7 +45,7 @@ def _rbac_default(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 @pytest.fixture(autouse=True)
 def _isolated_store_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every request below injects ``store=``; never build the process singleton."""
-    monkeypatch.setattr(webapi, "_credential_store_instance", None)
+    monkeypatch.setattr(webapi.auth, "_credential_store_instance", None)
 
 
 @pytest.fixture()

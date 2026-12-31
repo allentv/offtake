@@ -63,6 +63,10 @@ description: Frontend conventions for the Offtake control-plane UI (web/) — st
 
 ## Code style
 
+- Every file stays under the repo's 500-line budget (enforced by
+  `tests/test_file_lengths.py` across `tests/`, `src/`, `dags/`, and
+  `web/src`): split screens into subcomponents and tests into
+  behavior-focused modules before crossing it — the budget never moves.
 - Static imports only — `await import()` is forbidden for known modules.
 - No single-expression helper functions unless exported contract, ≥3
   call sites, or callback identity.

@@ -16,39 +16,125 @@ table (additive-only, design notes). ``docs_refresh`` runs through the CLI
 (``offtake docs build``), which has a subcommand for exactly that. Per design
 D2 all of it executes inside the Airflow container, which ships dbt-oss +
 the offtake package.
+
+Implementation split (every name below stays importable from this module):
+- ``offtake.orchestrators.airflow_api`` — REST client, run history, adapter.
+- ``offtake.orchestrators.airflow_commands`` — dbt/CLI commands, prod state.
+- ``offtake.orchestrators.airflow_tasks`` — freshness report, chain outcome.
+The gate/snapshot callables and the render/build layer live here so the
+module-global redirections tests rely on (``snapshot_run``,
+``ARTIFACTS_MOUNT``) keep working.
 """
 
 from __future__ import annotations
 
-import base64
-import json
-import logging
 import os
-import shlex
-import shutil
-import tempfile
-import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
-from urllib.parse import quote
 
 from offtake import alerts, approvals, artifacts
-from offtake.cli import PROFILES_DIR_ENV, STATE_DIR_ENV, _project_identity
-from offtake.jobspec import SPEC_VERSION, Job, JobSpec, JobSpecError, parse_job_spec
+from offtake.cli import PROFILES_DIR_ENV
+from offtake.jobspec import Job
 from offtake.snapshot import ARTIFACTS_MOUNT, snapshot_run
 
-_LOG = logging.getLogger(__name__)
+from .airflow_api import (
+    _HTTP_TIMEOUT_SECONDS,
+    _JOB_FIELDS,
+    _STATE_MAP,
+    AIRFLOW_BASE_URL_DEFAULT,
+    AIRFLOW_BASE_URL_ENV,
+    API_PASSWORD_ENV,
+    API_USER_DEFAULT,
+    API_USER_ENV,
+    JOB_RETRIES_DEFAULT,
+    JOB_RETRIES_ENV,
+    RUNS_LOOKUP_LIMIT,
+    RUNS_PAGE_LIMIT,
+    AirflowAdapter,
+    _api_request,
+    find_run,
+    list_run_steps,
+    list_runs,
+    new_run_id,
+)
+from .airflow_commands import (
+    _apply_command,
+    _apply_state_dir,
+    _build_command,
+    _docs_command,
+    _fetch_prod_state_callable,
+    _freshness_command,
+    _publish_prod_state_callable,
+    _selection_record_command,
+    _usable_state_dir,
+    fetch_prod_state,
+    publish_prod_state,
+)
+from .airflow_tasks import (
+    CHAIN_FAILURE_STATES,
+    _freshness_report_callable,
+    _result_names,
+    _status,
+    failed_chain_tasks,
+    report_freshness_results,
+)
 
-AIRFLOW_BASE_URL_ENV = "AIRFLOW_BASE_URL"
-AIRFLOW_BASE_URL_DEFAULT = "http://localhost:8080/airflow"
-API_USER_ENV = "OFFTAKE_AIRFLOW_API_USER"
-API_USER_DEFAULT = "offtake"
-API_PASSWORD_ENV = "OFFTAKE_AIRFLOW_API_PASSWORD"
-JOB_RETRIES_ENV = "OFFTAKE_JOB_RETRIES"
-JOB_RETRIES_DEFAULT = 1
+__all__ = [
+    "AIRFLOW_BASE_URL_DEFAULT",
+    "AIRFLOW_BASE_URL_ENV",
+    "API_PASSWORD_ENV",
+    "API_USER_DEFAULT",
+    "API_USER_ENV",
+    "APPLY_POOL_ENV",
+    "APPLY_POOL_NAME",
+    "APPLY_POOL_SLOTS_DEFAULT",
+    "APPROVAL_GATE_TASK",
+    "APPROVAL_POKE_INTERVAL_S",
+    "APPROVAL_SENSOR_MODE",
+    "CHAIN_FAILURE_STATES",
+    "DAG_START_DATE",
+    "JOB_RETRIES_DEFAULT",
+    "JOB_RETRIES_ENV",
+    "PROD_STATE_FETCH_TASK",
+    "PROD_STATE_PUBLISH_TASK",
+    "RUNS_LOOKUP_LIMIT",
+    "RUNS_PAGE_LIMIT",
+    "RUN_SNAPSHOT_TASK",
+    "_HTTP_TIMEOUT_SECONDS",
+    "_JOB_FIELDS",
+    "_STATE_MAP",
+    "AirflowAdapter",
+    "DagDefinition",
+    "TaskDefinition",
+    "_api_request",
+    "_apply_command",
+    "_apply_state_dir",
+    "_approval_gate_callable",
+    "_build_command",
+    "_docs_command",
+    "_fetch_prod_state_callable",
+    "_freshness_command",
+    "_freshness_report_callable",
+    "_publish_prod_state_callable",
+    "_result_names",
+    "_selection_record_command",
+    "_snapshot_callable",
+    "_status",
+    "_usable_state_dir",
+    "apply_pool_slots",
+    "build_dag",
+    "failed_chain_tasks",
+    "fetch_prod_state",
+    "find_run",
+    "list_run_steps",
+    "list_runs",
+    "new_run_id",
+    "publish_prod_state",
+    "render_dag",
+    "report_freshness_results",
+]
 
 # Apply queue (design D3/D4): the single-slot pool serializing prod writes.
 # Slot count is deployment-level (compose env), like OFFTAKE_JOB_RETRIES.
@@ -72,191 +158,6 @@ APPROVAL_SENSOR_MODE = "reschedule"
 # (Airflow 2.10's core.catchup_by_default is True, so a nightly cron would
 # otherwise backfill every interval missed since this date).
 DAG_START_DATE = datetime(2026, 1, 1, tzinfo=UTC)
-
-_HTTP_TIMEOUT_SECONDS = 10
-
-# Airflow DagRun states → the OrchestratorAdapter status contract.
-_STATE_MAP = {
-    "queued": "queued",
-    "running": "running",
-    "success": "success",
-    "failed": "failed",
-}
-
-_JOB_FIELDS = (
-    "name",
-    "schedule",
-    "select",
-    "target",
-    "full_refresh",
-    "defer",
-    "freshness",
-    "docs_refresh",
-    "apply",
-    "approval_exempt",
-)
-
-
-def _api_request(method: str, path: str, body: dict | None = None) -> dict:
-    """One authenticated call against ``{AIRFLOW_BASE_URL}/api/v1``.
-
-    Env is read at call time (not import time) so callers and tests control
-    the endpoint and credentials.
-    """
-    base = os.environ.get(AIRFLOW_BASE_URL_ENV, AIRFLOW_BASE_URL_DEFAULT).rstrip("/")
-    data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(
-        f"{base}/api/v1{path}",
-        data=data,
-        method=method,
-        headers={"Content-Type": "application/json"},
-    )
-    credentials = (
-        f"{os.environ.get(API_USER_ENV, API_USER_DEFAULT)}:"
-        f"{os.environ.get(API_PASSWORD_ENV, '')}"
-    )
-    token = base64.b64encode(credentials.encode()).decode()
-    request.add_header("Authorization", f"Basic {token}")
-    with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT_SECONDS) as response:
-        return json.loads(response.read())
-
-
-# UI-read run history (design D3): same env/auth as trigger/status, but a
-# module-level concern — deliberately outside the OrchestratorAdapter
-# protocol so the future Dagster adapter grows its own list_runs.
-RUNS_PAGE_LIMIT = 100
-RUNS_LOOKUP_LIMIT = 500  # detail lookup scans at most this many recent runs
-
-
-def list_runs(job_name: str | None = None, limit: int = RUNS_PAGE_LIMIT) -> list[dict]:
-    """Newest-first DAG runs, optionally scoped to one job (dag id).
-
-    ``~`` is Airflow's documented wildcard dag id: runs across all DAGs.
-    """
-    scope = quote(job_name, safe="") if job_name is not None else "~"
-    return _api_request("GET", f"/dags/{scope}/dagRuns?limit={limit}&order_by=-id")["dag_runs"]
-
-
-def find_run(run_id: str, limit: int = RUNS_LOOKUP_LIMIT) -> dict | None:
-    """Resolve one run by id from the retained history.
-
-    Airflow has no run-by-id endpoint for an unknown DAG, and scheduled run
-    ids (``scheduled__…``) don't embed one, so lookup scans the shared
-    list; runs older than ``limit`` are outside the lookup window.
-    """
-    for run in list_runs(limit=limit):
-        if run.get("dag_run_id") == run_id:
-            return run
-    return None
-
-
-def list_run_steps(dag_id: str, run_id: str) -> list[dict]:
-    """Per-step task instances for one run — the run-detail timeline (D3)."""
-    path = f"/dags/{quote(dag_id, safe='')}/dagRuns/{quote(run_id, safe='')}/taskInstances"
-    return _api_request("GET", path)["task_instances"]
-
-
-class AirflowAdapter:
-    """``OrchestratorAdapter`` implementation over the Airflow REST API.
-
-    Triggered runs get a generated ``dag_run_id`` of the form
-    ``<job>__<timestamp>``: Airflow has no run-by-id endpoint, so the job name
-    embedded in the run id is what lets :meth:`status` find the run. Status of
-    run ids this adapter never issued (e.g. ``scheduled__…``) is not
-    resolvable through the API and is out of contract.
-    """
-
-    def validate(self, spec: JobSpec) -> list[str]:
-        """Return every problem found; empty means the spec is deployable.
-
-        Structural checks delegate to ``jobspec.parse_job_spec`` — each job is
-        validated on its own so one bad job cannot hide the next, and
-        cross-job duplicate names are reported explicitly with the name (the
-        parser raises at the first error, so it can never report both).
-        """
-        problems: list[str] = []
-        if spec.version != SPEC_VERSION:
-            problems.append(
-                f"unsupported job spec version: {spec.version!r} (expected {SPEC_VERSION})"
-            )
-        project_ok = isinstance(spec.project, str) and bool(spec.project.strip())
-        if not project_ok:
-            problems.append("'project' is required and must be a non-empty string")
-        if not spec.jobs:
-            problems.append("'jobs' must be a non-empty list")
-            return problems
-        # Stand-in so a broken project doesn't repeat on every per-job check.
-        project = spec.project if project_ok else "project"
-        seen: set[str] = set()
-        for i, job in enumerate(spec.jobs):
-            if not isinstance(job, Job):
-                problems.append(f"jobs[{i}]: not a job definition: {job!r}")
-                continue
-            raw = {field: getattr(job, field) for field in _JOB_FIELDS}
-            try:
-                parse_job_spec({"version": SPEC_VERSION, "project": project, "jobs": [raw]})
-            except JobSpecError as exc:
-                problems.append(str(exc))
-            if isinstance(job.name, str):
-                if job.name in seen:
-                    problems.append(f"duplicate job name: {job.name!r}")
-                seen.add(job.name)
-        return problems
-
-    def deploy(self, project: Path, spec: JobSpec) -> None:
-        """Validate and reconcile — this writes no files (design D1).
-
-        Airflow discovers DAGs from the mounted spec at its next re-parse, so
-        deploy changes no orchestrator state itself: an invalid spec raises
-        here, before any re-parse could pick it up, and a valid one reconciles
-        added/removed jobs on the next parse.
-        """
-        problems = self.validate(spec)
-        if problems:
-            raise JobSpecError("\n".join(problems))
-        _LOG.info(
-            "validated %d job(s) from %s — schedules reconcile at Airflow's "
-            "next DAG re-parse: %s",
-            len(spec.jobs),
-            project,
-            ", ".join(job.name for job in spec.jobs),
-        )
-
-    def trigger(self, job_name: str, overrides: dict | None = None, run_id: str | None = None) -> str:
-        """Start a run of ``job_name``; return its run id (usable with status).
-
-        ``overrides`` becomes the run's ``conf`` (readable from task context).
-        ``run_id`` pre-allocates the id (add-prod-apply-approval D2: the
-        control plane allocates it first so an approval record can be
-        persisted before the run exists); otherwise one is generated.
-        """
-        run_id = run_id or new_run_id(job_name)
-        response = _api_request(
-            "POST",
-            f"/dags/{quote(job_name, safe='')}/dagRuns",
-            {"dag_run_id": run_id, "conf": overrides or {}},
-        )
-        return response["dag_run_id"]
-
-    def status(self, run_id: str) -> str:
-        """Return one of: queued | running | success | failed."""
-        if "__" not in run_id:
-            raise ValueError(
-                f"run id {run_id!r} does not embed a job name; "
-                "pass a run id returned by trigger()"
-            )
-        dag_id = run_id.rsplit("__", 1)[0]
-        response = _api_request(
-            "GET",
-            f"/dags/{quote(dag_id, safe='')}/dagRuns/{quote(run_id, safe='')}",
-        )
-        return _STATE_MAP[response["state"]]
-
-
-def new_run_id(job_name: str) -> str:
-    """The adapter's run-id form ``<job>__<timestamp>`` — callable by any
-    producer that must know the id before triggering (add-prod-apply-approval D2)."""
-    return f"{job_name}__{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}"
 
 
 @dataclass(frozen=True)
@@ -295,263 +196,6 @@ class DagDefinition:
 def apply_pool_slots() -> int:
     """Deployment-level apply-pool slot count (env, default 1 = serialized)."""
     return int(os.environ.get(APPLY_POOL_ENV, str(APPLY_POOL_SLOTS_DEFAULT)))
-
-
-def _apply_state_dir(project: Path) -> Path:
-    """Local dir the apply fetch step materializes the prod manifest into.
-
-    dbt reads ``--state`` from the filesystem only; the dir is per-container
-    temp space, and applies are serialized by the pool, so one process owns
-    it at a time.
-    """
-    return Path(tempfile.gettempdir()) / "offtake-prod-state" / _project_identity(project)
-
-
-def fetch_prod_state(project_dir: str, state_dir: Path) -> None:
-    """Materialize the current prod manifest for an apply's ``--state`` (D3).
-
-    Reads the D7 prod key from the artifact store (s3 or filesystem root).
-    A missing manifest raises with an actionable message — an apply must
-    never silently degrade to a full build.
-    """
-    root = artifacts.artifacts_root()
-    project = _project_identity(Path(project_dir))
-    if artifacts.is_s3_uri(root):
-        source = artifacts.s3_artifact_prefix(root, project, "prod")
-        try:
-            found = artifacts.fetch_manifest(source, state_dir)
-        except artifacts.ArtifactStoreError as e:
-            raise RuntimeError(f"apply state unavailable: {e}") from e
-    else:
-        manifest = artifacts.artifact_dir(root, project, "prod") / "manifest.json"
-        source = str(manifest)
-        found = manifest.is_file()
-        if found:
-            state_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(manifest, state_dir / "manifest.json")
-    if not found:
-        raise RuntimeError(
-            f"no prod manifest at {source} — seed the prod baseline first "
-            "(full prod build, then `offtake artifacts push --env prod`), "
-            "then re-trigger this apply"
-        )
-
-
-def publish_prod_state(project_dir: str) -> None:
-    """Publish ``target/`` artifacts as the new ``<project>/prod`` baseline (D3).
-
-    What makes last-writer-wins true: the next queued apply's state compare
-    reads this. Rendered only on the success path (``trigger_rule:
-    all_success``), so a failed apply keeps prod's last-good manifest.
-    """
-    root = artifacts.artifacts_root()
-    project = _project_identity(Path(project_dir))
-    for location in artifacts.store_run_artifacts(
-        Path(project_dir) / "target", root, project, "prod"
-    ):
-        _LOG.info("published prod state: %s", location)
-
-
-def _usable_state_dir(project: Path) -> Path | None:
-    """Local prod-state dir holding ``manifest.json`` for ``--defer``, or None.
-
-    dbt reads ``--state`` from the filesystem only, so an s3:// artifacts root
-    or a not-yet-pushed manifest degrades to a non-deferred build with a
-    warning — the same graceful degradation ``offtake ci build`` applies for
-    CI (MVP-SCOPE §8.5).
-    """
-    override = os.environ.get(STATE_DIR_ENV)
-    if override:
-        candidate = Path(override)
-    else:
-        candidate = Path(artifacts.artifacts_root()) / _project_identity(project) / "prod"
-    return candidate if (candidate / "manifest.json").is_file() else None
-
-
-def _selection_record_command(project: str, profiles: str, state: Path, target: str) -> str:
-    """``offtake selection record`` — persist the state diff for the blast radius.
-
-    Chain separator is ``;`` on purpose: recording is best-effort (design
-    D1), so its outcome must never gate the build chained after it — the
-    build's own exit code stays the task's exit code either way.
-    """
-    record = shlex.join(
-        [
-            "offtake",
-            "selection",
-            "record",
-            "--project",
-            project,
-            "--profiles-dir",
-            profiles,
-            "--state-dir",
-            str(state),
-            "--target",
-            target,
-        ]
-    )
-    return f"{record} ; "
-
-
-def _build_command(job: Job, project: str, profiles: str) -> str:
-    """``dbt build`` carrying exactly the job's configured arguments."""
-    args = ["dbt", "build", "--write-catalog", "--project-dir", project, "--profiles-dir", profiles]
-    args += job.dbt_args()
-    record = ""
-    if job.defer:
-        # job-spec contract: the adapter must also pass --state (docs/job-spec.md).
-        state = _usable_state_dir(Path(project))
-        if state is None:
-            _LOG.warning(
-                "job %r: defer requested but no local prod manifest found; "
-                "building without --defer",
-                job.name,
-            )
-            args.remove("--defer")
-        else:
-            pos = args.index("--defer") + 1
-            args[pos:pos] = ["--state", str(state)]
-            # State-aware build: record the same state dir the build uses.
-            record = _selection_record_command(project, profiles, state, job.target)
-    return record + shlex.join(args)
-
-
-def _apply_command(job: Job, project: str, profiles: str) -> str:
-    """The apply build: only nodes changed vs the current prod manifest (D3).
-
-    ``select`` is fixed at ``state:modified+`` for apply jobs
-    (docs/job-spec.md); ``full_refresh`` passes through as job config.
-    The ``--state`` dir is filled by the upstream ``fetch_prod_state`` task.
-    """
-    state = _apply_state_dir(Path(project))
-    args = [
-        "dbt",
-        "build",
-        "--project-dir",
-        project,
-        "--profiles-dir",
-        profiles,
-        "--select",
-        "state:modified+",
-        "--defer",
-        "--state",
-        str(state),
-        "--target",
-        "prod",
-    ]
-    if job.full_refresh:
-        args.append("--full-refresh")
-    # State-carrying apply: record the selection with the same --state dir
-    # the build compares against (the upstream fetch task materializes it).
-    return _selection_record_command(project, profiles, state, job.target) + shlex.join(args)
-
-
-def _fetch_prod_state_callable(project: str) -> Callable[..., None]:
-    def _fetch(**_context) -> None:
-        fetch_prod_state(project, _apply_state_dir(Path(project)))
-
-    return _fetch
-
-
-def _publish_prod_state_callable(project: str) -> Callable[..., None]:
-    def _publish(**_context) -> None:
-        publish_prod_state(project)
-
-    return _publish
-
-
-def _freshness_command(job: Job, project: str, profiles: str) -> str:
-    """``dbt freshness`` over all configured sources, against the job's target.
-
-    No selection passthrough: freshness config lives on the sources, not on
-    the job's model selection, and error-level breaches make dbt exit
-    non-zero — that failure *is* the freshness task failing (design D5).
-    """
-    return shlex.join(
-        [
-            "dbt",
-            "freshness",
-            "--project-dir",
-            project,
-            "--profiles-dir",
-            profiles,
-            "--target",
-            job.target,
-        ]
-    )
-
-
-def _docs_command(job: Job, project: str) -> str:
-    """``offtake docs build`` — the CLI subcommand for docs (D2)."""
-    return shlex.join(
-        ["offtake", "docs", "build", "--project", project, "--target", job.target]
-    )
-
-
-def _result_names(entries: list[dict]) -> str:
-    return ", ".join(str(entry.get("name", "unknown")) for entry in entries)
-
-
-def _status(entry: dict) -> str:
-    """Normalize a result status for comparison.
-
-    dbt-oss 2.x writes capitalized statuses (``Pass``/``Warn``/``Error``) to
-    ``target/freshness.json``; compare case-insensitively either way.
-    """
-    status = entry.get("status")
-    return status.strip().lower() if isinstance(status, str) else ""
-
-
-def report_freshness_results(freshness_path: str | Path, job_name: str, run_id: str) -> None:
-    """Post-step after a successful ``dbt freshness`` (design D5).
-
-    Warn-level results send one warning notification through the configured
-    channels; error-level results raise so this task fails and its failure
-    alert fires — dbt itself exits non-zero on error-level breaches, so this
-    covers the case where it doesn't. A missing or malformed results file logs
-    a warning and continues: the report step never fails a run on its own.
-    """
-    path = Path(freshness_path)
-    try:
-        raw = json.loads(path.read_text())
-    except (OSError, ValueError) as exc:  # missing file, bad JSON, bad UTF-8
-        _LOG.warning("freshness results unreadable at %s: %s", path, exc)
-        return
-    results = raw.get("results") if isinstance(raw, dict) else raw
-    if not isinstance(results, list) or not all(isinstance(entry, dict) for entry in results):
-        _LOG.warning("unexpected freshness results shape at %s (%s)", path, type(raw).__name__)
-        return
-    errors = [entry for entry in results if _status(entry) == "error"]
-    warns = [entry for entry in results if _status(entry) == "warn"]
-    if errors:
-        raise RuntimeError(f"freshness error-level results: {_result_names(errors)}")
-    if warns:
-        alerts.notify_warning(job_name, run_id, f"freshness warning: {_result_names(warns)}")
-
-
-def _freshness_report_callable(job_name: str, freshness_path: str) -> Callable[..., None]:
-    def _report(**context) -> None:
-        report_freshness_results(freshness_path, job_name, context["run_id"])
-
-    return _report
-
-
-# Chain-outcome task states: the run did not succeed when any step reached
-# one of these (Airflow vocabulary; the snapshot's own state excluded).
-CHAIN_FAILURE_STATES = frozenset({"failed", "upstream_failed"})
-
-
-def failed_chain_tasks(task_instances: Iterable[Any], exclude: str) -> list[str]:
-    """Sorted step ids whose state failed the run, excluding ``exclude``.
-
-    Pure — ``task_instances`` need only expose ``task_id``/``state``, so the
-    rule is unit-testable without Airflow.
-    """
-    return sorted(
-        str(ti.task_id)
-        for ti in task_instances
-        if str(ti.task_id) != exclude and str(ti.state) in CHAIN_FAILURE_STATES
-    )
 
 
 def _approval_gate_callable(job_name: str, mount: Path | None = None) -> Callable[..., bool]:
@@ -595,6 +239,9 @@ def _snapshot_callable(dag_id: str, project: str, freshness: bool) -> Callable[.
             dag_id=dag_id,
             run_id=context["run_id"],
             freshness=freshness,
+            # The store root, resolved at task execution (design D1): an
+            # s3:// root uploads the snapshot beside the D7 keys.
+            root=artifacts.artifacts_root(),
         )
         # Airflow 2.10 derives a run's terminal state from its leaf tasks
         # alone, and this all_done leaf always runs — so it must carry the

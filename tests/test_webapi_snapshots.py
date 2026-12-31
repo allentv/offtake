@@ -1,6 +1,8 @@
 """Snapshot-backed read endpoints (add-control-plane-ui, task 2.4).
 
 Pure filesystem fixtures under a temp mount — no sockets, no Airflow.
+The s3 cases (add-object-store-snapshots D6) seed the in-memory
+``fake_s3`` double instead.
 """
 
 import json
@@ -8,9 +10,16 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+from botocore.exceptions import EndpointConnectionError
+
+from offtake import artifacts
 from offtake.webapi import ArtifactPayload, route_request
 
 RUN = "nightly__20261229T030000000000"
+
+
+def _set_s3_root(monkeypatch) -> None:
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store/root")
 
 
 def _snapshot(
@@ -249,3 +258,83 @@ def test_freshness_wrong_method_is_405(tmp_path: Path):
     status, payload = route_request("POST", "/api/freshness", mount=tmp_path)
     assert status == 405
     assert payload["error"]["code"] == "method_not_allowed"
+
+
+# --- s3-backed serving (add-object-store-snapshots D2/D3/D6) ----------------
+
+
+def test_results_s3_snapshot_serves_results_and_step_logs(monkeypatch, fake_s3):
+    _set_s3_root(monkeypatch)
+    stamp = datetime(2026, 6, 1, tzinfo=UTC)
+    base = f"root/runs/nightly/{RUN}"
+    fake_s3.objects[f"{base}/run_results.json"] = (
+        json.dumps({"results": [{"name": "my_model", "status": "success"}]}),
+        stamp,
+    )
+    # Two attempts: the newest by LastModified wins (design D3).
+    fake_s3.objects[f"{base}/logs/task_id=build/attempt=1.log"] = ("old output", stamp)
+    fake_s3.objects[f"{base}/logs/task_id=build/attempt=2.log"] = (
+        "dbt build output",
+        datetime(2026, 6, 2, tzinfo=UTC),
+    )
+
+    status, payload = route_request("GET", f"/api/runs/{RUN}/results")
+
+    assert status == 200
+    assert payload["results"] == [{"name": "my_model", "status": "success"}]
+    assert payload["logs"] == {"build": "dbt build output"}
+
+
+def test_results_s3_absent_is_explicit_null(monkeypatch, fake_s3):
+    _set_s3_root(monkeypatch)
+
+    status, payload = route_request("GET", f"/api/runs/{RUN}/results")
+
+    assert status == 200
+    assert payload["results"] is None
+    assert payload["logs"] is None
+
+
+def test_artifact_s3_serves_allowlisted_manifest(monkeypatch, fake_s3):
+    _set_s3_root(monkeypatch)
+    fake_s3.objects[f"root/runs/nightly/{RUN}/manifest.json"] = (
+        '{"nodes": {"a": 1}}',
+        datetime(2026, 6, 1, tzinfo=UTC),
+    )
+
+    status, payload = route_request(
+        "GET", f"/api/runs/{RUN}/artifacts/manifest.json"
+    )
+
+    assert status == 200
+    assert payload == {"nodes": {"a": 1}}
+    assert isinstance(payload, ArtifactPayload)
+
+
+def test_freshness_s3_serves_latest_by_last_modified(monkeypatch, fake_s3):
+    _set_s3_root(monkeypatch)
+    fake_s3.objects["root/runs/nightly/run-old/freshness.json"] = (
+        json.dumps({"results": [{"status": "pass"}]}),
+        datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    newer = datetime(2026, 6, 1, tzinfo=UTC)
+    fake_s3.objects["root/runs/ship/run-new/freshness.json"] = (
+        json.dumps({"results": [{"status": "warn"}]}),
+        newer,
+    )
+
+    status, payload = route_request("GET", "/api/freshness")
+
+    assert status == 200
+    assert payload["results"] == [{"status": "warn"}]
+    assert payload["produced_at"] == newer.isoformat()
+
+
+def test_run_read_connectivity_is_store_unavailable(monkeypatch, fake_s3):
+    _set_s3_root(monkeypatch)
+    fake_s3.exc = EndpointConnectionError(endpoint_url="http://store")
+
+    status, payload = route_request("GET", f"/api/runs/{RUN}/results")
+
+    assert status == 503
+    assert payload["error"]["code"] == "store_unavailable"

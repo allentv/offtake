@@ -150,33 +150,86 @@ def record_selection(
 # --- manifest discovery + stripping (design D2) -----------------------------
 
 
-def find_manifest(mount: Path, project: str, *, env: str = "prod") -> Path | None:
-    """Newest run-snapshot manifest, else the local artifact-store manifest.
+def find_manifest(root: Path | str, project: str, *, env: str = "prod") -> Path | str | None:
+    """Newest run-snapshot manifest, else the store's env manifest.
 
     Order per design D2: run snapshots first (the graph as of the latest
-    run), then the local artifact store's env manifest. s3 roots are out of
-    scope for the fallback — no network on the read path.
+    run), then the store's env manifest. ``s3://`` roots list ``runs/`` by
+    ``LastModified`` and fall back to the root's own ``<project>/<env>/``
+    manifest — one root, resolved by the caller (add-object-store-snapshots
+    D2).
     """
-    runs_root = Path(mount) / "runs"
+    root_str = str(root)
+    if artifacts.is_s3_uri(root_str):
+        return _s3_find_manifest(root_str, project, env=env)
+    runs_root = Path(root) / "runs"
     if runs_root.is_dir():
         candidates = [path for path in runs_root.glob("*/*/manifest.json") if path.is_file()]
         if candidates:
             return max(candidates, key=lambda path: path.stat().st_mtime)
-    root = artifacts.artifacts_root()
-    if artifacts.is_s3_uri(root):
-        return None
-    stored = artifacts.manifest_path(root, project, env)
+    # Stored fallback: the configured store root (env), exactly as before —
+    # which may itself be an ``s3://`` root now that reads go over the store.
+    store_root = artifacts.artifacts_root()
+    if artifacts.is_s3_uri(store_root):
+        return _s3_find_manifest(store_root, project, env=env)
+    stored = artifacts.manifest_path(store_root, project, env)
     return stored if stored.is_file() else None
 
 
-def _load_manifest(path: Path) -> Json | None:
-    """Parsed manifest dict, cached until the file's mtime changes, or None."""
+def _s3_find_manifest(root: str, project: str, *, env: str) -> str | None:
+    """Newest run-snapshot manifest under ``<root>/runs/``, else the env manifest.
+
+    One paginated listing plus an existence check (design D2); connectivity
+    failures raise :class:`artifacts.ArtifactStoreError` for the route layer.
+    """
+    bucket, prefix = artifacts.s3_split(root)
+    runs_prefix = f"{prefix.rstrip('/')}/runs/" if prefix else "runs/"
+    contents, _ = artifacts.list_objects(f"s3://{bucket}/{runs_prefix}")
+    manifests = [
+        obj
+        for obj in contents
+        if str(obj.get("Key", "")).endswith("/manifest.json")
+        and obj.get("LastModified")
+        and str(obj["Key"])[len(runs_prefix) :].count("/") == 2
+    ]
+    if manifests:
+        newest = max(manifests, key=lambda obj: obj["LastModified"])
+        return f"s3://{bucket}/{newest['Key']}"
+    stored = artifacts.join_location(root, project, env, "manifest.json")
+    return str(stored) if artifacts.object_exists(str(stored)) else None
+
+
+def _load_manifest(path: Path | str) -> Json | None:
+    """Parsed manifest dict, or None (design D2: both storage backends).
+
+    Filesystem paths are cached until mtime changes; ``s3://`` objects are
+    fetched per call — the parse cache is keyed on local mtime and has no
+    cheap freshness signal over the store (D3 accepts per-file fetches at
+    MVP scale). Store connectivity raises :class:`artifacts.ArtifactStoreError`
+    so the route layer maps it to ``store_unavailable``; absent or
+    malformed content still degrades to None (the 404 signal).
+    """
+    if artifacts.is_s3_uri(str(path)):
+        text = artifacts.read_text(str(path))
+        if text is None:
+            log.warning("manifest absent at %s", path)
+            return None
+        try:
+            raw = json.loads(text)
+        except ValueError as exc:
+            log.warning("manifest unreadable at %s: %s", path, exc)
+            return None
+        if not isinstance(raw, dict):
+            log.warning("unexpected manifest shape at %s", path)
+            return None
+        return raw
+    local = Path(path)
     try:
-        mtime_ns = path.stat().st_mtime_ns
-        cached = _PARSE_CACHE.get(path)
+        mtime_ns = local.stat().st_mtime_ns
+        cached = _PARSE_CACHE.get(local)
         if cached is not None and cached[0] == mtime_ns:
             return cached[1]
-        raw = json.loads(path.read_text())
+        raw = json.loads(local.read_text())
     except (OSError, ValueError) as exc:
         log.warning("manifest unreadable at %s: %s", path, exc)
         return None
@@ -185,7 +238,7 @@ def _load_manifest(path: Path) -> Json | None:
         return None
     if len(_PARSE_CACHE) >= _PARSE_CACHE_LIMIT:
         _PARSE_CACHE.clear()
-    _PARSE_CACHE[path] = (mtime_ns, raw)
+    _PARSE_CACHE[local] = (mtime_ns, raw)
     return raw
 
 
@@ -208,7 +261,7 @@ def _strip_node(unique_id: str, meta: Json) -> Json:
     }
 
 
-def graph_payload(manifest: Path) -> Json | None:
+def graph_payload(manifest: Path | str) -> Json | None:
     """Stripped ``{nodes, edges}`` for the Lineage screen, or None (design D2).
 
     Edges run parent → child, derived from the manifest's ``child_map``;
@@ -258,7 +311,7 @@ def _child_closure(start: list[str], child_map: dict) -> list[str]:
     return order
 
 
-def blast_radius(snapshot: Path) -> Json | None:
+def blast_radius(snapshot: Path | str) -> Json | None:
     """``{modified, downstream}`` for a run snapshot, or None (design D2).
 
     ``modified`` comes from the persisted ``selection.json`` (dbt's own
@@ -266,18 +319,27 @@ def blast_radius(snapshot: Path) -> Json | None:
     child relations, excluding the modified set itself — the client
     highlights the union. Missing/malformed selection or manifest → None
     (the 404 signal); selection ids absent from the manifest are tolerated.
+    Store connectivity raises :class:`artifacts.ArtifactStoreError` (D2 →
+    ``store_unavailable``), never a silent miss.
     """
-    snapshot = Path(snapshot)
-    selection_path = snapshot / SELECTION_FILE
+    selection_path = artifacts.join_location(snapshot, SELECTION_FILE)
     try:
-        selection = json.loads(selection_path.read_text())
-    except (OSError, ValueError):
+        text = artifacts.read_text(selection_path)
+    except OSError:
+        # Local read failure on a present file: same degraded 404 as before.
+        # Store connectivity (ArtifactStoreError) deliberately propagates.
+        return None
+    if text is None:
+        return None
+    try:
+        selection = json.loads(text)
+    except ValueError:
         return None
     modified = selection.get("modified") if isinstance(selection, dict) else None
     if not isinstance(modified, list) or not all(isinstance(uid, str) for uid in modified):
         log.warning("unexpected selection shape at %s", selection_path)
         return None
-    raw = _load_manifest(snapshot / MANIFEST_FILE)
+    raw = _load_manifest(artifacts.join_location(snapshot, MANIFEST_FILE))
     if raw is None:
         return None
     child_map = raw.get("child_map")

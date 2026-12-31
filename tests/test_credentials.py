@@ -10,10 +10,8 @@ without a registry entry fails loudly (D4's fail-closed rule).
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import os
-import re
 
 import pytest
 
@@ -295,15 +293,24 @@ def test_reserved_write_scope_maps_only_to_the_artifact_write_route(tmp_path, cl
 # --- 1.2: every route in webapi._route is exempt or mapped -------------------
 
 _ROUTE_SAMPLES = [
-    # exempt: health, version pin, auth namespace
+    # exempt: health, version pin, contract document, auth namespace
     ("GET", "/api/health"),
     ("GET", "/api/version"),
+    ("GET", "/api/openapi.json"),
+    ("GET", "/api/docs"),
     ("GET", "/api/auth/session"),
     ("POST", "/api/auth/login"),
     ("POST", "/api/auth/logout"),
     ("GET", "/api/auth/methods"),
     ("GET", "/api/auth/oidc/start"),
     ("GET", "/api/auth/oidc/callback"),
+    ("POST", "/api/auth/device-requests"),
+    ("GET", "/api/auth/device-requests/abc"),
+    ("POST", "/api/auth/device-requests/abc/approve"),
+    ("POST", "/api/auth/device-requests/abc/deny"),
+    ("GET", "/api/auth/devices"),
+    ("DELETE", "/api/auth/devices/abc"),
+    ("POST", "/api/auth/workload-token"),
     # read routes
     ("GET", "/api/jobs"),
     ("GET", "/api/freshness"),
@@ -350,10 +357,22 @@ def test_every_route_sample_is_exempt_or_scope_mapped() -> None:
 
 
 def test_every_literal_route_branch_in_route_is_covered() -> None:
-    """Fail loudly when ``_route`` grows a path/family this table never samples."""
-    source = inspect.getsource(webapi._route)
-    literal_paths = set(re.findall(r'path == "([^"]+)"', source))
-    families = set(re.findall(r'segments\[:2\] == \["api", "([a-z-]+)"\]', source))
+    """Fail loudly when the router grows a path/family this table never samples.
+
+    Pre-port this regexed ``_route``'s source for path/family literals
+    (adopt-fastapi-stack D1 made dispatch declarative — the live route
+    table is the same dispatch, read directly).
+    """
+    literal_paths: set[str] = set()
+    families: set[str] = set()
+    for route in webapi.iter_routes(webapi.get_app()):
+        path = getattr(route, "path", None)
+        if not isinstance(path, str) or not path.startswith("/api/"):
+            continue
+        segments = [segment for segment in path.split("/") if segment]
+        families.add(segments[1])
+        if "{" not in path:
+            literal_paths.add(path)
     sampled_paths = {path for _, path in _ROUTE_SAMPLES}
     sampled_families = {path.split("/")[2] for path in sampled_paths if path.startswith("/api/")}
     uncovered = (literal_paths - sampled_paths) | {f"api/{name}" for name in families - sampled_families}

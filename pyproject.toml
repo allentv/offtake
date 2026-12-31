@@ -12,6 +12,12 @@ dependencies = [
     # add-audit-log task 1.1: audit-event schema validation at emission
     # (hand-off from add-ci-event-ingress, which had not landed it first).
     "jsonschema>=4.26.0",
+    # adopt-fastapi-stack task 1.1: control-plane HTTP stack +
+    # MCP server (closed approved list, see AGENTS.md Conventions)
+    "fastapi>=0.170.8",
+    "uvicorn>=0.58.0",
+    "pydantic>=2.14.4",
+    "fastmcp>=4.2.12",
 ]
 
 [project.scripts]
