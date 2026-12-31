@@ -12,10 +12,10 @@ analytics engineer can transfer muscle memory from dbt Cloud unchanged.
 ### Requirement: Persistent navigation exposes every area
 
 The UI SHALL present a persistent left navigation, visible on every screen,
-linking the top-level areas (Orchestration → Jobs, Runs, Data sources →
-Freshness, Data sources → Lineage, Data sources → Catalog, Settings →
-Notification settings, Environment settings), and SHALL indicate the
-current location with both a highlighted nav entry and a breadcrumb
+linking the top-level areas (Orchestration → Jobs, Runs, Approvals, Data
+sources → Freshness, Data sources → Lineage, Data sources → Catalog,
+Settings → Notification settings, Environment settings), and SHALL indicate
+the current location with both a highlighted nav entry and a breadcrumb
 following the area → list → detail hierarchy.
 
 #### Scenario: Navigate between areas from any screen
@@ -40,10 +40,17 @@ following the area → list → detail hierarchy.
 
 #### Scenario: Catalog reachable from the nav on any screen
 
-- **WHEN** a user selects Catalog under Data sources in the left
-  navigation from any screen
+- **WHEN** a user selects Catalog under Data sources in the left navigation
+  from any screen
 - **THEN** the catalog screen is displayed
 - AND the nav marks Data sources as the current area
+
+#### Scenario: Approvals reachable from the nav on any screen
+
+- **WHEN** a user selects Approvals under Orchestration in the left
+  navigation from any screen
+- **THEN** the Approvals screen is displayed
+- AND the nav marks Orchestration as the current area
 
 #### Scenario: Settings reachable from the nav on any screen
 
@@ -57,8 +64,10 @@ following the area → list → detail hierarchy.
 The UI SHALL label run states with dbt Cloud's names — Queued, Starting,
 Running, Success, Error, Cancelled — mapping the orchestrator's reported
 states onto them (queued → Queued, running → Running, success → Success,
-failed → Error), and SHALL render each state as a visually distinct status
-chip that is used consistently on every screen a state appears.
+failed → Error), plus Pending approval for an apply run whose approval
+request is undecided and Cancelled for a rejected one, and SHALL render
+each state as a visually distinct status chip that is used consistently
+on every screen a state appears.
 
 #### Scenario: Failed run reads as Error
 
@@ -70,6 +79,18 @@ chip that is used consistently on every screen a state appears.
 - **WHEN** the orchestrator reports a run as in progress
 - **THEN** the UI shows a Running status chip on that run's rows and detail
   header
+
+#### Scenario: Undecided apply reads as Pending approval
+
+- **WHEN** an apply run with an undecided approval request appears in
+  run history
+- **THEN** it carries a Pending approval status chip rather than Queued
+  or Running
+
+#### Scenario: Rejected apply reads as Cancelled
+
+- **WHEN** a run whose apply request was rejected is displayed
+- **THEN** it carries a Cancelled status chip
 
 ### Requirement: List screens are dense tables with filter chips
 
