@@ -86,6 +86,7 @@ authentication routes that skip authorization. Unlisted routes default to
 | `GET /api/roles` | admin (`roles`) | every `{subject, role}` assignment |
 | `PUT /api/roles/{subject}` | admin (`roles`) | set `{role: "viewer"\|"developer"\|"admin"}`; 400 `bad_request` for an unknown role, 409 `conflict` when it would remove the last admin |
 | `DELETE /api/roles/{subject}` | admin (`roles`) | revoke an assignment (404 when the subject holds none); 409 `conflict` for the last admin |
+| `GET /api/audit` | admin | the append-only audit trail — `{events, next_cursor}` newest first with `actor`, `action`, and `since` (RFC 3339, inclusive, AND-ed) filters, `limit` 1–500 (default 50), opaque `cursor` continuation; 400 `invalid_query` for a malformed filter/cursor/limit, 405 for a non-GET method, unknown parameters ignored; an empty trail → `{"events": [], "next_cursor": null}` |
 
 Example payloads (kept in sync with `tests/test_webapi_lineage.py`):
 

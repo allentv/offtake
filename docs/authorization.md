@@ -117,8 +117,11 @@ API.
 
 ## Audit events
 
-Every 403 denial (subject, required permission, route, decision) and every
-successful role mutation (actor, target, old, new) is published to an
-in-process event seam (`emit_auth_event`) — emission only. Persistence,
-format, and retention belong to `add-audit-log`, which registers the
-storage sink; until then events go to the process log.
+Every 403 denial (subject, required permission, route, decision — plus
+`actor_kind: "machine"` when the principal is a machine credential rather
+than a session) and every successful role mutation (actor, target, old,
+new) is published to an in-process event seam (`emit_auth_event`) —
+emission only. Persistence, format, and retention belong to
+`add-audit-log`: registering the storage sink (catalog events
+`authz.denied`, `role.assign`, `role.revoke` in the append-only trail) is
+a named follow-up, and until then events go to the process log.

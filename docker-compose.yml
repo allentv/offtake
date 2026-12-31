@@ -195,6 +195,10 @@ services:
       # $OFFTAKE_PROJECT_DIR/.offtake/credentials.json lands under the
       # read-only project dir in the container.
       OFFTAKE_CREDENTIALS_FILE: ${OFFTAKE_CREDENTIALS_FILE:-/var/lib/offtake/credentials.json}
+      # Audit trail (add-audit-log D1/D8): writable path — the artifacts
+      # mount's sibling below; empty retention keeps events indefinitely.
+      OFFTAKE_AUDIT_DB: ${OFFTAKE_AUDIT_DB:-/workspace/audit/audit.db}
+      OFFTAKE_AUDIT_RETENTION_DAYS: ${OFFTAKE_AUDIT_RETENTION_DAYS:-}
       # Notification settings: the channels endpoint and test send read the
       # same alert env vars offtake.alerts reads (docs/alerting.md).
       OFFTAKE_SLACK_WEBHOOK_URL: ${OFFTAKE_SLACK_WEBHOOK_URL:-}
@@ -218,6 +222,9 @@ services:
       # Credential store (add-machine-credentials D2) — writable: the
       # machine-credential JSON lives here (the project dir is read-only).
       - ./volumes/credentials:/var/lib/offtake
+      # Audit trail (add-audit-log D8) — writable: the append-only SQLite
+      # store; the artifacts mount stays read-only, so it lives here.
+      - ./volumes/audit:/workspace/audit
 
   rustfs:
     image: rustfs/rustfs:latest

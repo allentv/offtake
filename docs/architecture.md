@@ -213,6 +213,23 @@ degrades to a full build (warning), while store connectivity failures are
 hard errors (exit 2). This layout is the foundation for slim CI today and
 Cloud-migration importers later.
 
+### Audit trail — `src/offtake/audit.py`
+
+One append-only, tamper-evident event stream behind `audit.emit()`
+(keyword-only; an invalid event or an unwritable store is logged and
+dropped — an audit outage never masks a business outcome). Events validate
+against the committed schema `src/offtake/schemas/audit-event.v1.json`
+(closed shape, `v: 1`, catalog `action` enum) and chain sha256 hashes
+(`prev_hash + "\n" + canonical JSON`) in a local SQLite store. The store is
+INSERT-only: no API, query parameter, or command updates or deletes an
+individual event; retention prunes by age only.
+
+Commands: `offtake audit verify` walks the chain read-only — exit `0`
+intact, `1` tampered or truncated (each problem named on stderr), `2` when
+the store is missing or unreadable (configuration error). Queries go
+through `GET /api/audit` (admin-only; [ui.md](ui.md) route table), which
+the server runs against the same bytes it writes.
+
 ## Environment variables
 
 | Variable | Default | Used by |
@@ -235,6 +252,8 @@ Cloud-migration importers later.
 | `AIRFLOW__SMTP__SMTP_STARTTLS` | `true` | `false` disables STARTTLS on `ui-api`'s notification test send (compose passes it to `ui-api` only) |
 | `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` API user, created at container start — **server-side only**: the ui-api → Airflow proxy credential over the compose network, never a client credential |
 | `OFFTAKE_CREDENTIALS_FILE` | `$OFFTAKE_PROJECT_DIR/.offtake/credentials.json` (compose `ui-api`: `/var/lib/offtake/credentials.json`) | machine-credential store file (hashed `otk_…` entries); compose puts it on the writable `./volumes/credentials` mount because the project dir is read-only in the container |
+| `OFFTAKE_AUDIT_DB` | `volumes/audit/offtake-audit.db` (compose `ui-api`: `/workspace/audit/audit.db`) | append-only audit store (SQLite, `add-audit-log`); parent dir created on first write — compose keeps it on the writable `./volumes/audit` mount because the artifacts mount is read-only |
+| `OFFTAKE_AUDIT_RETENTION_DAYS` | unset (`0` = keep events indefinitely) | age-only audit retention: events older than N days are swept at server startup and every 24h and filtered from `GET /api/audit` reads; no parameter ever removes a specific event. An unparseable value keeps everything (fails safe) |
 | `AIRFLOW_BASE_URL` | `http://localhost:8080/airflow` | orchestrator adapter's REST API base URL |
 
 ## Milestone status

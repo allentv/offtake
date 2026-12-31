@@ -53,6 +53,8 @@ src/offtake/            the CLI package
                          `run`/`cleanup` replicate the dbt Cloud CI job — docs/ci.md),
                          `offtake artifacts ensure|push` (RustFS/S3 store — docs/architecture.md)
   jobspec.py             job spec YAML schema v1 + validation
+  audit.py               append-only audit trail: `emit` seam, SQLite store, `offtake audit verify`
+  schemas/               committed JSON Schemas (external-wire contracts; audit-event.v1.json)
   artifacts.py           per-environment artifact paths (contract D7)
   auth.py                sessions, password accounts, attempt throttle (login)
   oidc.py                OIDC sign-in: discovery, PKCE, token exchange (login)
@@ -86,8 +88,10 @@ openspec/                specs (current behavior) and changes (planned work)
 ## Conventions
 
 - Python ≥ 3.11, stdlib-first; runtime deps are PyYAML, boto3 (S3
-  artifact store), and PyJWT (OIDC ID-token signature verification —
-  added by `add-login`, design D4, as a flagged rule amendment).
+  artifact store), PyJWT (OIDC ID-token signature verification —
+  added by `add-login`, design D4, as a flagged rule amendment), and
+  jsonschema (audit-event validation at emission — `add-audit-log` task 1.1,
+  the named hand-off from `add-ci-event-ingress`).
 - Frontend (`web/`): follow
   [.agents/skills/react-conventions/SKILL.md](.agents/skills/react-conventions/SKILL.md)
   for React/TypeScript work. The repo also vendors UI skills under
