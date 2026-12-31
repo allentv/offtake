@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Offtake audit event",
+  "description": "One append-only audit event, schema version 1 (add-audit-log D2). Closed shape: exactly these eight top-level fields; a shape change ships a new file for the new v value.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "id", "ts", "actor", "action", "target", "outcome", "detail"],
+  "properties": {
+    "v": {
+      "const": 1,
+      "description": "Schema version of this event shape."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Unique event id (UUID)."
+    },
+    "ts": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$",
+      "description": "Emission time: fixed-precision UTC (YYYY-MM-DDTHH:MM:SS.ffffffZ) so lexicographic order equals chronological order."
+    },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identity", "type"],
+      "properties": {
+        "identity": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Who acted: session/credential subject, or control-plane for a deployment without an auth layer."
+        },
+        "type": {
+          "enum": ["human", "machine", "system"],
+          "description": "Kind of principal."
+        }
+      }
+    },
+    "action": {
+      "enum": [
+        "auth.login",
+        "authz.denied",
+        "role.assign",
+        "role.revoke",
+        "device.grant",
+        "device.revoke",
+        "credential.issue",
+        "credential.revoke",
+        "credential.rotate",
+        "run.trigger",
+        "run.rerun",
+        "apply.approve",
+        "apply.reject",
+        "settings.update",
+        "event.receive"
+      ],
+      "description": "Catalog action; adding one is an additive enum edit pinned to its owning change."
+    },
+    "target": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*:\\S.*$",
+      "description": "What was acted on, as <kind>:<id> (e.g. job:nightly, run:abc, route:GET /api/audit)."
+    },
+    "outcome": {
+      "enum": ["success", "failure", "denied"],
+      "description": "How the attempt ended."
+    },
+    "detail": {
+      "type": "object",
+      "description": "Free-form context (default {}). Never secret material: no passwords, verifiers, tokens, or secret values."
+    }
+  }
+}

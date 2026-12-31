@@ -55,3 +55,14 @@ def _rbac_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv(rbac.BOOTSTRAP_ADMINS_ENV, "test")
     rbac.load()
     rbac._SINKS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_audit_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Every test gets its own audit store (add-audit-log): route tests emit
+    real events, and none of them may write the repo's default
+    ``volumes/audit`` path. Audit tests that need a specific path re-set the
+    variable themselves."""
+    from offtake import audit
+
+    monkeypatch.setenv(audit.DB_ENV, str(tmp_path / "audit.db"))

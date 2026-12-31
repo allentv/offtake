@@ -29,7 +29,7 @@ from typing import Any
 
 import yaml
 
-from offtake import __version__, artifacts, credentials, lineage, profiles, report
+from offtake import __version__, artifacts, audit, credentials, lineage, profiles, report
 
 EXIT_OK = 0
 EXIT_DBT_FAIL = 1
@@ -926,6 +926,25 @@ def _add_project_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def cmd_audit_verify(args: argparse.Namespace) -> int:
+    """``offtake audit verify`` — walk the sha256 chain read-only (add-audit-log D7).
+
+    Exit contract: 0 intact, 1 tampered/truncated (problems named on stderr),
+    2 store missing or unreadable (configuration error).
+    """
+    try:
+        checked, problems = audit.verify()
+    except audit.StoreUnavailable as exc:
+        print(f"offtake: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+    if problems:
+        for problem in problems:
+            print(f"offtake: audit: {problem}", file=sys.stderr)
+        return EXIT_DBT_FAIL
+    print(f"audit trail intact: {checked} event(s) verified")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="offtake",
@@ -1172,6 +1191,14 @@ def build_parser() -> argparse.ArgumentParser:
     docs_build = docs_sub.add_parser("build", help="dbt docs generate for the current branch")
     _add_project_args(docs_build)
     docs_build.set_defaults(func=cmd_docs_build)
+
+    audit_cmd = sub.add_parser("audit", help="audit trail commands")
+    audit_sub = audit_cmd.add_subparsers(dest="audit_command", required=True)
+    audit_verify = audit_sub.add_parser(
+        "verify",
+        help="check the append-only trail's hash chain (exit 0 intact, 1 tampered, 2 no store)",
+    )
+    audit_verify.set_defaults(func=cmd_audit_verify)
 
     creds = sub.add_parser("credentials", help="machine credential commands")
     creds_sub = creds.add_subparsers(dest="credentials_command", required=True)
