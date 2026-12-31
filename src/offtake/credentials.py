@@ -311,6 +311,15 @@ def acceptable_scopes(method: str, path: str) -> frozenset[str] | None:
         if method == "POST" and len(segments) == 4 and segments[3] in ("revoke", "rotate"):
             return _SESSION_ONLY
         return None
+    if family == ["api", "apply-requests"]:
+        # add-prod-apply-approval: session-only governance — approvals are
+        # human decisions, so no machine credential scope ever maps here
+        # (unmapped shapes read None and fail closed).
+        if method == "GET" and len(segments) == 2:
+            return _SESSION_ONLY
+        if method == "POST" and len(segments) == 4 and segments[3] in ("approve", "reject"):
+            return _SESSION_ONLY
+        return None
     if family == ["api", "ci"]:
         if method == "POST" and segments[2:3] == ["runs"]:
             return _TRIGGER_SCOPES

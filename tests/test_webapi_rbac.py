@@ -42,9 +42,9 @@ def triggered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record orchestrator triggers — a denial must leave this empty."""
     calls: list[str] = []
 
-    def fake_trigger(self, name: str) -> str:
+    def fake_trigger(self, name: str, overrides: dict | None = None, run_id: str | None = None) -> str:
         calls.append(name)
-        return f"{name}__20261230T000000000000"
+        return run_id or f"{name}__20261230T000000000000"
 
     monkeypatch.setattr(webapi.AirflowAdapter, "trigger", fake_trigger)
     return calls
@@ -159,7 +159,9 @@ def test_developer_cannot_trigger_an_apply_job(jobs_file, triggered) -> None:
     assert triggered == []  # no apply run queued
 
     admin = as_role("root", "admin")
-    status, _ = route_request("POST", "/api/jobs/ship/run", jobs_file=jobs_file, cookie=admin)
+    status, _ = route_request(
+        "POST", "/api/jobs/ship/run", jobs_file=jobs_file, cookie=admin, mount=jobs_file.parent
+    )
     assert status == 200
     assert triggered == ["ship"]
 
@@ -174,7 +176,9 @@ def test_developer_cannot_rerun_an_apply_run(monkeypatch, jobs_file, triggered) 
     assert triggered == []
 
     admin = as_role("root", "admin")
-    status, _ = route_request("POST", "/api/runs/ship__1/rerun", jobs_file=jobs_file, cookie=admin)
+    status, _ = route_request(
+        "POST", "/api/runs/ship__1/rerun", jobs_file=jobs_file, cookie=admin, mount=jobs_file.parent
+    )
     assert status == 200
     assert triggered == ["ship"]
 

@@ -325,6 +325,9 @@ _ROUTE_SAMPLES = [
     ("PUT", "/api/roles/sam"),
     ("DELETE", "/api/roles/sam"),
     ("GET", "/api/audit"),  # add-audit-log: admin-class trail read
+    ("GET", "/api/apply-requests"),  # add-prod-apply-approval: session-only governance
+    ("POST", "/api/apply-requests/run1/approve"),
+    ("POST", "/api/apply-requests/run1/reject"),
     # credential admin routes (add-machine-credentials task 4.1)
     ("GET", "/api/credentials"),
     ("POST", "/api/credentials"),

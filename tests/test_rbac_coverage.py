@@ -88,6 +88,9 @@ ROUTE_PROBES: list[tuple[str, str]] = [
     ("PUT", "/api/roles/sam"),
     ("DELETE", "/api/roles/sam"),
     ("GET", "/api/audit"),  # add-audit-log: admin-class trail read
+    ("GET", "/api/apply-requests"),  # add-prod-apply-approval: pending list
+    ("POST", "/api/apply-requests/run1/approve"),  # add-prod-apply-approval 4.1
+    ("POST", "/api/apply-requests/run1/reject"),  # add-prod-apply-approval 4.1
     ("POST", "/api/ci/runs"),  # add-ci-runner-topology 2.5
     ("GET", "/api/ci/runs/ci_0123456789abcdef01234567"),
     ("GET", "/api/ci/topology"),

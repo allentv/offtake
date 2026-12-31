@@ -46,9 +46,9 @@ def triggered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record orchestrator triggers — a denial must leave this empty."""
     calls: list[str] = []
 
-    def fake_trigger(self, name: str) -> str:
+    def fake_trigger(self, name: str, overrides: dict | None = None, run_id: str | None = None) -> str:
         calls.append(name)
-        return f"{name}__20261230T000000000000"
+        return run_id or f"{name}__20261230T000000000000"
 
     monkeypatch.setattr(webapi.AirflowAdapter, "trigger", fake_trigger)
     return calls
@@ -373,7 +373,12 @@ def test_machine_admin_triggers_an_apply_job(jobs_file, store, triggered) -> Non
     headers = bearer(issue(store, ("ci:run",)))
 
     status, _ = route_request(
-        "POST", "/api/jobs/ship/run", jobs_file=jobs_file, store=store, headers=headers
+        "POST",
+        "/api/jobs/ship/run",
+        jobs_file=jobs_file,
+        store=store,
+        headers=headers,
+        mount=jobs_file.parent,  # gated apply persists its approval record here
     )
     assert status == 200  # guard admitted via registry+roles; the refinement
     # is evaluated against the subject's role permissions (prod-apply: admin)
@@ -401,7 +406,12 @@ def test_machine_rerun_of_an_apply_run_follows_the_role(
 
     rbac.set_role("bot", "admin")
     status, _ = route_request(
-        "POST", "/api/runs/ship__1/rerun", jobs_file=jobs_file, store=store, headers=headers
+        "POST",
+        "/api/runs/ship__1/rerun",
+        jobs_file=jobs_file,
+        store=store,
+        headers=headers,
+        mount=jobs_file.parent,  # gated apply persists its approval record here
     )
     assert status == 200
     assert triggered == ["ship"]

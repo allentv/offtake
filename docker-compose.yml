@@ -214,8 +214,11 @@ services:
       # Run snapshots (design D4) — results/artifacts/freshness endpoints
       # serve from here, and CI run staging (add-ci-runner-topology D1/D2)
       # writes runs/ci/<id>/{run.json,source.tar.gz} run records + status
-      # through this mount — hence read-write (the write surface is exactly
-      # the run/status directories).
+      # through this mount — hence read-write. The write surface is the
+      # run/status directories plus approval records
+      # (add-prod-apply-approval D2): ui-api persists
+      # approvals/<run_id>.json and the DAG's await_approval sensor reads
+      # it back through this same shared channel.
       - ./volumes/artifacts:/workspace/artifacts
       # RBAC role store (add-rbac D3) — writable: role mutations persist here.
       - ./volumes/state:/workspace/state
@@ -223,7 +226,8 @@ services:
       # machine-credential JSON lives here (the project dir is read-only).
       - ./volumes/credentials:/var/lib/offtake
       # Audit trail (add-audit-log D8) — writable: the append-only SQLite
-      # store; the artifacts mount stays read-only, so it lives here.
+      # store gets its own path beside the (shared, read-write) artifacts
+      # mount rather than living under it.
       - ./volumes/audit:/workspace/audit
 
   rustfs:
