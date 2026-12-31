@@ -35,10 +35,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from offtake import alerts, artifacts
+from offtake import alerts, approvals, artifacts
 from offtake.cli import PROFILES_DIR_ENV, STATE_DIR_ENV, _project_identity
 from offtake.jobspec import SPEC_VERSION, Job, JobSpec, JobSpecError, parse_job_spec
-from offtake.snapshot import snapshot_run
+from offtake.snapshot import ARTIFACTS_MOUNT, snapshot_run
 
 _LOG = logging.getLogger(__name__)
 
@@ -60,6 +60,13 @@ PROD_STATE_PUBLISH_TASK = "publish_prod_state"
 # Run-finalization snapshot (design D4): appended to every DAG, runs on any
 # outcome (trigger_rule all_done) so run detail always has data to show.
 RUN_SNAPSHOT_TASK = "snapshot_run"
+
+# Approval gate (add-prod-apply-approval D1): sensor task upstream of the
+# prod-write chain, off the pool. Each poke reads the approval record and
+# ends, so no worker slot or pool slot is held while a request waits.
+APPROVAL_GATE_TASK = "await_approval"
+APPROVAL_POKE_INTERVAL_S = 60
+APPROVAL_SENSOR_MODE = "reschedule"
 
 # Static DAG start: runs schedule from "now" forward only, with catchup off
 # (Airflow 2.10's core.catchup_by_default is True, so a nightly cron would
@@ -86,6 +93,7 @@ _JOB_FIELDS = (
     "freshness",
     "docs_refresh",
     "apply",
+    "approval_exempt",
 )
 
 
@@ -214,12 +222,15 @@ class AirflowAdapter:
             ", ".join(job.name for job in spec.jobs),
         )
 
-    def trigger(self, job_name: str, overrides: dict | None = None) -> str:
+    def trigger(self, job_name: str, overrides: dict | None = None, run_id: str | None = None) -> str:
         """Start a run of ``job_name``; return its run id (usable with status).
 
         ``overrides`` becomes the run's ``conf`` (readable from task context).
+        ``run_id`` pre-allocates the id (add-prod-apply-approval D2: the
+        control plane allocates it first so an approval record can be
+        persisted before the run exists); otherwise one is generated.
         """
-        run_id = f"{job_name}__{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}"
+        run_id = run_id or new_run_id(job_name)
         response = _api_request(
             "POST",
             f"/dags/{quote(job_name, safe='')}/dagRuns",
@@ -242,19 +253,30 @@ class AirflowAdapter:
         return _STATE_MAP[response["state"]]
 
 
+def new_run_id(job_name: str) -> str:
+    """The adapter's run-id form ``<job>__<timestamp>`` — callable by any
+    producer that must know the id before triggering (add-prod-apply-approval D2)."""
+    return f"{job_name}__{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}"
+
+
 @dataclass(frozen=True)
 class TaskDefinition:
     """One DAG task as plain data — exactly one of bash/python_callable."""
 
     task_id: str
     bash_command: str | None = None
-    python_callable: Callable[..., None] | None = None
+    python_callable: Callable[..., bool | None] | None = None
     trigger_rule: str = "all_success"
     upstream: tuple[str, ...] = ()
     on_failure_callback: Callable[..., None] = alerts.failure_callback
     pool: str | None = None  # apply tasks only: the serialized prod-write slot
     priority_weight: int | None = None  # apply tasks only: pool slot order (see render_dag)
     retries: int | None = None  # None = inherit default_args; 0 = fail fast (see render_dag)
+    # Approval gate (add-prod-apply-approval D1): a non-None sensor_mode
+    # renders a PythonSensor in that mode (poke_interval between reads);
+    # None renders the plain operator.
+    sensor_mode: str | None = None
+    poke_interval: int | None = None
 
 
 @dataclass(frozen=True)
@@ -532,6 +554,40 @@ def failed_chain_tasks(task_instances: Iterable[Any], exclude: str) -> list[str]
     )
 
 
+def _approval_gate_callable(job_name: str, mount: Path | None = None) -> Callable[..., bool]:
+    """Sensor poke for ``await_approval`` (add-prod-apply-approval D1/D2).
+
+    First poke of a record-less run (the scheduler path) creates the record
+    with the ``scheduler`` sentinel as requester, then waits. ``approved``
+    passes; ``rejected`` fails the task immediately without retries
+    (``AirflowFailException`` — the run snapshots as failed and the prod
+    chain never runs); ``pending`` keeps waiting. Record-read errors raise
+    normally and inherit default retries.
+
+    Airflow is imported lazily: this module stays importable without it.
+    """
+
+    def _gate(**context) -> bool:
+        run_id = str(context["run_id"])
+        target = ARTIFACTS_MOUNT if mount is None else mount  # module global: redirectable in tests
+        record = approvals.read(run_id, target)
+        if record is None:
+            approvals.create(run_id, job_name, approvals.SCHEDULER_REQUESTER, mount=target)
+            return False
+        status = record.get("status")
+        if status == "approved":
+            return True
+        if status == "rejected":
+            from airflow.exceptions import AirflowFailException  # pyrefly: ignore[missing-import]
+
+            raise AirflowFailException(
+                f"apply run {run_id!r} was rejected by {record.get('approver')}"
+            )
+        return False
+
+    return _gate
+
+
 def _snapshot_callable(dag_id: str, project: str, freshness: bool) -> Callable[..., None]:
     def _snapshot(**context) -> None:
         snapshot_run(
@@ -574,6 +630,13 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
     given (Airflow's default ``downstream`` rule would add the chain up and
     invert the order). A run's fetch can then only claim the slot after the
     previous run has published, which is what makes last-writer-wins hold.
+
+    Approval gate (add-prod-apply-approval D1): a gated apply (``apply``
+    and not ``approval_exempt``) renders one ``await_approval`` sensor
+    ahead of ``fetch_prod_state`` — off the pool, ``mode="reschedule"``,
+    ~60 s pokes — so the prod-write chain cannot start until a decision
+    releases it. Exempt and non-apply jobs render exactly as without the
+    gate.
     """
     project = str(project_dir)
     profiles = os.environ.get(PROFILES_DIR_ENV) or project
@@ -587,12 +650,16 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
         ]
 
     pool = APPLY_POOL_NAME if job.apply else None
+    gated = job.apply and not job.approval_exempt
     if job.apply:
         fetch_weight, build_weight, publish_weight = 1, 2, 3
         tasks = [
             TaskDefinition(
                 task_id=PROD_STATE_FETCH_TASK,
                 python_callable=_fetch_prod_state_callable(project),
+                # The gate is fetch's only extra upstream: everything below
+                # (pool, weights, trigger rules) is untouched by the gate.
+                upstream=(APPROVAL_GATE_TASK,) if gated else (),
                 pool=pool,
                 priority_weight=fetch_weight,
             ),
@@ -614,6 +681,19 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
                 priority_weight=publish_weight,
             ),
         ]
+        if gated:
+            # Root of the chain, deliberately pool-less: a pending request
+            # holds neither an apply-pool slot nor a worker slot while it
+            # reschedules between pokes.
+            tasks.insert(
+                0,
+                TaskDefinition(
+                    task_id=APPROVAL_GATE_TASK,
+                    python_callable=_approval_gate_callable(job.name),
+                    sensor_mode=APPROVAL_SENSOR_MODE,
+                    poke_interval=APPROVAL_POKE_INTERVAL_S,
+                ),
+            )
     else:
         tasks = [
             TaskDefinition(task_id="build", bash_command=_build_command(job, project, profiles))
@@ -683,6 +763,7 @@ def build_dag(definition: DagDefinition):
     from airflow.models import Pool  # pyrefly: ignore[missing-import]
     from airflow.operators.bash import BashOperator  # pyrefly: ignore[missing-import]
     from airflow.operators.python import PythonOperator  # pyrefly: ignore[missing-import]
+    from airflow.sensors.python import PythonSensor  # pyrefly: ignore[missing-import]
 
     from airflow import DAG  # pyrefly: ignore[missing-import]
 
@@ -708,7 +789,24 @@ def build_dag(definition: DagDefinition):
                 overrides = {"priority_weight": task.priority_weight, "weight_rule": "absolute"}
             if task.retries is not None:
                 overrides["retries"] = task.retries
-            if task.bash_command is not None:
+            if task.sensor_mode is not None:
+                # Approval gate (add-prod-apply-approval D1): reschedule
+                # mode — each poke reads the record and ends, so no worker
+                # or pool slot is held between pokes.
+                operator = PythonSensor(
+                    task_id=task.task_id,
+                    python_callable=task.python_callable,
+                    mode=task.sensor_mode,
+                    poke_interval=(
+                        task.poke_interval
+                        if task.poke_interval is not None
+                        else APPROVAL_POKE_INTERVAL_S
+                    ),
+                    trigger_rule=task.trigger_rule,
+                    on_failure_callback=task.on_failure_callback,
+                    **overrides,
+                )
+            elif task.bash_command is not None:
                 operator = BashOperator(
                     task_id=task.task_id,
                     bash_command=task.bash_command,

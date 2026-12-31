@@ -129,3 +129,37 @@ def test_load_from_file(tmp_path):
 def test_load_missing_file(tmp_path):
     with pytest.raises(JobSpecError, match="not found"):
         load_job_spec(tmp_path / "absent.yml")
+
+
+# --- approval_exempt (add-prod-apply-approval task 1.1, design D4) ----------
+
+
+def test_approval_exempt_defaults_off_and_validates_unchanged():
+    spec = parse_job_spec(VALID)
+    for job in spec.jobs:
+        assert job.approval_exempt is False
+
+
+def test_approval_exempt_true_on_apply_job_validates():
+    spec = parse_job_spec(
+        {
+            **VALID,
+            "jobs": [
+                {"name": "ship", "target": "prod", "apply": True, "approval_exempt": True}
+            ],
+        }
+    )
+    assert spec.job("ship").approval_exempt is True
+
+
+@pytest.mark.parametrize("value", ["yes", 1, "true"])
+def test_approval_exempt_rejects_non_boolean_naming_the_job(value):
+    with pytest.raises(JobSpecError, match="job 'ship'.*approval_exempt.*must be a boolean"):
+        parse_job_spec(
+            {**VALID, "jobs": [{"name": "ship", "target": "prod", "apply": True, "approval_exempt": value}]}
+        )
+
+
+def test_approval_exempt_on_non_apply_job_is_rejected_naming_the_job():
+    with pytest.raises(JobSpecError, match="job 'nightly'.*approval_exempt.*requires 'apply: true'"):
+        parse_job_spec({**VALID, "jobs": [{"name": "nightly", "target": "dev", "approval_exempt": True}]})

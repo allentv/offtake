@@ -13,6 +13,7 @@ from offtake.jobspec import Job
 from offtake.orchestrators.airflow import (
     APPLY_POOL_ENV,
     APPLY_POOL_NAME,
+    APPROVAL_GATE_TASK,
     PROD_STATE_FETCH_TASK,
     PROD_STATE_PUBLISH_TASK,
     RUN_SNAPSHOT_TASK,
@@ -35,13 +36,17 @@ def _render_apply(project="/workspace/project", **overrides):
 
 
 def test_apply_renders_fetch_build_publish_chain():
+    # Gated by default (approval_exempt defaults false): the gate sits
+    # ahead of fetch; the chain itself is unchanged.
     tasks, _ = _render_apply()
     assert list(tasks) == [
+        APPROVAL_GATE_TASK,
         PROD_STATE_FETCH_TASK,
         "build",
         PROD_STATE_PUBLISH_TASK,
         RUN_SNAPSHOT_TASK,
     ]
+    assert tasks[PROD_STATE_FETCH_TASK].upstream == (APPROVAL_GATE_TASK,)
     assert tasks["build"].upstream == (PROD_STATE_FETCH_TASK,)
     assert tasks[PROD_STATE_PUBLISH_TASK].upstream == ("build",)
 
@@ -189,16 +194,21 @@ def test_publish_failure_fails_the_run(tmp_path, monkeypatch):
 def test_pool_present_only_on_apply_tasks(monkeypatch):
     monkeypatch.delenv(APPLY_POOL_ENV, raising=False)
     tasks, definition = _render_apply()
-    on_pool = [t for t in definition.tasks if t.task_id != RUN_SNAPSHOT_TASK]
+    off_pool = {RUN_SNAPSHOT_TASK, APPROVAL_GATE_TASK}  # snapshot + gate never hold the slot
+    on_pool = [t for t in definition.tasks if t.task_id not in off_pool]
     assert all(task.pool == APPLY_POOL_NAME for task in on_pool)
 
     plain = render_dag(Job(name="n", freshness=True, docs_refresh=True), "p")
     assert all(task.pool is None for task in plain.tasks)
-    # The snapshot must never hold the single prod-write slot.
+    # The snapshot must never hold the single prod-write slot; neither may
+    # the approval gate (it waits off-pool by design).
     assert all(
-        t.pool == APPLY_POOL_NAME for tid, t in tasks.items() if tid != RUN_SNAPSHOT_TASK
+        t.pool == APPLY_POOL_NAME
+        for tid, t in tasks.items()
+        if tid not in (RUN_SNAPSHOT_TASK, APPROVAL_GATE_TASK)
     )
     assert tasks[RUN_SNAPSHOT_TASK].pool is None
+    assert tasks[APPROVAL_GATE_TASK].pool is None
 
 
 def test_pool_slot_count_from_env_default_one(monkeypatch):
@@ -214,6 +224,7 @@ def test_pool_slot_count_from_env_default_one(monkeypatch):
 def test_apply_freshness_and_docs_chain_after_publish():
     tasks, _ = _render_apply(freshness=True, docs_refresh=True)
     assert list(tasks) == [
+        APPROVAL_GATE_TASK,
         PROD_STATE_FETCH_TASK,
         "build",
         PROD_STATE_PUBLISH_TASK,
