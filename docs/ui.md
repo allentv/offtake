@@ -17,6 +17,7 @@ crumbs).
 | Screen | Route | Served from |
 |---|---|---|
 | Login | `/login` | `GET /api/auth/methods` + `POST /api/auth/login` (outside the app shell — no nav, no breadcrumb; setup guidance when nothing is configured) |
+| Device approval | `/devices/approve?request_id=…` | `GET /api/auth/device-requests/{request_id}` with approve/deny decisions (outside the app shell like Login — no nav, no breadcrumb; its own session guard sends signed-out openers to `/login?next=…` and back) |
 | Jobs list | `/jobs` | `GET /api/jobs` + last run from `GET /api/runs` |
 | Job detail | `/jobs/{name}` | job spec + `GET /api/runs?job={name}` |
 | Run history | `/runs` | `GET /api/runs` |
@@ -66,6 +67,12 @@ authentication routes that skip authorization. Unlisted routes default to
 | `POST /api/auth/logout` | exempt (auth) | revoke the session and clear the cookie |
 | `GET /api/auth/oidc/start` | exempt (auth) | 302 to the OIDC provider (PKCE); `?next=` where to land after sign-in |
 | `GET /api/auth/oidc/callback` | exempt (auth) | provider redirect → 302 into the app carrying the session cookie, or 302 to `/login?error=…` with no session |
+| `POST /api/auth/device-requests` | exempt (auth) | open a pending device registration `{device_id, public_key, label}` → 200 `{request_id, approval_url, device_id, label, fingerprint}`; public by design (the CLI has no session yet), throttled like login, 400 `invalid_request` for a malformed id/key/label |
+| `GET /api/auth/device-requests/{request_id}` | exempt (auth) | one registration's status `pending`/`approved`/`denied`/`expired` (+ `subject` once approved); the unguessable id gates exactly this registration — label, fingerprint, subject, nothing else; 404 `not_found` for an unknown id |
+| `POST /api/auth/device-requests/{request_id}/approve` | exempt (auth) + session | approve → 200 `{status, device_id, label, fingerprint, subject}`; upserts the grant bound to the *session* subject (a re-registration replaces its key and clears revocation) and audits `device.grant`; 401 `unauthorized` without a session, 404 unknown, 409 `already_decided` |
+| `POST /api/auth/device-requests/{request_id}/deny` | exempt (auth) + session | deny → 200 `{"status": "denied", "device_id": …}`; same envelopes as approve; creates no grant and audits nothing |
+| `GET /api/auth/devices` | exempt (auth) + session | the session subject's own grants, newest first; revoked grants stay listed so an owner can see why access stopped |
+| `DELETE /api/auth/devices/{device_id}` | exempt (auth) + session | idempotent revoke → 200 `{"device_id": …, "revoked": true}` — own grant always, another subject's only as admin (403 otherwise), 404 unknown; audits `device.revoke` on the first transition only |
 | `GET /api/jobs` | viewer | job specs parsed from `offtake.jobs.yml` |
 | `GET /api/runs[?job=name]` | viewer | run history, newest first (proxied from Airflow's REST API) |
 | `GET /api/runs/{run_id}` | viewer | one run |
@@ -91,7 +98,7 @@ authentication routes that skip authorization. Unlisted routes default to
 | `GET /api/roles` | admin (`roles`) | every `{subject, role}` assignment |
 | `PUT /api/roles/{subject}` | admin (`roles`) | set `{role: "viewer"\|"developer"\|"admin"}`; 400 `bad_request` for an unknown role, 409 `conflict` when it would remove the last admin |
 | `DELETE /api/roles/{subject}` | admin (`roles`) | revoke an assignment (404 when the subject holds none); 409 `conflict` for the last admin |
-| `GET /api/audit` | admin | the append-only audit trail — `{events, next_cursor}` newest first with `actor`, `action`, and `since` (RFC 3339, inclusive, AND-ed) filters, `limit` 1–500 (default 50), opaque `cursor` continuation; 400 `invalid_query` for a malformed filter/cursor/limit, 405 for a non-GET method, unknown parameters ignored; an empty trail → `{"events": [], "next_cursor": null}` |
+| `GET /api/audit` | admin | the append-only audit trail — `{events, next_cursor}` newest first with `actor`, `action` (device lifecycle: `device.grant`, `device.revoke`), and `since` (RFC 3339, inclusive, AND-ed) filters, `limit` 1–500 (default 50), opaque `cursor` continuation; 400 `invalid_query` for a malformed filter/cursor/limit, 405 for a non-GET method, unknown parameters ignored; an empty trail → `{"events": [], "next_cursor": null}` |
 
 Example payloads (kept in sync with `tests/test_webapi_lineage.py`):
 

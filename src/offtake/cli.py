@@ -29,7 +29,20 @@ from typing import Any
 
 import yaml
 
-from offtake import __version__, artifacts, audit, credentials, lineage, profiles, report
+from offtake import (
+    __version__,
+    artifacts,
+    audit,
+    credentials,
+    deviceauth,
+    devlogin,
+    devstate,
+    doctor,
+    lineage,
+    profiles,
+    proxy,
+    report,
+)
 
 EXIT_OK = 0
 EXIT_DBT_FAIL = 1
@@ -280,7 +293,7 @@ def _http_json(method: str, url: str, payload: Any | None = None, timeout: float
     only a request that never completed raises :class:`CiTransportError`.
     """
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = api_headers()
+    headers = _stack_headers(method, url, data)
     if data is not None:
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -296,6 +309,15 @@ def _http_json(method: str, url: str, payload: Any | None = None, timeout: float
             raw = b""
     except (urllib.error.URLError, OSError) as exc:
         raise CiTransportError(f"{method} {url} failed: {_transport_detail(exc, timeout)}") from None
+    if status == 401 and deviceauth.DEVICE_AUTH_HEADER in headers:
+        # add-dev-proxy spec ("a rejected identity triggers the re-login flow"):
+        # the 401 envelope itself reaches the caller for its own message and
+        # exit-2 mapping; the instruction is relayed here, once, and nothing
+        # is ever retried with cached credentials.
+        print(
+            "offtake: the stack rejected this device's grant (401) — run `offtake dev login` to re-register it",
+            file=sys.stderr,
+        )
     try:
         parsed = json.loads(raw) if raw else None
     except ValueError:
@@ -311,7 +333,8 @@ def probe_topology(api_base: str) -> tuple[bool, str]:
     response: CI-vendor identity never enters it (spec: vendor invisibility).
     """
     url = f"{api_base.rstrip('/')}/api/ci/topology"
-    request = urllib.request.Request(url, headers=api_headers(), method="GET")
+    request_headers = _stack_headers("GET", url)
+    request = urllib.request.Request(url, headers=request_headers, method="GET")
     try:
         with urllib.request.urlopen(request, timeout=TOPOLOGY_PROBE_TIMEOUT_S) as response:
             status = int(getattr(response, "status", 200))
@@ -322,6 +345,10 @@ def probe_topology(api_base: str) -> tuple[bool, str]:
         if _is_timeout(exc):
             return False, f"probe timed out after {TOPOLOGY_PROBE_TIMEOUT_S:g}s"
         return False, f"stack unreachable ({_transport_detail(exc, TOPOLOGY_PROBE_TIMEOUT_S)})"
+    if status == 401 and deviceauth.DEVICE_AUTH_HEADER in request_headers:
+        # A rejected grant is a configuration dead-end for stack-backed modes:
+        # surface the re-login instruction instead of a bare status.
+        return False, "device grant rejected (HTTP 401) — run `offtake dev login`"
     if status != 200:
         return False, f"probe got HTTP {status}"
     try:
@@ -815,6 +842,21 @@ def api_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _stack_headers(method: str, url: str, body: bytes | None = None) -> dict[str, str]:
+    """Headers for one stack call: the bearer credential when configured, else the local
+    device signature (add-dev-proxy D2) — signed end-to-end by the CLI, so the proxy only
+    ever transports the headers. With neither, ``{}`` keeps today's unauthenticated
+    behavior byte-identical.
+    """
+    headers = api_headers()
+    if headers:
+        return headers  # bearer wins on the server too; a second identity would be noise
+    signed = devstate.sign_stack_request(method, url, body)
+    if signed:
+        headers.update(signed)
+    return headers
+
+
 def _fmt_ts(value: float | None, missing: str) -> str:
     if value is None:
         return missing
@@ -892,11 +934,27 @@ def cmd_credentials_rotate(args: argparse.Namespace) -> int:
 
 
 def _add_api_url_arg(parser: argparse.ArgumentParser) -> None:
-    """Shared API-base convention: --api-url (env OFFTAKE_API_URL, default localhost:8080)."""
+    """Shared API-base convention: --api-url > OFFTAKE_API_URL > the resolved
+    endpoint > localhost:8080 (filled in :func:`_apply_endpoint_resolution`).
+
+    ``default=None`` is the "not explicitly set" sentinel — resolution in
+    ``main()`` supplies the effective base, so an explicit flag still wins
+    over every env/endpoint tier.
+    """
     parser.add_argument(
         "--api-url",
-        default=os.environ.get(API_URL_ENV, DEFAULT_API_URL),
-        help=f"ui-api base URL (env: {API_URL_ENV}, default: {DEFAULT_API_URL})",
+        default=None,
+        help=f"ui-api base URL (env: {API_URL_ENV}; default: --endpoint, then the resolved endpoint, "
+        f"then {DEFAULT_API_URL})",
+    )
+
+
+def _add_endpoint_arg(parser: argparse.ArgumentParser) -> None:
+    """The documented stack-endpoint precedence (add-dev-proxy D4)."""
+    parser.add_argument(
+        "--endpoint",
+        default=None,
+        help=f"stack endpoint (env: {proxy.ENDPOINT_ENV}; default: a running `offtake dev up` proxy, else none)",
     )
 
 
@@ -945,6 +1003,32 @@ def cmd_audit_verify(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_dev_login(args: argparse.Namespace) -> int:
+    """``offtake dev login`` — register this device via browser approval (D1).
+
+    Exit contract: 0 approved, 2 for denial, expiry, an unreachable stack,
+    or no resolved endpoint (a configuration problem either way).
+    """
+    if not args.endpoint:
+        print(
+            "offtake: no stack endpoint resolved — pass --endpoint, set "
+            f"{proxy.ENDPOINT_ENV}, or see docs/dev-proxy.md",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    return devlogin.run_login(args.endpoint, http=_http_json)
+
+
+def cmd_dev_up(args: argparse.Namespace) -> int:
+    """``offtake dev up`` — the AF_UNIX forwarding agent (D3); Ctrl-C exits 0 and removes the socket."""
+    return proxy.run_agent(args.upstream)
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """``offtake doctor`` — local setup against the stack (D8): reports every check, 0/1/2."""
+    return doctor.run_doctor(args.endpoint, project=Path(args.project), http=_http_json)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="offtake",
@@ -983,6 +1067,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="prod-state transport (default: store; api fetches the manifest via GET /api/artifacts/...)",
     )
     _add_api_url_arg(run)
+    _add_endpoint_arg(run)
     run.set_defaults(func=cmd_ci_run)
 
     cleanup = ci_sub.add_parser(
@@ -1029,6 +1114,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="prod-state transport (default: store; api fetches the manifest via GET /api/artifacts/...)",
     )
     _add_api_url_arg(build)
+    _add_endpoint_arg(build)
     build.set_defaults(func=cmd_ci_build)
 
     ci_report = ci_sub.add_parser(
@@ -1068,6 +1154,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="fetch the run's artifacts via GET {api-url}/api/runs/{id}/artifacts/... instead of --from",
     )
     _add_api_url_arg(ci_report)
+    _add_endpoint_arg(ci_report)
     ci_report.set_defaults(func=cmd_ci_report)
 
     ci_worker = ci_sub.add_parser(
@@ -1128,6 +1215,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="upload transport (default: store; api POSTs each artifact to /api/artifacts/...)",
     )
     _add_api_url_arg(push)
+    _add_endpoint_arg(push)
     push.set_defaults(func=cmd_artifacts_push)
 
     ensure = art_sub.add_parser(
@@ -1168,6 +1256,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="seed transport (default: store; api uses GET-then-POST /api/artifacts/...)",
     )
     _add_api_url_arg(seed_state)
+    _add_endpoint_arg(seed_state)
     seed_state.set_defaults(func=cmd_artifacts_seed_state)
 
     selection = sub.add_parser(
@@ -1232,11 +1321,68 @@ def build_parser() -> argparse.ArgumentParser:
     rotate.add_argument("credential_id", metavar="ID", help="credential id, as printed by list")
     rotate.set_defaults(func=cmd_credentials_rotate)
 
+    dev = sub.add_parser("dev", help="developer device commands: browser-approved login and the local proxy")
+    dev_sub = dev.add_subparsers(dest="dev_command", required=True)
+
+    dev_login = dev_sub.add_parser(
+        "login",
+        help="register this device through browser approval (exit 0 approved; 2 denied/expired/unreachable)",
+    )
+    _add_endpoint_arg(dev_login)
+    dev_login.set_defaults(func=cmd_dev_login)
+
+    dev_up = dev_sub.add_parser(
+        "up",
+        help="serve the owner-restricted unix-socket proxy, forwarding signed requests to the stack",
+    )
+    dev_up.add_argument(
+        "--upstream",
+        default=os.environ.get(proxy.UPSTREAM_ENV, proxy.DEFAULT_UPSTREAM),
+        help=f"stack base URL to forward to (env: {proxy.UPSTREAM_ENV}, default: {proxy.DEFAULT_UPSTREAM})",
+    )
+    dev_up.set_defaults(func=cmd_dev_up)
+
+    doctor_cmd = sub.add_parser(
+        "doctor",
+        help="validate local setup against the stack; reports every failing check "
+        "(exit 0 all pass, 1 runtime failure, 2 configuration problem)",
+    )
+    _add_endpoint_arg(doctor_cmd)
+    doctor_cmd.add_argument(
+        "--project",
+        type=Path,
+        default=Path(os.environ.get(PROJECT_DIR_ENV, ".")),
+        help=f"dbt project directory (env: {PROJECT_DIR_ENV}, default: .)",
+    )
+    doctor_cmd.set_defaults(func=cmd_doctor)
+
     return parser
+
+
+def _apply_endpoint_resolution(args: argparse.Namespace) -> argparse.Namespace:
+    """Resolve the stack endpoint once, before dispatch (add-dev-proxy D4).
+
+    ``resolve_endpoint`` owns the documented precedence — ``--endpoint`` >
+    ``OFFTAKE_ENDPOINT`` > a live local proxy > ``None`` — and ``None``
+    changes nothing: every subcommand keeps today's local-only behavior and
+    exit codes. An explicit ``--api-url`` / ``OFFTAKE_API_URL`` still selects
+    the direct API base (CI's documented transport) and outranks the resolved
+    endpoint; the endpoint fills the default only when neither is set. A
+    ``unix://`` base installs the urllib transport once.
+    """
+    endpoint = proxy.resolve_endpoint(getattr(args, "endpoint", None))
+    args.endpoint = endpoint
+    if hasattr(args, "api_url"):
+        args.api_url = args.api_url or os.environ.get(API_URL_ENV) or endpoint or DEFAULT_API_URL
+    effective = endpoint or getattr(args, "api_url", "") or ""
+    if effective.startswith("unix://"):
+        proxy.install_transport()
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    _apply_endpoint_resolution(args)
     # Explicit dev identity: derive the personal workspace env before any dbt
     # subprocess, and make prod unreachable for that run (design D1).
     try:

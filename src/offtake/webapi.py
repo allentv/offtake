@@ -24,7 +24,20 @@ from pathlib import Path
 from typing import Any, NoReturn, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import alerts, approvals, artifacts, audit, auth, credentials, lineage, oidc, rbac, workload
+from . import (
+    alerts,
+    approvals,
+    artifacts,
+    audit,
+    auth,
+    credentials,
+    deviceauth,
+    grants,
+    lineage,
+    oidc,
+    rbac,
+    workload,
+)
 from .cli import _project_identity
 from .jobspec import Job, JobSpecError, load_job_spec
 from .orchestrators.airflow import (
@@ -298,6 +311,178 @@ def _logout(cookie: str | None) -> tuple[int, Json]:
     """``POST /api/auth/logout`` — revoke server-side state and cookie (D2)."""
     auth.destroy_session(cookie)
     return 200, CookiePayload({"ok": True}, auth.clear_cookie())
+
+
+def _session_or_401(cookie: str | None) -> str:
+    """The session subject, or the standard 401 (add-login seam).
+
+    The ``/api/auth/*`` namespace is guard-exempt, so handlers below own
+    their own session checks — approve/deny and the device routes all
+    demand a live identity before touching any state.
+    """
+    session = auth.session_from_cookie(cookie)
+    if session is None:
+        raise ApiError(401, "unauthorized", "not authenticated")
+    return str(session["subject"])
+
+
+def _device_request_create(body: bytes | None, client: str | None) -> tuple[int, Json]:
+    """``POST /api/auth/device-requests`` — open a pending registration (add-dev-proxy D1).
+
+    Unauthenticated by design: the CLI has no session yet, so the endpoint
+    validates itself and is throttled exactly like ``_login`` (the design
+    risk note prices the exposure at the failed-attempt rate). Every
+    rejection records a failure; a clean create clears the key.
+    """
+    retry_after = auth.throttle_retry_after(client, "device-request")
+    if retry_after is not None:
+        raise ApiError(429, "throttled", f"too many failed attempts; retry in {int(retry_after) + 1}s")
+    try:
+        data = _json_body(body)
+    except ApiError:
+        auth.record_failure(client, "device-request")
+        raise
+    device_id = data.get("device_id")
+    public_key = data.get("public_key")
+    label = data.get("label", "")
+    if not isinstance(device_id, str) or not device_id:
+        auth.record_failure(client, "device-request")
+        raise ApiError(400, "invalid_request", "device_id must be a non-empty string")
+    if not isinstance(public_key, str) or not public_key:
+        auth.record_failure(client, "device-request")
+        raise ApiError(400, "invalid_request", "public_key must be a PEM public key string")
+    if not isinstance(label, str):
+        auth.record_failure(client, "device-request")
+        raise ApiError(400, "invalid_request", "label must be a string")
+    try:
+        deviceauth.load_public_key(public_key)
+    except ValueError:
+        auth.record_failure(client, "device-request")
+        raise ApiError(400, "invalid_request", "public_key is not a valid PEM public key") from None
+    auth.clear_failures(client, "device-request")
+    request_id, _record = grants.pending_create(device_id, public_key, label)
+    return 200, {
+        "request_id": request_id,
+        "approval_url": f"/devices/approve?request_id={request_id}",
+        "device_id": device_id,
+        "label": label,
+        "fingerprint": deviceauth.fingerprint(public_key),
+    }
+
+
+def _device_request_poll(request_id: str) -> tuple[int, Json]:
+    """``GET /api/auth/device-requests/{request_id}`` — status only (D1).
+
+    The unguessable id gates exactly this registration: it reveals label,
+    fingerprint, and (once approved) the bound subject — nothing else —
+    and never grants data access.
+    """
+    record = grants.pending_get(request_id)
+    if record is None:
+        raise ApiError(404, "not_found", f"unknown device request: {request_id!r}")
+    payload: Json = {
+        "request_id": request_id,
+        "status": record["status"],
+        "device_id": record["device_id"],
+        "label": record.get("label", ""),
+        "fingerprint": deviceauth.fingerprint(str(record["public_key"])),
+    }
+    if record["status"] == "approved":
+        payload["subject"] = record.get("subject")
+    return 200, payload
+
+
+def _device_decision(request_id: str, decision: str, cookie: str | None) -> tuple[int, Json]:
+    """``POST /api/auth/device-requests/{id}/approve|deny`` — one session, one decision (D1).
+
+    The session subject IS the grant's identity. Approve upserts — a repeat
+    registration of the same device_id replaces its key and clears any
+    revocation (re-login must restore access) — and emits ``device.grant``;
+    deny (like expiry) creates no grant and emits nothing (the audit schema
+    reserves only grant/revoke for devices).
+    """
+    subject = _session_or_401(cookie)
+    record = grants.pending_get(request_id)
+    if record is None:
+        raise ApiError(404, "not_found", f"unknown device request: {request_id!r}")
+    if record["status"] != "pending":
+        raise ApiError(409, "already_decided", f"device request is already {record['status']}")
+    decided = grants.pending_decide(request_id, decision, subject)
+    if decided is None:
+        # Lost a race with a concurrent decision between the read and here.
+        raise ApiError(409, "already_decided", "device request is already decided")
+    device_id = str(decided["device_id"])
+    if decision != "approved":
+        return 200, {"status": "denied", "device_id": device_id}
+    label = str(decided.get("label", ""))
+    grant: Json = {
+        "device_id": device_id,
+        "public_key": decided["public_key"],
+        "subject": subject,
+        "label": label,
+        "created_at": grants.now_iso(),
+        "revoked": False,
+    }
+    grants.put(grant)
+    principal, actor_type = _audit_actor(rbac.Identity(subject))
+    audit.emit(
+        identity=principal,
+        actor_type=actor_type,  # session principal → human (audit-event.v1 enum)
+        action="device.grant",
+        target=f"device:{device_id}",
+        outcome="success",
+        detail={"label": label},
+    )
+    return 200, {
+        "status": "approved",
+        "device_id": device_id,
+        "label": label,
+        "fingerprint": deviceauth.fingerprint(str(grant["public_key"])),
+        "subject": subject,
+    }
+
+
+def _devices_list(cookie: str | None) -> tuple[int, Json]:
+    """``GET /api/auth/devices`` — the session subject's own grants (D1).
+
+    Revoked grants stay listed so a client can see why it was cut off.
+    Ordering: created_at descending — the newest registration first.
+    """
+    subject = _session_or_401(cookie)
+    devices = [record for record in grants.load().values() if record.get("subject") == subject]
+    devices.sort(key=lambda record: str(record.get("created_at", "")), reverse=True)
+    return 200, {"devices": devices}
+
+
+def _devices_revoke(device_id: str, cookie: str | None) -> tuple[int, Json]:
+    """``DELETE /api/auth/devices/{device_id}`` — idempotent kill switch (D5).
+
+    Self-revoke is always allowed; revoking another subject's grant demands
+    the ``admin`` permission, resolved fresh from the role store here (the
+    auth namespace is guard-exempt, so this handler owns the check — the
+    add-rbac seam, no role caching). One ``device.revoke`` audit event per
+    actual transition, never for an already-revoked grant.
+    """
+    subject = _session_or_401(cookie)
+    record = grants.get(device_id)
+    if record is None:
+        raise ApiError(404, "not_found", f"unknown device: {device_id!r}")
+    owner = str(record.get("subject") or "")
+    if owner != subject:
+        _require_permission(rbac.Identity(subject), "admin", f"DELETE /api/auth/devices/{device_id}")
+    was_revoked = bool(record.get("revoked"))
+    grants.revoke(device_id)
+    if not was_revoked:
+        principal, actor_type = _audit_actor(rbac.Identity(subject))
+        audit.emit(
+            identity=principal,
+            actor_type=actor_type,
+            action="device.revoke",
+            target=f"device:{device_id}",
+            outcome="success",
+            detail={"label": str(record.get("label", "")), "subject": owner},
+        )
+    return 200, {"device_id": device_id, "revoked": True}
 
 
 def _trigger_job(
@@ -1116,6 +1301,34 @@ def _route(
         location, token = oidc.callback(parse_qs(parts.query))
         return 302, RedirectPayload(location, auth.session_cookie(token) if token else None)
 
+    if segments[:2] == ["api", "auth"] and segments[2:3] == ["device-requests"]:
+        # add-dev-proxy D1: create → poll → decide, all under the guard-exempt
+        # auth namespace — session checks live inside the handlers, and the
+        # failed-attempt throttle lives in _device_request_create.
+        if len(segments) == 3:
+            _require_method(method, "POST", path)
+            return _device_request_create(body, client)
+        if len(segments) == 4:
+            _require_method(method, "GET", path)
+            return _device_request_poll(unquote(segments[3]))
+        if len(segments) == 5 and segments[4] in ("approve", "deny"):
+            _require_method(method, "POST", path)
+            decision = "approved" if segments[4] == "approve" else "denied"
+            return _device_decision(unquote(segments[3]), decision, cookie)
+        raise ApiError(404, "not_found", f"no route for {method} {path}")
+
+    if segments[:2] == ["api", "auth"] and segments[2:3] == ["devices"]:
+        # add-dev-proxy D1/D5: list own grants (revoked included), revoke as
+        # an idempotent kill switch with the RBAC admin capability deciding
+        # who may revoke another subject's device.
+        if len(segments) == 3:
+            _require_method(method, "GET", path)
+            return _devices_list(cookie)
+        if len(segments) == 4:
+            _require_method(method, "DELETE", path)
+            return _devices_revoke(unquote(segments[3]), cookie)
+        raise ApiError(404, "not_found", f"no route for {method} {path}")
+
     if segments[:2] == ["api", "auth"] and segments[2:3] == ["workload-token"]:
         # Auth-exempt namespace (D6): the guard skips it and the handler
         # validates the workload token itself — discovery, JWKS, and the
@@ -1455,6 +1668,32 @@ def _authenticate_bearer(
     return rbac.Identity(subject, kind="machine", scopes=tuple(entry["scopes"]))
 
 
+def _authenticate_device(
+    headers: Mapping[str, str], method: str, target: str, body: bytes | None
+) -> rbac.Identity:
+    """Verify ``X-Offtake-Device-Auth`` against the device's grant (add-dev-proxy D2/D6).
+
+    Proof of possession, identity reference only: the grant resolves the
+    subject; roles resolve fresh from the add-rbac seam on the guard's
+    normal permission path below — nothing role-shaped is cached here or
+    carried in the signature. Every failure raises the standard 401
+    envelope, so a present signature never falls back to the session cookie.
+    """
+    device_id = deviceauth._header(headers, deviceauth.DEVICE_ID_HEADER)
+    if not device_id:
+        raise ApiError(401, "unauthorized", f"missing {deviceauth.DEVICE_ID_HEADER} header")
+    grant = grants.active(device_id)
+    if grant is None:
+        # Unknown or revoked reads the same here; the CLI appends the
+        # re-login instruction (add-dev-proxy D6 — its side of the seam).
+        raise ApiError(401, "unauthorized", "device grant is unknown or revoked")
+    try:
+        deviceauth.verify_request(headers, method, target, body, str(grant["public_key"]))
+    except deviceauth.DeviceAuthError as exc:
+        raise ApiError(401, "unauthorized", str(exc)) from None
+    return rbac.Identity(str(grant["subject"]))
+
+
 def route_request(
     method: str,
     target: str,
@@ -1474,8 +1713,11 @@ def route_request(
     Order is fixed (add-machine-credentials D1, on top of add-rbac D1):
     an ``Authorization: Bearer`` header authenticates a machine credential
     (401 invalid, 403 ``insufficient_scope``) and wins over any session
-    cookie; otherwise establish the session identity (401), authorize it
-    against the route's declared permission (403), then dispatch. The
+    cookie; failing that, on a guarded route an incoming device signature
+    (add-dev-proxy D2/D6) authenticates through its grant or 401s without
+    ever consulting the cookie; otherwise establish the session identity
+    (401), authorize it against the route's declared permission (403),
+    then dispatch. The
     identity defaults to the session subject; ``identity=`` carries a
     pre-built principal instead (test seam — skips the bearer branch).
     ``headers`` and ``store`` inject the credential path so tests drive it
@@ -1496,12 +1738,25 @@ def route_request(
     # Exempt paths never consult the registry or the store; an explicit
     # identity= bypasses the branch entirely (existing seam).
     bearer_header = auth_header if identity is None and needs_session else None
-    if bearer_header is None and identity is None:
+    # Device signature (add-dev-proxy D2/D6): on a guarded route with no
+    # bearer, a present X-Offtake-Device-Auth takes the request — verified
+    # below before the session lookup, so a bad signature raises 401 instead
+    # of ever falling through to the cookie.
+    device_token = (
+        deviceauth._header(headers, deviceauth.DEVICE_AUTH_HEADER)
+        if identity is None and needs_session and bearer_header is None and headers is not None
+        else None
+    )
+    if bearer_header is None and identity is None and device_token is None:
         session = auth.session_from_cookie(cookie)
         if session is not None:
             identity = rbac.Identity(subject=str(session["subject"]))
     machine = False
     try:
+        if device_token is not None and headers is not None:
+            # Verified against the ORIGINAL target: claims cover path+query and
+            # deviceauth.canonical_path normalizes exactly as the CLI signs.
+            identity = _authenticate_device(headers, method, target, body)
         if bearer_header is not None:
             identity = _authenticate_bearer(bearer_header, method, path, store)
             machine = True

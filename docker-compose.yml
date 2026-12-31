@@ -190,6 +190,13 @@ services:
       # Role store (add-rbac D3): writable path — the project dir is
       # mounted read-only below, so the code default cannot write there.
       OFFTAKE_ROLES_FILE: ${OFFTAKE_ROLES_FILE:-/workspace/state/roles.json}
+      # Device grant store (add-dev-proxy D5): writable state-dir path — same
+      # reason as the role store; the ./volumes/state mount below keeps grants
+      # across ui-api restarts so no device is logged out by a redeploy.
+      OFFTAKE_DEVICES_FILE: ${OFFTAKE_DEVICES_FILE:-/workspace/state/devices.json}
+      # Version pin (add-dev-proxy D7): reported by GET /api/version — must stay
+      # the dbt version runner/Dockerfile pins (the image's dbt-oss == 2.0.15).
+      OFFTAKE_DBT_VERSION: ${OFFTAKE_DBT_VERSION:-2.0.15}
       # Credential store (add-machine-credentials D2): writable path —
       # same reason as the role store: the code default
       # $OFFTAKE_PROJECT_DIR/.offtake/credentials.json lands under the

@@ -12,6 +12,7 @@ import { runDetailRoutes } from "../features/runs/routes";
 import { environmentSettingsRoutes } from "../features/settings/environments/routes";
 import { notificationSettingsRoutes } from "../features/settings/notifications/routes";
 import { loginRoutes } from "../features/auth/routes";
+import { deviceRoutes } from "../features/devices/routes";
 
 /**
  * URL-per-screen routes (app-shell spec): deep links and refresh preserve
@@ -21,6 +22,9 @@ import { loginRoutes } from "../features/auth/routes";
 export const routes: RouteObject[] = [
   // Outside the app shell (add-login D6): no guard, no nav, no crumb.
   ...loginRoutes,
+  // add-dev-proxy D1: guarded by its own loader — the approval page needs
+  // a session but never the nav.
+  ...deviceRoutes,
   {
     path: "/",
     element: <App />,

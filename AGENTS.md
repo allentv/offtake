@@ -88,10 +88,12 @@ openspec/                specs (current behavior) and changes (planned work)
 ## Conventions
 
 - Python ≥ 3.11, stdlib-first; runtime deps are PyYAML, boto3 (S3
-  artifact store), PyJWT (OIDC ID-token signature verification —
-  added by `add-login`, design D4, as a flagged rule amendment), and
-  jsonschema (audit-event validation at emission — `add-audit-log` task 1.1,
-  the named hand-off from `add-ci-event-ingress`).
+  artifact store), PyJWT with its `[crypto]` extra (`cryptography`) —
+  OIDC ID-token signature verification (added by `add-login`, design D4)
+  and device keypairs/request signing (added by `add-dev-proxy`, design
+  D2), each a flagged rule amendment — and jsonschema (audit-event
+  validation at emission — `add-audit-log` task 1.1, the named hand-off
+  from `add-ci-event-ingress`).
 - Frontend (`web/`): follow
   [.agents/skills/react-conventions/SKILL.md](.agents/skills/react-conventions/SKILL.md)
   for React/TypeScript work. The repo also vendors UI skills under

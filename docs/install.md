@@ -11,6 +11,8 @@
 - For local CLI/development: Python ≥ 3.11 and [uv](https://docs.astral.sh/uv/)
   (or any Python package manager), plus `dbt-oss` on your PATH for `offtake ci *`
   outside the container
+- For the local CLI proxy and `offtake doctor`: a running stack and a
+  browser to approve device login ([dev-proxy.md](dev-proxy.md))
 
 ## Run the stack
 
@@ -120,6 +122,12 @@ pipelines/reference-ci.sh
 | `OFFTAKE_OIDC_SCOPES` | `openid profile email` | OIDC scopes |
 | `OFFTAKE_OIDC_REDIRECT_URI` | `http://localhost:8081/api/auth/oidc/callback` | registered OIDC callback; behind the proxy use `https://<host>/api/auth/oidc/callback` |
 | `AIRFLOW_BASE_URL` | `http://localhost:8080/airflow` | Airflow REST API base URL used by the orchestrator adapter |
+| `OFFTAKE_DBT_VERSION` | `2.0.15` (compose) | dbt version pin served by `GET /api/version` — what `offtake doctor` compares local dbt against (runner/airflow images pin `dbt-oss==2.0.15`) |
+| `OFFTAKE_ENDPOINT` | — | stack endpoint for stack-backed subcommands: `--endpoint` > this > a running `offtake dev up` proxy > none ([dev-proxy.md](dev-proxy.md)) |
+| `OFFTAKE_UPSTREAM` | `http://localhost:8080` | upstream base URL the `offtake dev up` proxy forwards to |
+| `OFFTAKE_PROXY_SOCKET` | `<dev state dir>/proxy.sock` | proxy socket location — an absolute path wins, relative values are ignored ([dev-proxy.md](dev-proxy.md)) |
+| `OFFTAKE_DEV_STATE_DIR` | `~/.local/state/offtake/dev` | local device state (0700): keypair `device.json` + `identity.json` — identity only, never tokens or roles ([dev-proxy.md](dev-proxy.md)) |
+| `OFFTAKE_DEVICES_FILE` | `.offtake/devices.json` (compose `ui-api`: `/workspace/state/devices.json`) | server-side device grant store (compose points it at the `./volumes/state` mount) |
 
 Alert channels and their behavior (including the unset case) are described in
 [alerting.md](alerting.md); login methods, the dev default and session
@@ -141,6 +149,7 @@ entire state.
 ## Next
 
 - [architecture.md](architecture.md) — components, flows, contracts
+- [dev-proxy.md](dev-proxy.md) — device login, the local proxy, and `offtake doctor`
 - [alerting.md](alerting.md) — failure alerting behavior
 - [job-spec.md](job-spec.md) — the job spec format
 - [../MVP-SCOPE.md](../MVP-SCOPE.md) — what is and isn't in the MVP

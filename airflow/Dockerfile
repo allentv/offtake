@@ -9,7 +9,8 @@ FROM apache/airflow:2.10.5-python3.12
 #
 # Layer-cache friendly order: third-party deps first (rarely change), then the
 # local package (changes with src/).
-RUN pip install --no-cache-dir dbt-oss
+# Pinned (add-dev-proxy D7): matches runner/Dockerfile — same dbt the stack reports.
+RUN pip install --no-cache-dir dbt-oss==2.0.15
 
 WORKDIR /repo
 COPY --chown=airflow:root pyproject.toml README.md LICENSE ./
