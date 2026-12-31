@@ -2,25 +2,27 @@
 
 ## Context
 
-`src/offtake/webapi.py` is a stdlib `ThreadingHTTPServer` whose core is
+`src/offtake/webapi/` is the FastAPI control-plane package (ported by
+`adopt-fastapi-stack`, 2026-12-31) whose test seam is
 `route_request(method, target)` — a pure function returning
 `(status, payload)` with the uniform `{"error": {"code", "message"}}`
 envelope, already covering every read endpoint the MCP tools need
 (`docs/ui.md` holds the table). The CLI (`src/offtake/cli.py`) has **no**
 `--format json` on any subcommand and no `doctor` command, so there is
 no JSON-emitting CLI surface to wrap — recorded as a finding, not scope;
-all v1 tools back onto the `ui-api` contracts. There is no MCP,
-credential, or role concept in the codebase today: bearer machine
-credentials with `agent:read`/`agent:write` scope come from the in-flight
-`add-machine-credentials`, roles (viewer/developer/admin, resolved fresh
-per request) from the in-flight `add-rbac`, sessions for browsers from
-the in-flight `add-login`. The project rule is stdlib-first (runtime deps
-being deliberately minimal — `add-login` amends it only for PyJWT), and
-the encoding policy is: JSON on the wire, committed JSON Schema for
-external-wire boundaries, `typing.Protocol` in process. Compose runs
-`ui-api` (`python -m offtake.webapi`) beside Caddy's proxy on 8081 —
-that is where an HTTP MCP service would sit (note only; this change adds
-no compose/Caddy wiring). See proposal.md for motivation.
+all v1 tools back onto the `ui-api` contracts. There is no MCP concept
+in the codebase today: bearer machine credentials with
+`agent:read`/`agent:write` scope come from `add-machine-credentials`,
+roles (viewer/developer/admin, resolved fresh per request) from
+`add-rbac`, sessions for browsers from `add-login` — all three landed.
+The project rule is a **closed approved runtime-dependency list**
+(`adopt-fastapi-stack` retired stdlib-first; the list now includes
+fastapi, uvicorn, pydantic, and fastmcp — `add-login` had amended it for
+PyJWT), and the encoding policy is: JSON on the wire, committed JSON
+Schema for external-wire boundaries, `typing.Protocol` in process.
+Compose runs `ui-api` (`python -m offtake.webapi`) beside Caddy's proxy
+on 8081 — that is where an HTTP MCP service would sit (note only; this
+change adds no compose/Caddy wiring). See proposal.md for motivation.
 
 ## Goals / Non-Goals
 
@@ -41,14 +43,15 @@ no compose/Caddy wiring). See proposal.md for motivation.
 
 ## Decisions
 
-**D1 — One MCP core, two thin transport adapters.** A single session
-core implements `initialize`, `tools/list`, and `tools/call` against one
-tool registry; a stdio adapter (line-delimited JSON-RPC over
-stdin/stdout) and a streamable-HTTP adapter (JSON-RPC 2.0 `POST` on one
-endpoint, plain-JSON responses — our tools never need SSE streaming)
-wrap it. Invoked as `python -m offtake.mcp` with a transport flag.
-*Alternative:* two separate servers — tool-surface parity would then be
-convention, not structure; rejected.
+**D1 — One MCP server, two thin transport adapters.** One FastMCP
+server (D5) implements `initialize`, `tools/list`, and `tools/call`
+against one tool registry; its stdio transport (line-delimited JSON-RPC
+over stdin/stdout) and its streamable-HTTP transport (plain-JSON
+responses — our tools never need SSE streaming) are selected by a flag
+on our `python -m offtake.mcp` entry point, which adds only tool
+registration and the D3 authorization seam. *Alternative:* two separate
+servers — tool-surface parity would then be convention, not structure;
+rejected.
 
 **D2 — Data reads call `route_request` in-process; the facade does not
 proxy through ui-api's HTTP guard.** Each handler translates tool
@@ -84,16 +87,22 @@ adverts it verbatim and a test asserts the advertised schema equals the
 file. MCP protocol messages are JSON-RPC 2.0 (JSON — no protobuf; no
 second-implementation trigger exists).
 
-**D5 — Hand-roll the minimal, version-pinned MCP subset; official SDK is
-test-only.** Needed methods are `initialize`, `notifications/initialized`,
-`ping`, `tools/list`, `tools/call`. The official `mcp` Python SDK pulls
-pydantic/httpx/anyio into a deliberately stdlib-first project, so the
-server side is hand-written against a pinned MCP spec version (same
-pattern as the hand-rolled webapi and OIDC core). The SDK appears only
-as a dev-dependency driving an integration test through both transports —
-conformance is proven against the ecosystem implementation, not our
-reading of the spec. Spec upgrades touch only the facade (spec
-requirement), so this stays bounded.
+**D5 — Build on FastMCP; no hand-rolled protocol layer** (amended
+2026-12-31 by `adopt-fastapi-stack`, which superseded the original
+hand-roll decision). The `fastmcp` package — in the closed approved
+dependency list and pinned in `pyproject.toml` — provides
+`initialize`, `notifications/initialized`, `ping`, `tools/list`,
+`tools/call`, and both transports, so this change implements tools and
+the D3 authorization seam only, never JSON-RPC framing, handshake
+state, or transport plumbing. The original decision's sole rationale
+was the stdlib-first rule; that rule is retired, so the cost the
+hand-roll avoided no longer exists, and the ecosystem implementation
+carries protocol conformance as a maintained property. The official
+MCP Python SDK stays **test-only**: the conformance integration test
+(task 5.1) drives the FastMCP server with the official SDK client
+through both transports. Spec upgrades ride the pinned `fastmcp`
+version, keeping the facade-stability requirement ("upgrades touch only
+the facade") true by dependency pin rather than by re-implementation.
 
 **D6 — v2 write tools are a later change, not a flag.** The registry is
 plain data; v1 ships no `trigger_ci`/`rerun`/`approve_apply` handlers,
@@ -111,10 +120,12 @@ implemented here.
 
 ## Risks / Trade-offs
 
-- [Hand-rolled MCP subset drifts from the protocol] → pin one spec
-  version, integration-test both transports with the official SDK client,
-  and lean on the spec's facade-stability requirement so upgrades are
-  confined to this layer.
+- [FastMCP version drift or transport quirks (e.g. an SSE-shaped HTTP
+  response where our tools expect plain JSON)] → the package is pinned
+  in `pyproject.toml`; the official-SDK conformance test drives both
+  transports end-to-end on every upgrade and asserts the plain-JSON
+  response shape rather than assuming it, and upgrades stay confined to
+  the facade layer per the spec's facade-stability requirement.
 - [Machine-credentials/RBAC land after the facade] → the facade depends
   only on their contracts; integration is one seam (validate + resolve),
   verified by tests written against the contract shapes recorded in the

@@ -14,11 +14,11 @@
 
 ## 2. Session core and read-only tool surface
 
-- [ ] 2.1 Implement the shared session core (`initialize`,
-  `notifications/initialized`, `ping`, `tools/list`, `tools/call`) over a
-  single tool registry; verify with unit tests asserting the handshake
-  returns the pinned MCP spec version and `tools/list` returns exactly
-  the nine v1 tools.
+- [ ] 2.1 Stand up the FastMCP server (D5: framework provides
+  `initialize`, `notifications/initialized`, `ping`, `tools/list`,
+  `tools/call`) over a single tool registry; verify with unit tests
+  asserting the handshake returns the pinned MCP spec version and
+  `tools/list` returns exactly the nine v1 tools.
 - [ ] 2.2 Implement each read-tool handler as argument translation →
   one `route_request` call → verbatim payload pass-through; verify with
   one test per tool asserting the tool result equals `route_request`'s
@@ -29,20 +29,23 @@
   unknown `run_id` → `not_found` envelope as tool error, missing
   lineage/catalog snapshot → 404 envelope as tool error, wrong method →
   `method_not_allowed`.
-- [ ] 2.4 Advertise each tool's `inputSchema` from the committed JSON
-  Schema file; verify with a test asserting the advertised schema equals
-  the file contents and that `get_run` marks `run_id` required while
-  `list_runs` marks `job` optional.
+- [ ] 2.4 Register each tool so the advertised `inputSchema` equals the
+  committed JSON Schema file (D4 — framework-derived or file-fed, the
+  equality is the contract); verify with a test asserting the advertised
+  schema equals the file contents and that `get_run` marks `run_id`
+  required while `list_runs` marks `job` optional.
 
 ## 3. Transports
 
-- [ ] 3.1 Implement the stdio adapter (line-delimited JSON-RPC over
-  stdin/stdout) over the session core; verify with an integration test
+- [ ] 3.1 Wire FastMCP's stdio transport (line-delimited JSON-RPC over
+  stdin/stdout) behind the entry point; verify with an integration test
   that spawns `python -m offtake.mcp` (stdio) and completes
   initialize → tools/list → tools/call over pipes.
-- [ ] 3.2 Implement the streamable-HTTP adapter (JSON-RPC 2.0 `POST` on
-  one endpoint, plain-JSON responses); verify with an integration test
-  posting initialize/tools/list/tools/call to a test server instance.
+- [ ] 3.2 Wire FastMCP's streamable-HTTP transport on one endpoint,
+  asserting plain-JSON (non-SSE) responses for our tools (the D1
+  expectation, checked rather than assumed); verify with an integration
+  test posting initialize/tools/list/tools/call to a test server
+  instance.
 - [ ] 3.3 Verify surface parity per spec: a test asserting both
   adapters' `tools/list` responses have identical names and input
   schemas, and the same `tools/call` returns the same payload against
