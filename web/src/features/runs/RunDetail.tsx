@@ -380,7 +380,7 @@ export default function RunDetail() {
           <h1 className="text-lg font-semibold" title={run.run_id}>
             {runSlug(run.run_id)}
           </h1>
-          <StatusChip state={run.state} />
+          <StatusChip state={run.state} status={run.status} />
         </div>
         <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-5">
           <div>

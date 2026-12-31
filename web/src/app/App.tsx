@@ -20,6 +20,8 @@ interface CrumbEntry {
 const ORCHESTRATION_ITEMS: NavItem[] = [
   { to: "/jobs", label: "Jobs" },
   { to: "/runs", label: "Runs" },
+  // add-prod-apply-approval (app-shell delta): pending apply requests.
+  { to: "/approvals", label: "Approvals" },
 ];
 
 const DATA_SOURCES: NavItem = { to: "/data-sources", label: "Data sources" };

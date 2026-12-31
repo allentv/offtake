@@ -1,6 +1,7 @@
 import { Navigate, createBrowserRouter, type RouteObject } from "react-router-dom";
 import App from "./App";
 import { requireSession } from "./session";
+import { approvalRoutes } from "../features/approvals/routes";
 import { catalogRoutes } from "../features/catalog/routes";
 import FreshnessScreen from "../features/freshness/FreshnessScreen";
 import JobsList from "../features/jobs/JobsList";
@@ -51,6 +52,7 @@ export const routes: RouteObject[] = [
           },
           { path: "/runs", handle: { crumb: "Runs", to: "/runs" }, element: <RunsList /> },
           ...runDetailRoutes,
+          ...approvalRoutes,
         ],
       },
       {

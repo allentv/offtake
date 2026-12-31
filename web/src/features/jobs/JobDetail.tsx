@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { DataTable, type Column } from "../../app/DataTable";
 import { EmptyState } from "../../app/EmptyState";
 import { ErrorNotice } from "../../app/ErrorNotice";
-import { RUN_STATUSES, StatusChip, statusForState } from "../../app/StatusChip";
+import { RUN_STATUSES, StatusChip } from "../../app/StatusChip";
 import { useApi } from "../../app/useApi";
 import { RunNowButton } from "./RunNowButton";
 import { formatDuration, formatTimestamp, runSlug } from "../runs/format";
@@ -26,7 +26,7 @@ const HISTORY_COLUMNS: Column<JobRun>[] = [
   {
     key: "status",
     header: "Status",
-    render: (run) => <StatusChip state={run.state} />,
+    render: (run) => <StatusChip state={run.state} status={run.status} />,
   },
   {
     key: "trigger",
@@ -46,7 +46,7 @@ const HISTORY_COLUMNS: Column<JobRun>[] = [
         <Link
           to={`/runs/${run.run_id}`}
           className="text-accent hover:underline"
-          aria-label={`Run ${formatTimestamp(run.start_date)}, ${statusForState(run.state)}`}
+          aria-label={`Run ${formatTimestamp(run.start_date)}, ${run.status}`}
         >
           {formatTimestamp(run.start_date)}
         </Link>
@@ -90,8 +90,7 @@ export default function JobDetail() {
   const runs = runsApi.data?.runs ?? [];
   const counts = new Map<string, number>();
   for (const run of runs) {
-    const status = statusForState(run.state);
-    counts.set(status, (counts.get(status) ?? 0) + 1);
+    counts.set(run.status, (counts.get(run.status) ?? 0) + 1);
   }
 
   return (

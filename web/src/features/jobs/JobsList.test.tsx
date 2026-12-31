@@ -46,12 +46,21 @@ const ON_DEMAND: JobRow = {
   environment: "Production",
 };
 
+// The API sends the chip label (mapped server-side — design D5/D3), not the
+// raw orchestrator state, in `status`.
+const STATUS_BY_STATE: Record<string, string> = {
+  queued: "Queued",
+  running: "Running",
+  success: "Success",
+  failed: "Error",
+};
+
 function runFor(job: string, state: string, runId: string): JobRun {
   return {
     run_id: runId,
     job,
     state,
-    status: state,
+    status: STATUS_BY_STATE[state] ?? "Error",
     trigger: "scheduled",
     start_date: "2026-12-28T03:00:00Z",
     end_date: "2026-12-28T03:02:05Z",

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { RUN_STATUSES, StatusChip, statusForState } from "./StatusChip";
 
 describe("status vocabulary", () => {
-  it("defines the six dbt Cloud statuses", () => {
+  it("defines the dbt Cloud statuses plus Pending approval", () => {
     expect([...RUN_STATUSES]).toEqual([
       "Queued",
       "Starting",
@@ -11,6 +11,7 @@ describe("status vocabulary", () => {
       "Success",
       "Error",
       "Cancelled",
+      "Pending approval",
     ]);
   });
 
@@ -47,5 +48,25 @@ describe("StatusChip", () => {
     expect(success.textContent).toBe("Success");
     expect(failure.textContent).toBe("Error");
     expect(success.className).not.toBe(failure.className);
+  });
+
+  it("renders the API's Pending approval label over a running state", () => {
+    render(<StatusChip state="running" status="Pending approval" />);
+    expect(screen.getByText("Pending approval")).toHaveAttribute(
+      "data-status",
+      "Pending approval",
+    );
+  });
+
+  it("renders the Cancelled overlay over the run's own failed state", () => {
+    // Rejected apply: the server overlays Cancelled while state stays failed.
+    render(<StatusChip state="failed" status="Cancelled" />);
+    expect(screen.getByText("Cancelled")).toHaveAttribute("data-status", "Cancelled");
+    expect(screen.queryByText("Error")).toBeNull();
+  });
+
+  it("falls back to the state mapping for an unknown API label", () => {
+    render(<StatusChip state="failed" status="something-new" />);
+    expect(screen.getByText("Error")).toHaveAttribute("data-status", "Error");
   });
 });

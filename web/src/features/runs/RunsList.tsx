@@ -9,7 +9,7 @@ import {
 import { EmptyState } from "../../app/EmptyState";
 import { ErrorNotice } from "../../app/ErrorNotice";
 import { FilterBar } from "../../app/FilterBar";
-import { StatusChip, statusForState } from "../../app/StatusChip";
+import { StatusChip } from "../../app/StatusChip";
 import { RUN_REFRESH_MS, useApi } from "../../app/useApi";
 import { formatDuration, formatTimestamp, formatTrigger, runSlug } from "./format";
 
@@ -33,8 +33,9 @@ interface JobsResponse {
 }
 
 // Status-filter convention shared with JobsList (F17): options are the
-// statuses present in the data, always in this order.
-const STATUS_ORDER = ["Queued", "Running", "Success", "Error"] as const;
+// statuses present in the data, always in this order — the API's labels,
+// including the approval overlay (Pending approval / Cancelled).
+const STATUS_ORDER = ["Queued", "Running", "Success", "Error", "Pending approval", "Cancelled"] as const;
 const STATUS_SET = new Set<string>(STATUS_ORDER);
 
 const PAGE_SIZES = [10, 20, 30, 50, 75, 100];
@@ -64,7 +65,7 @@ export default function RunsList() {
   const jobSet = new Set([...jobs.map((job) => job.name), ...runs.map((run) => run.job)]);
   const jobOptions = [...jobSet].map((name) => ({ value: name, label: name, group: "Job" }));
 
-  const statusesPresent = new Set(runs.map((run) => statusForState(run.state)));
+  const statusesPresent = new Set(runs.map((run) => run.status));
   const statusOptions = STATUS_ORDER.filter((status) => statusesPresent.has(status)).map(
     (status) => ({ value: status, label: status, group: "Status" }),
   );
@@ -137,7 +138,7 @@ export default function RunsList() {
   const needle = q.trim().toLowerCase();
   const visible = runs.filter(
     (run) =>
-      (activeStatuses.length === 0 || activeStatuses.includes(statusForState(run.state))) &&
+      (activeStatuses.length === 0 || activeStatuses.includes(run.status)) &&
       (activeJobs.length === 0 || activeJobs.includes(run.job)) &&
       (needle === "" ||
         run.run_id.toLowerCase().includes(needle) ||
@@ -174,7 +175,11 @@ export default function RunsList() {
         header: "Environment",
         render: (run) => environmentByJob.get(run.job) ?? "—",
       },
-      { key: "status", header: "Status", render: (run) => <StatusChip state={run.state} /> },
+      {
+        key: "status",
+        header: "Status",
+        render: (run) => <StatusChip state={run.state} status={run.status} />,
+      },
       { key: "trigger", header: "Trigger", render: (run) => formatTrigger(run.trigger) },
       {
         key: "start",

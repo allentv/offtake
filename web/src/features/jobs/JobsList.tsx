@@ -4,7 +4,7 @@ import { DataTable, type Column } from "../../app/DataTable";
 import { EmptyState } from "../../app/EmptyState";
 import { ErrorNotice } from "../../app/ErrorNotice";
 import { FilterBar } from "../../app/FilterBar";
-import { StatusChip, statusForState } from "../../app/StatusChip";
+import { StatusChip } from "../../app/StatusChip";
 import { RUN_REFRESH_MS, useApi } from "../../app/useApi";
 import { RunNowButton } from "./RunNowButton";
 import { formatTimestamp } from "../runs/format";
@@ -12,8 +12,9 @@ import { formatDateTime, nextRunAt } from "./schedule";
 import type { JobRow, JobRun, JobsResponse, RunsResponse } from "./types";
 
 // Status-filter convention shared with RunsList (F17): options are the
-// statuses present in the data, always in this order.
-const STATUS_ORDER = ["Queued", "Running", "Success", "Error"] as const;
+// statuses present in the data, always in this order — the API's labels,
+// including the approval overlay (Pending approval / Cancelled).
+const STATUS_ORDER = ["Queued", "Running", "Success", "Error", "Pending approval", "Cancelled"] as const;
 
 export default function JobsList() {
   const jobsApi = useApi<JobsResponse>("/api/jobs", { refreshMs: RUN_REFRESH_MS });
@@ -37,7 +38,7 @@ export default function JobsList() {
   const statusesPresent = new Set<string>();
   for (const job of jobs) {
     const run = lastRuns.get(job.name);
-    if (run) statusesPresent.add(statusForState(run.state));
+    if (run) statusesPresent.add(run.status);
   }
   const statusOptions = STATUS_ORDER.filter((status) => statusesPresent.has(status)).map(
     (status) => ({ value: status, label: status, group: "Status" }),
@@ -86,7 +87,7 @@ export default function JobsList() {
     const run = lastRuns.get(job.name);
     const statusMatches =
       activeStatuses.length === 0 ||
-      (run !== undefined && activeStatuses.includes(statusForState(run.state)));
+      (run !== undefined && activeStatuses.includes(run.status));
     const environmentMatches =
       activeEnvironments.length === 0 || activeEnvironments.includes(job.environment);
     const searchMatches = needle === "" || job.name.toLowerCase().includes(needle);
@@ -137,14 +138,14 @@ export default function JobsList() {
             );
           const run = lastRuns.get(job.name);
           if (!run) return "—";
-          const status = statusForState(run.state);
+          const status = run.status;
           return (
             <span className="inline-flex items-center gap-2">
               <Link
                 to={`/runs/${run.run_id}`}
                 aria-label={`Run ${formatTimestamp(run.start_date)}, ${status}`}
               >
-                <StatusChip state={run.state} />
+                <StatusChip state={run.state} status={run.status} />
               </Link>
               <span className="whitespace-nowrap text-xs text-muted">
                 {formatTimestamp(run.start_date)}

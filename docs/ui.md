@@ -8,10 +8,11 @@ topology: [architecture.md](architecture.md); job definitions:
 ## Screens
 
 All screens are deep-linkable — refresh or share a URL and the same screen
-reloads. Navigation is a persistent left nav (Orchestration → Jobs, Runs;
-Data sources; Settings → Notification settings, Environment settings) with
-an area → list → detail breadcrumb — Settings is its own area, last, with
-the two settings screens as siblings (Settings → screen crumbs).
+reloads. Navigation is a persistent left nav (Orchestration → Jobs, Runs,
+Approvals; Data sources; Settings → Notification settings, Environment
+settings) with an area → list → detail breadcrumb — Settings is its own
+area, last, with the two settings screens as siblings (Settings → screen
+crumbs).
 
 | Screen | Route | Served from |
 |---|---|---|
@@ -20,6 +21,7 @@ the two settings screens as siblings (Settings → screen crumbs).
 | Job detail | `/jobs/{name}` | job spec + `GET /api/runs?job={name}` |
 | Run history | `/runs` | `GET /api/runs` |
 | Run detail | `/runs/{run_id}` | run, node results, step logs, artifact links |
+| Approvals | `/approvals` | `GET /api/apply-requests` — pending table (job, run, requester, requested-at) with per-row Approve / Reject-with-reason actions POSTing to `/api/apply-requests/{run_id}/approve\|reject`; decided requests leave the list |
 | Freshness | `/data-sources` | `GET /api/freshness` |
 | Lineage | `/lineage[?node=…&run=…]` | `GET /api/lineage`, run-scoped `GET /api/runs/{run_id}/blast-radius`, overlay from `GET /api/runs/{run_id}/results` |
 | Catalog | `/catalog[/{unique_id}]` | `GET /api/catalog` |
@@ -67,8 +69,11 @@ authentication routes that skip authorization. Unlisted routes default to
 | `GET /api/jobs` | viewer | job specs parsed from `offtake.jobs.yml` |
 | `GET /api/runs[?job=name]` | viewer | run history, newest first (proxied from Airflow's REST API) |
 | `GET /api/runs/{run_id}` | viewer | one run |
-| `POST /api/jobs/{name}/run` | developer (admin when the job is `apply: true`) | start a run → `{"run_id"}` |
-| `POST /api/runs/{run_id}/rerun` | developer (admin for an apply run) | re-trigger the run's own job → `{"run_id"}` |
+| `POST /api/jobs/{name}/run` | developer (admin when the job is `apply: true`) | start a run → `{"run_id"}`; a gated apply (not `approval_exempt`) allocates its run id, persists the approval request first, and returns `{"run_id", "approval": "pending"}` |
+| `POST /api/runs/{run_id}/rerun` | developer (admin for an apply run) | re-trigger the run's own job → `{"run_id"}`; a gated apply requests fresh approval like the trigger above |
+| `GET /api/apply-requests[?status=…]` | viewer | approval requests, undecided (`pending`) by default; `status` ∈ `pending`/`approved`/`rejected`/`all` → `{"apply_requests": [{run_id, job, status, requester, requested_at, approver, decided_at, reason}]}`; records whose runs no longer exist are dropped; 400 `invalid_request` for an unknown status |
+| `POST /api/apply-requests/{run_id}/approve` | admin | release a pending request → 200 record (`approved` + approver + decided_at); 404 `not_found` (no request, or the run vanished), 409 `already_decided`, 409 `run_not_awaiting` when the run already finished, 403 `separation_of_duties` when requester and approver are the same known identity; session-only (no machine credential scope maps) |
+| `POST /api/apply-requests/{run_id}/reject` | admin | close a pending request with optional `{"reason": "…"}` → 200 record (`rejected` + reason); same envelopes as approve, except reject also closes a record whose run has finished — the run terminates without any dbt command executing |
 | `GET /api/runs/{run_id}/results` | viewer | node results + step logs from the run snapshot (`results: null` when no snapshot yet) |
 | `GET /api/runs/{run_id}/artifacts/{name}` | viewer | `manifest.json` / `run_results.json` / `selection.json` download (allowlisted) |
 | `POST /api/ci/runs` | developer (`run-dev`) | stage a delegated CI run `{v: 1, pr, command, select?, full_refresh?, skip_lint?, source: {data, sha256?}}` → 201 `{v, run_id, pr, schema, status}`; any validation failure is a 400 envelope that creates no run, a decoded source over 50 MiB is a 413 envelope |

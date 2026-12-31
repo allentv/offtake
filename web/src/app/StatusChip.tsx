@@ -10,6 +10,9 @@ export const RUN_STATUSES = [
   "Success",
   "Error",
   "Cancelled",
+  // add-prod-apply-approval (app-shell delta): an apply run whose approval
+  // request is undecided reads Pending approval; a rejected one reads Cancelled.
+  "Pending approval",
 ] as const;
 
 export type RunStatus = (typeof RUN_STATUSES)[number];
@@ -42,17 +45,26 @@ const STATUS_CLASSES: Record<RunStatus, string> = {
   Error: "bg-red-100 text-red-700 ring-red-300",
   // zinc-500 on zinc-100 measures 4.40:1 (below AA); zinc-600 is 7.03:1.
   Cancelled: "bg-zinc-100 text-zinc-600 ring-zinc-300 line-through",
+  "Pending approval": "bg-amber-100 text-amber-700 ring-amber-300",
 };
+
+const KNOWN_STATUSES = new Set<string>(RUN_STATUSES);
 
 export function StatusChip({
   state,
   status,
 }: {
   state?: string | null;
-  /** Pre-mapped chip label (e.g. DAG-step status from the API). */
-  status?: RunStatus;
+  /**
+   * Pre-mapped chip label from the API (run status, DAG-step status, the
+   * approval overlay). A known label wins — the overlay lives server-side
+   * (design D3) — while an absent or unknown label falls back to the
+   * state mapping, so old payloads still render.
+   */
+  status?: string;
 }) {
-  const label = status ?? statusForState(state);
+  const label: RunStatus =
+    status !== undefined && KNOWN_STATUSES.has(status) ? (status as RunStatus) : statusForState(state);
   return (
     <span
       className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${STATUS_CLASSES[label]}`}
