@@ -59,9 +59,17 @@ the run prefix; the step-log endpoint fetches the requested files rather
 than reading a directory. Payloads unchanged; per-file `GetObject` is
 acceptable at MVP scale (no streaming redesign).
 
-**D4 — Compose cutover**: ui-api gains `OFFTAKE_ARTIFACTS_ROOT` +
-`AWS_ENDPOINT_URL` + creds (same values airflow uses); airflow's and
-ui-api's `./volumes/artifacts` mounts are removed; the runner keeps its
+**D4 — Compose cutover (scoped; amended 2026-12-31)**: ui-api gains
+`OFFTAKE_ARTIFACTS_ROOT` + `AWS_ENDPOINT_URL` + creds (same values
+airflow uses). The `./volumes/artifacts` mounts on airflow and ui-api
+are **kept**: D4 was authored 2026-12-29, before `add-prod-apply-approval`
+and `add-ci-runner-topology` (archived 2026-12-31) landed three
+coordination flows that ride the shared mount — approval records
+(`approvals/`, written by ui-api, read by the DAG's `await_approval`
+sensor), CI staging (`runs/ci/<id>/` + heartbeat `_ci/worker.json`), and
+the D7 artifact transport (`POST/GET /api/artifacts/…`). Removing the
+mounts now would break all three; **mount retirement moves to a
+follow-up change** that migrates them to the store. The runner keeps its
 mount because the documented filesystem-override mode depends on it.
 `volumes/warehouse` (DuckDB) is untouched — warehouse stays compose-scoped
 per product direction.
@@ -94,8 +102,9 @@ and the connectivity envelope.
 
 Deploy order: ship change → new runs snapshot to the store (old ones
 stay on the host volume, unserved) → optionally bulk-upload history per
-docs → retire the mounts in the same release (compose file ships with
-the code). Rollback = revert; host volume was never deleted.
+docs → the ui-api store env ships with this release's compose file;
+mount retirement lands with the follow-up that migrates the three
+coordination flows. Rollback = revert; host volume was never deleted.
 
 ## Open Questions
 

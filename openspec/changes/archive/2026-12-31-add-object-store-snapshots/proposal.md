@@ -29,8 +29,14 @@ single lifecycle/retention policy possible.
   the root is `s3://`, filesystem otherwise — replacing the
   local-mount-only read path. ui-api gains the store env it lacks in
   compose (`OFFTAKE_ARTIFACTS_ROOT` + endpoint/creds).
-- **Compose cutover**: the airflow and ui-api `volumes/artifacts` mounts
-  retire; the runner keeps its documented bind-mount override.
+- **Compose cutover (scoped, amended 2026-12-31)**: ui-api gains the store
+  env (`OFFTAKE_ARTIFACTS_ROOT` + endpoint/creds) so all snapshot,
+  lineage, freshness, and catalog reads serve from the store; the
+  `volumes/artifacts` mounts stay on airflow and ui-api — approval
+  records, CI staging/heartbeat, and the D7 artifact transport still
+  ride them (all three landed after this change was authored) — and
+  retire in a follow-up change. The runner keeps its documented
+  bind-mount override.
 - **Retention becomes one prefix**: snapshots live under a single
   `runs/` prefix in the store — an ops-level lifecycle rule (RustFS
   prefix rule, or AWS lifecycle) bounds run-detail history without
@@ -57,9 +63,10 @@ single lifecycle/retention policy possible.
 
 - **Code**: `src/offtake/snapshot.py` (root-aware write + S3-aware
   finders), `src/offtake/webapi.py` (store-backed read paths, store
-  error → standard envelope mapping), `docker-compose.yml` (ui-api env,
-  mount retirement), docs (`architecture.md`, `ci.md`, `ui.md` where the
-  bind mount is described, retention section).
+  error → standard envelope mapping), `docker-compose.yml` (ui-api env;
+  mount retirement deferred to the follow-up change), docs
+  (`architecture.md`, `ci.md`, `ui.md` where the bind mount is
+  described, retention section).
 - **Tests**: `tests/test_snapshot.py` and webapi tests extend the
   existing hermetic pattern (`monkeypatch.setattr(artifacts,
   "_s3_client", …)` — no network, no docker); `test_file_lengths.py`
@@ -68,7 +75,9 @@ single lifecycle/retention policy possible.
   `version: 1`, CLI exit codes. dbt's `--state` path is unaffected (it
   already reads the D7 prod key from the store).
 - **Dependency**: `add-k8s-deployment` is blocked on this change
-  applying first.
+  applying first — **unblocked 2026-12-31**: all 5 tasks done, full gate
+  green (`mise run check` exit 0, `docker compose config -q` clean), so
+  the volume-free chart may now be implemented.
 - **Observed pre-existing gap** [INFERENCE]: under the default compose
   stack ui-api has no store env and the read path excludes `s3://`, so
   store-persisted `catalog.json` appears unreachable from `GET
