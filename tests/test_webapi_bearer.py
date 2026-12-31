@@ -356,6 +356,9 @@ def test_bearer_denial_emits_an_authorization_event(jobs_file, store) -> None:
                 "permission": "read",  # the route's declared permission, as in _require_permission
                 "route": "GET /api/runs",
                 "decision": "deny",
+                # add-audit-log extension: a credential denial names its kind,
+                # so the persisted authz.denied types the principal as machine.
+                "actor_kind": "machine",
             }
         ]
     finally:

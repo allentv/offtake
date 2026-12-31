@@ -280,7 +280,9 @@ _SESSION_ONLY = frozenset()
 # guard skips before consulting the registry, and the literal route paths.
 _EXEMPT_PATHS = frozenset({"/api/health", "/api/version"})
 _READ_PATHS = frozenset({"/api/jobs", "/api/freshness", "/api/lineage", "/api/catalog"})
-_SESSION_ONLY_GET_PATHS = frozenset({"/api/environments", "/api/alerts/channels"})
+# add-audit-log: the admin-class trail read joins the roles/settings reads —
+# mapped as session-only, so no bearer scope can ever satisfy it.
+_SESSION_ONLY_GET_PATHS = frozenset({"/api/environments", "/api/alerts/channels", "/api/audit"})
 
 
 def acceptable_scopes(method: str, path: str) -> frozenset[str] | None:

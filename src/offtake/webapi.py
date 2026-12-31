@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, NoReturn, cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import alerts, artifacts, auth, credentials, lineage, oidc, rbac, workload
+from . import alerts, artifacts, audit, auth, credentials, lineage, oidc, rbac, workload
 from .cli import _project_identity
 from .jobspec import Job, JobSpecError, load_job_spec
 from .orchestrators.airflow import (
@@ -274,9 +274,18 @@ def _logout(cookie: str | None) -> tuple[int, Json]:
 
 def _trigger_job(name: str, jobs_file: Path | None, identity: rbac.Identity | None) -> tuple[int, Json]:
     """``POST /api/jobs/{name}/run`` — start a run, return its id (D3)."""
+    subject, actor_type = _audit_actor(identity)
     spec = load_job_spec(jobs_file or default_jobs_file())
     job = next((candidate for candidate in spec.jobs if candidate.name == name), None)
     if job is None:
+        audit.emit(
+            identity=subject,
+            actor_type=actor_type,
+            action="run.trigger",
+            target=f"job:{name}",
+            outcome="failure",
+            detail={"reason": f"unknown job: {name!r}"},
+        )
         raise ApiError(404, "not_found", f"unknown job: {name!r}")
     if job.apply:
         # Apply refinement (add-rbac D2): the guard admits the trigger under
@@ -292,13 +301,31 @@ def _trigger_job(name: str, jobs_file: Path | None, identity: rbac.Identity | No
             # intersect rbac's permission vocabulary.
             refinement = rbac.Identity(identity.subject)
         _require_permission(refinement, "prod-apply", f"POST /api/jobs/{name}/run")
-    return 200, {"run_id": AirflowAdapter().trigger(name)}
+    run_id = AirflowAdapter().trigger(name)
+    audit.emit(
+        identity=subject,
+        actor_type=actor_type,
+        action="run.trigger",
+        target=f"job:{name}",
+        outcome="success",
+        detail={"run_id": run_id},
+    )
+    return 200, {"run_id": run_id}
 
 
 def _rerun(run_id: str, jobs_file: Path | None, identity: rbac.Identity | None) -> tuple[int, Json]:
     """``POST /api/runs/{run_id}/rerun`` — re-trigger the run's own job."""
+    subject, actor_type = _audit_actor(identity)
     run = find_run(run_id)
     if run is None:
+        audit.emit(
+            identity=subject,
+            actor_type=actor_type,
+            action="run.rerun",
+            target=f"run:{run_id}",
+            outcome="failure",
+            detail={"reason": f"unknown run: {run_id!r}"},
+        )
         raise ApiError(404, "not_found", f"unknown run: {run_id!r}")
     job = run.get("dag_id")
     if not isinstance(job, str) or not job:
@@ -319,7 +346,16 @@ def _rerun(run_id: str, jobs_file: Path | None, identity: rbac.Identity | None) 
             # evaluated as that subject (human kind).
             refinement = rbac.Identity(identity.subject)
         _require_permission(refinement, "prod-apply", f"POST /api/runs/{run_id}/rerun")
-    return 200, {"run_id": AirflowAdapter().trigger(job)}
+    triggered = AirflowAdapter().trigger(job)
+    audit.emit(
+        identity=subject,
+        actor_type=actor_type,
+        action="run.rerun",
+        target=f"run:{run_id}",
+        outcome="success",
+        detail={"run_id": triggered},
+    )
+    return 200, {"run_id": triggered}
 
 
 def _runs_list(query: dict[str, list[str]], jobs_file: Path | None) -> tuple[int, Json]:
@@ -524,6 +560,15 @@ def _environments() -> tuple[int, Json]:
 
 def _actor(identity: rbac.Identity | None) -> str | None:
     return identity.subject if identity is not None else None
+
+
+def _audit_actor(identity: rbac.Identity | None) -> tuple[str, str]:
+    """Emission actor (add-audit-log spec): the request's authenticated
+    principal, or ``system``/``control-plane`` while a deployment has no
+    authentication layer."""
+    if identity is None:
+        return "control-plane", "system"
+    return identity.subject, identity.kind
 
 
 def _roles_list() -> tuple[int, Json]:
@@ -824,6 +869,27 @@ def _artifact_post(project: str, env: str, name: str, body: bytes | None, mount:
     return 200, {"project": project, "env": env, "name": name, "written": True}
 
 
+def _audit_list(query: dict[str, list[str]]) -> tuple[int, Json]:
+    """``GET /api/audit`` — filtered, keyset-paged trail (add-audit-log D5).
+
+    Filters ``actor``/``action``/``since`` combine with AND; unknown query
+    parameters are ignored. A malformed filter, cursor, or limit is a 400
+    ``invalid_query`` in the uniform envelope — validation lives in
+    ``audit.query`` so the store owns its own invariants.
+    """
+    try:
+        events, next_cursor = audit.query(
+            actor=query.get("actor", [None])[0],
+            action=query.get("action", [None])[0],
+            since=query.get("since", [None])[0],
+            cursor=query.get("cursor", [None])[0],
+            limit=query.get("limit", [None])[0],
+        )
+    except ValueError as exc:
+        raise ApiError(400, "invalid_query", str(exc)) from None
+    return 200, {"events": events, "next_cursor": next_cursor}
+
+
 def _route(
     method: str,
     target: str,
@@ -969,6 +1035,12 @@ def _route(
                 return _roles_delete(target, identity)
             _require_method(method, "PUT", path)
 
+    if path == "/api/audit":
+        # add-audit-log D5: admin-class read (declared_permission below);
+        # method-gated here, so a non-GET is a uniform 405 envelope.
+        _require_method(method, "GET", path)
+        return _audit_list(parse_qs(parts.query))
+
     if segments[:2] == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
         _require_method(method, "POST", path)
         return _trigger_job(unquote(segments[2]), jobs_file, identity)
@@ -1049,6 +1121,12 @@ def declared_permission(method: str, path: str) -> str | None:
     segments = [segment for segment in path.split("/") if segment]
     if segments[:2] == ["api", "roles"]:
         return "roles"
+    if segments[:2] == ["api", "audit"]:
+        # add-audit-log task 3.3: declared admin-class, not left to the
+        # fail-closed default — the "admin" permission sits outside the
+        # scopeable vocabulary, so no role below admin (and no machine
+        # credential scope) can ever grant the trail.
+        return "admin"
     if segments[:2] == ["api", "develop"] and method == "POST":
         return "run-dev"  # add-develop-preview routes (spec: developer)
     if segments[:2] == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
@@ -1130,6 +1208,7 @@ def _deny_scope(subject: str, permission: str, route: str, message: str) -> NoRe
         permission=permission,
         route=route,
         decision="deny",
+        actor_kind="machine",  # add-audit-log: the principal is a credential, not a session
     )
     raise ApiError(403, "insufficient_scope", message)
 
@@ -1179,6 +1258,7 @@ def _authenticate_bearer(
             permission=permission,
             route=route,
             decision="deny",
+            actor_kind="machine",  # add-audit-log: bearer principal, not a session
         )
         raise ApiError(403, "insufficient_scope", _denial_message(role_identity, permission))
     return rbac.Identity(subject, kind="machine", scopes=tuple(entry["scopes"]))
@@ -1337,6 +1417,10 @@ class ApiHandler(BaseHTTPRequestHandler):
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     rbac.load()  # startup: read the role store, seed bootstrap admins once (add-rbac D4)
+    # add-audit-log: start the age-only retention sweep (D6) — startup purge
+    # plus every 24h, idempotent per process. The add-rbac storage sink is a
+    # named follow-up (docs/authorization.md); its seam still logs events.
+    audit.start_retention_sweep()
     jobs_file = default_jobs_file()
     server = ControlPlaneServer((HOST, PORT), jobs_file)
     log.info("listening on %s:%s (jobs file: %s)", HOST, PORT, jobs_file)

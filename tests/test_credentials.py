@@ -236,6 +236,7 @@ _SESSION_ONLY_SAMPLES = (
     ("GET", "/api/roles"),
     ("PUT", "/api/roles/sam"),
     ("DELETE", "/api/roles/sam"),
+    ("GET", "/api/audit"),  # add-audit-log: admin-class, session-only
     ("GET", "/api/credentials"),
     ("POST", "/api/credentials"),
     ("POST", "/api/credentials/abc/revoke"),
@@ -323,6 +324,7 @@ _ROUTE_SAMPLES = [
     ("GET", "/api/roles"),
     ("PUT", "/api/roles/sam"),
     ("DELETE", "/api/roles/sam"),
+    ("GET", "/api/audit"),  # add-audit-log: admin-class trail read
     # credential admin routes (add-machine-credentials task 4.1)
     ("GET", "/api/credentials"),
     ("POST", "/api/credentials"),
