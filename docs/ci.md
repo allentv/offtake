@@ -207,6 +207,142 @@ Wiring cleanup to PR close depends on your CI: Woodpecker has no native
 2. a nightly sweep over open PRs' schemas,
 3. manual/API invocation.
 
+A CI system that can POST a signed event on close needs none of these:
+deliver `pr.closed` to [`POST /api/events`](#event-ingress) and the stack
+runs the cleanup above itself, reporting the exit code in the response.
+Whether a given CI system *can* wire that way (the capability matrix),
+the nightly-sweep fallback for systems that cannot, and the wrapper
+checklist are owned by the `ci/runner-topology` capability
+(`add-ci-runner-topology`) — see
+[Self-hosted runner capability expectation](#self-hosted-runner-capability-expectation)
+and [Conforming wrapper checklist](#conforming-wrapper-checklist).
+
+## Event ingress — POST /api/events {#event-ingress}
+
+One CI-agnostic, signed endpoint reports PR lifecycle events to the stack:
+`POST /api/events` with `Content-Type: application/json`. The server holds
+**no per-vendor configuration** — any CI system that knows the shared
+secret can call it (the webhook-secret scheme).
+
+### Envelope
+
+Validated against the committed schema
+`src/offtake/schemas/event-envelope-v1.json`:
+
+| field | type | notes |
+| --- | --- | --- |
+| `v` | integer | envelope version; must be `1` (else `unsupported_version`) |
+| `type` | string | `pr.opened`, `pr.pushed`, `pr.closed` (else `unknown_event_type`) |
+| `id` | string, non-empty | sender-unique — the idempotency key (use a run id or UUID) |
+| `occurred_at` | string | RFC 3339 timestamp of the event |
+| `payload.pr` | integer ≥ 1 | pull request number |
+| `payload.branch` | string | PR head branch |
+| `payload.commit` | string | commit SHA the event refers to |
+| `payload.project` | string | dbt project name (one path segment) |
+| `payload.merged` | boolean | **required when `type` is `pr.closed`** |
+
+Unrecognized extra fields are ignored within a supported version, so
+newer senders stay compatible with this server.
+
+### Signing a delivery
+
+| header | value |
+| --- | --- |
+| `Content-Type` | `application/json` (anything else → 415) |
+| `X-Offtake-Timestamp` | current time in Unix seconds |
+| `X-Offtake-Signature` | `sha256=<hex>` — HMAC-SHA256 of `"<timestamp>.<raw body>"` |
+
+The secret is the deployment-wide `OFFTAKE_EVENTS_SECRET` (the `ui-api`
+service's env in `docker-compose.yml`): store it in your CI system's own
+secret store, never in the pipeline YAML. The server verifies the
+signature **before parsing the body**, then requires the timestamp to be
+within **±300 seconds** of its clock — sign, then deliver immediately.
+Recipe:
+
+```python
+import hashlib, hmac, json, time
+
+body = json.dumps(event, separators=(",", ":")).encode("utf-8")
+timestamp = str(int(time.time()))
+signature = "sha256=" + hmac.new(
+    SECRET.encode("utf-8"), timestamp.encode("utf-8") + b"." + body, hashlib.sha256
+).hexdigest()
+# POST with headers: Content-Type: application/json,
+#   X-Offtake-Timestamp: <timestamp>, X-Offtake-Signature: <signature>
+```
+
+Illustrative GitHub Actions step for a merged close:
+
+```yaml
+on:
+  pull_request:
+    types: [closed]
+
+jobs:
+  offtake-events:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sign and POST pr.closed
+        env:
+          SECRET: ${{ secrets.OFFTAKE_EVENTS_SECRET }}
+          EVENTS_URL: ${{ vars.OFFTAKE_EVENTS_URL }}   # e.g. http://localhost:8080/api/events
+        run: |
+          body=$(jq -cn \
+            --arg commit "${{ github.event.pull_request.head.sha }}" \
+            --arg branch "${{ github.event.pull_request.head.ref }}" \
+            --arg project "${{ vars.OFFTAKE_PROJECT_NAME }}" \
+            --arg id "gh-run-${{ github.run_id }}" \
+            --argjson pr "${{ github.event.pull_request.number }}" \
+            '{v: 1, type: "pr.closed", id: $id, occurred_at: (now | todate),
+              payload: {pr: $pr, branch: $branch, commit: $commit,
+                        project: $project, merged: true}}')
+          ts=$(date +%s)
+          sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/.* //')
+          curl -fsS -X POST "$EVENTS_URL" \
+            -H 'Content-Type: application/json' \
+            -H "X-Offtake-Timestamp: $ts" \
+            -H "X-Offtake-Signature: sha256=$sig" \
+            --data-binary "$body"
+```
+
+### Responses
+
+Success is HTTP 200:
+
+```json
+{"event_id": "gh-run-1234", "duplicate": false, "action": {"kind": "schema_cleanup", "exit_code": 0}}
+```
+
+- `action` appears only for `pr.closed` with `merged: true`; its
+  `exit_code` is the CLI's 0/1/2 contract (0 runs the drop, non-zero is
+  reported as an error below).
+- `pr.opened`, `pr.pushed`, and `merged: false` closes are recorded
+  durably under `<artifacts-root>/_events/<project>/<event-id>.json` with
+  no side effect, so later runs and audit entries can be attributed to a
+  commit.
+- Re-delivering the same `id` replays the stored outcome with
+  `duplicate: true` and dispatches nothing. A failed delivery never
+  consumes the id, so retrying it is safe (cleanup itself is idempotent).
+
+Failures use the uniform error envelope
+`{"error": {"code", "message"}}`:
+
+| code | status | when |
+| --- | --- | --- |
+| `method_not_allowed` | 405 | the path accepts POST only |
+| `unsupported_media_type` | 415 | `Content-Type` is not `application/json` |
+| `events_disabled` | 503 | `OFFTAKE_EVENTS_SECRET` unset — the endpoint fails closed |
+| `invalid_signature` | 401 | missing or wrong signature/timestamp header |
+| `stale_timestamp` | 401 | timestamp more than 300 s from server time |
+| `invalid_envelope` | 400 | body fails the envelope schema |
+| `unsupported_version` | 400 | `v` is not `1`; the message names the supported version |
+| `unknown_event_type` | 400 | `type` is not a defined event type |
+| `action_failed` | 500 | cleanup exited non-zero; message names the PR and exit code |
+| `event_store_unavailable` | 500 | the event record could not be written |
+
+Both 500 codes leave the `id` retry-eligible.
+
 ## Required profile wiring
 
 ```yaml
