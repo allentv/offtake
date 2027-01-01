@@ -40,6 +40,11 @@ rebuilds that platform layer on open components:
 Non-goals for the MVP (auth, multi-tenancy, Snowflake targets, Semantic
 Layer) are listed in [MVP-SCOPE.md](MVP-SCOPE.md) §4.
 
+Coming from dbt Cloud? The runbook
+**[docs/migrate-from-dbcloud.md](docs/migrate-from-dbcloud.md)** imports
+your jobs, seeds prod state, and gates decommissioning on a passing
+state-comparison build.
+
 ## Quickstart
 
 ```bash

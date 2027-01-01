@@ -122,6 +122,10 @@ offtake artifacts seed-state ... --force        # replace existing state
 After seeding, the next `ci build` runs
 `--select state:modified+ --defer --state <prod>` as usual.
 
+This is also the artifact step of the dbt Cloud migration — the runbook
+([migrate-from-dbcloud.md](migrate-from-dbcloud.md)) feeds a Cloud
+Artifacts API download into this exact command.
+
 ## Artifact transports — `--via store|api`
 
 CI state and run artifacts resolve one layout — `<root>/<project>/<env>/`
