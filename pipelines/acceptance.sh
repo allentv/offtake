@@ -179,11 +179,17 @@ PROBE="$(http_code "${PROXY}/" 5)"
 
 # --- step 1: one documented command reaches the UI ---------------------------
 
-note "step 1/6: compose up + UI reachability"
+note "step 1/6: compose up + rustfs bootstrap + UI reachability"
 up_out="$(docker compose up -d 2>&1)"; up_rc=$?
+# Documented one-time bootstrap (README quickstart): create the artifact
+# bucket if absent — `offtake artifacts ensure` is idempotent, so a stack
+# that already has the bucket is unaffected.
+boot_out="$(docker compose --profile tools run --rm rustfs-init 2>&1)"; boot_rc=$?
 step1=""
 if [ "$up_rc" -ne 0 ]; then
   step1="docker compose up -d failed (exit $up_rc): $(printf '%s' "$up_out" | tail -3)"
+elif [ "$boot_rc" -ne 0 ]; then
+  step1="rustfs-init bootstrap failed (exit $boot_rc): $(printf '%s' "$boot_out" | tail -3)"
 else
   deadline=$(( $(date +%s) + API_READY_TIMEOUT_S ))
   code_ui="" code_airflow=""
@@ -198,7 +204,7 @@ else
     sleep 3
   done
   if [ "$ui_ok" -eq 1 ] && [ "$af_ok" -eq 1 ]; then
-    record 1 PASS "control UI ${PROXY}/ -> ${code_ui}; Airflow UI ${PROXY}/airflow/ -> ${code_airflow}; docker compose up -d exit 0"
+    record 1 PASS "control UI ${PROXY}/ -> ${code_ui}; Airflow UI ${PROXY}/airflow/ -> ${code_airflow}; compose up -d + rustfs-init both exit 0"
   else
     record 1 FAIL "endpoints not ready within ${API_READY_TIMEOUT_S}s: / -> ${code_ui:-000}, /airflow/ -> ${code_airflow:-000}; docker compose up -d exit ${up_rc}"
   fi
