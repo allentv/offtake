@@ -6,12 +6,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
 from pathlib import Path
 
 from offtake import artifacts, audit, devlogin, doctor, lineage, proxy
 
 from .cli_core import (
+    DOCS_DIR_ENV,
     EXIT_CONFIG,
     EXIT_DBT_FAIL,
     EXIT_OK,
@@ -170,13 +173,54 @@ def cmd_artifacts_seed_state(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _publish_docs(target: Path) -> int:
+    """Copy a freshly generated site to ``$OFFTAKE_DOCS_DIR`` (design D1-D4).
+
+    Unset means publish-free behavior identical to before the variable
+    existed. The source is listed before the destination is touched, so an
+    unreadable ``target/`` leaves the served site alone; the destination is
+    cleared before copying (replace, don't merge — no dead links to old
+    asset hashes). Any publish fault is a configuration error: exit 2 with
+    the offending directory named — never a silent success.
+    """
+    dest_raw = os.environ.get(DOCS_DIR_ENV)
+    if not dest_raw:
+        return EXIT_OK
+    dest = Path(dest_raw)
+    try:
+        entries = sorted(target.iterdir())
+        dest.mkdir(parents=True, exist_ok=True)
+        for stale in dest.iterdir():
+            if stale.is_dir() and not stale.is_symlink():
+                shutil.rmtree(stale)
+            else:
+                stale.unlink()
+        for entry in entries:
+            dst = dest / entry.name
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.copytree(entry, dst)
+            else:
+                shutil.copy2(entry, dst)
+    except OSError as e:
+        print(
+            f"offtake: cannot publish docs site to {dest} "
+            f"({DOCS_DIR_ENV}): {e}",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    print(f"offtake: published docs site to {dest}", file=sys.stderr)
+    return EXIT_OK
+
+
 def cmd_docs_build(args: argparse.Namespace) -> int:
     """Regenerate the docs site from the current branch.
 
     dbt's docs generate rewrites ``target/run_results.json`` with an empty
     compile result; the run-finalization snapshot (design D4) must still see
     the build's results, so the file is saved around the docs run and
-    restored on every exit path.
+    restored on every exit path. On success the site is published to
+    ``$OFFTAKE_DOCS_DIR`` when configured (add-docs-publish D1); a generate
+    failure never touches the served directory (D4).
     """
     results = Path(args.project) / "target" / "run_results.json"
     saved = results.read_bytes() if results.is_file() else None
@@ -187,7 +231,9 @@ def cmd_docs_build(args: argparse.Namespace) -> int:
             results.write_bytes(saved)
     if rc is None:
         return EXIT_CONFIG
-    return EXIT_OK if rc == 0 else EXIT_DBT_FAIL
+    if rc != 0:
+        return EXIT_DBT_FAIL
+    return _publish_docs(Path(args.project) / "target")
 
 
 def cmd_selection_record(args: argparse.Namespace) -> int:

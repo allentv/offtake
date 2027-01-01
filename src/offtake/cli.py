@@ -75,6 +75,7 @@ from .cli_core import (
     CI_SCHEMA_ENV,
     CI_TERMINAL_EXIT,
     DEFAULT_API_URL,
+    DOCS_DIR_ENV,
     EXIT_CONFIG,
     EXIT_DBT_FAIL,
     EXIT_OK,

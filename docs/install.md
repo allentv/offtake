@@ -76,6 +76,10 @@ docker compose run --rm runner docs build --project /workspace/project
 
 The sample project, artifacts, and DuckDB file are bind-mounted; the compose
 file sets `OFFTAKE_DUCKDB_PATH=/workspace/warehouse/offtake.duckdb`.
+`docs build` also publishes through the mount: compose sets
+`OFFTAKE_DOCS_DIR=/workspace/docs` (the `./volumes/docs` bind mount), so a
+successful run copies the fresh site straight to what the proxy serves at
+`http://localhost:8080/docs/` — no manual copy step.
 
 ## Local development
 
@@ -100,6 +104,7 @@ pipelines/reference-ci.sh
 | `OFFTAKE_TARGET` | — | dbt target within the profile |
 | `OFFTAKE_PROFILES_DIR` | project directory | where `profiles.yml` lives |
 | `OFFTAKE_STATE_DIR` | `<artifacts-root>/<dbt-project-name>/prod` | where the prod `manifest.json` lives |
+| `OFFTAKE_DOCS_DIR` | — (compose `airflow`/`runner`: `/workspace/docs`) | directory `offtake docs build` publishes the freshly generated site to after a successful generate (replacing its contents); unset = generate only |
 | `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` | artifact store root: path or `s3://bucket/prefix` |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | DuckDB file location (sample profile) |
 | `AWS_ENDPOINT_URL` + `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` | — | S3 store endpoint/credentials (set in compose for RustFS) |

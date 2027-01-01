@@ -47,6 +47,7 @@ flowchart TB
     RUN -->|"push artifacts (D7)"| OBJ
     RUN --> DW
     RUN -.->|"dbt docs generate"| DOCS
+    AF -.->|"docs_refresh: generate + publish ($OFFTAKE_DOCS_DIR)"| DOCS
     AF --> APG
 ```
 
@@ -96,7 +97,11 @@ Notes:
 4. `manifest.json` / `run_results.json` are written under
    `<root>/<project>/<env>/` (contract D7; `root` = `$OFFTAKE_ARTIFACTS_ROOT`,
    filesystem or `s3://`).
-5. Docs are regenerated; the static site under `volumes/docs/` updates.
+5. Docs are regenerated and published: `offtake docs build` copies the
+   freshly generated site into `$OFFTAKE_DOCS_DIR` (compose: `/workspace/docs`
+   on the `airflow` service — the `./volumes/docs` mount the proxy serves at
+   `/docs/`), replacing stale content. Publication happens only after a
+   successful generate; a failed run leaves the served site untouched.
 
 ### 2. CI (works today at the contract level)
 
@@ -119,9 +124,14 @@ manifests, `--force` to replace existing state (docs/ci.md).
 
 ### 3. Docs
 
-`dbt docs generate` writes the static site; the proxy serves it at `/docs/`.
-Column-level lineage (requires `--static-analysis strict`) renders
-automatically when the artifact is present.
+`dbt docs generate` writes the static site into `<project>/target/`; when
+`OFFTAKE_DOCS_DIR` is set, `offtake docs build` publishes it there after a
+successful generate — replacing the previous site, and never on a failed
+generate. Compose sets it to `/workspace/docs` on the `airflow` and `runner`
+services, the `./volumes/docs` mount the proxy serves at `/docs/`; with the
+variable unset the command only generates, exactly as before. Column-level
+lineage (requires `--static-analysis strict`) renders automatically when the
+artifact is present.
 
 ### 4. Dev builds → apply queue → serialized prod write
 
@@ -283,6 +293,7 @@ the server runs against the same bytes it writes.
 | `OFFTAKE_TARGET` | — | CLI `--target` default |
 | `OFFTAKE_PROFILES_DIR` | project dir | CLI `--profiles-dir` default |
 | `OFFTAKE_STATE_DIR` | `<artifacts>/<dbt-project-name>/prod` | CLI `--state-dir` default |
+| `OFFTAKE_DOCS_DIR` | — (compose `airflow`/`runner`: `/workspace/docs`) | directory `offtake docs build` publishes the freshly generated site to after a successful generate, replacing its contents; unset = generate only. Compose points it at the `./volumes/docs` mount the proxy serves at `/docs/` |
 | `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` (compose: `s3://offtake-artifacts` on `airflow`/`runner`/`ui-api`) | artifact store root — the store, a filesystem path **or** `s3://bucket/prefix`; snapshots (`runs/…`) and D7 state (`<project>/<env>/…`) both live under it, and ui-api's snapshot/lineage/freshness/catalog reads resolve from it |
 | `AWS_ENDPOINT_URL` | — | boto3 endpoint (compose sets `http://rustfs:9000`) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | store credentials (compose defaults: `offtake` / `offtake-secret`) |
