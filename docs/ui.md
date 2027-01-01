@@ -25,6 +25,7 @@ crumbs).
 | Run detail | `/runs/{run_id}` | run, steps (every row selectable for its live log), node results, artifact links, and exactly one external link — the advanced/scheduler view |
 | Approvals | `/approvals` | `GET /api/apply-requests` — pending table (job, run, requester, requested-at) with per-row Approve / Reject-with-reason actions POSTing to `/api/apply-requests/{run_id}/approve\|reject`; decided requests leave the list |
 | Freshness | `/data-sources` | `GET /api/freshness` |
+| Develop | `/develop[?node=…]` | exact-name node input plus explicit Compile / Preview / Freshness actions through `POST /api/develop/{compile,preview,freshness}` (endpoint rows below); breadcrumb Develop; dbt `ok: false` failures render as inline results, error envelopes as an error notice with Retry; one request per action at a time — editing inputs never executes |
 | Lineage | `/lineage[?node=…&run=…]` | `GET /api/lineage`, run-scoped `GET /api/runs/{run_id}/blast-radius`, overlay from `GET /api/runs/{run_id}/results` |
 | Catalog | `/catalog[/{unique_id}]` | `GET /api/catalog` |
 | Settings → Notification settings | `/settings/notifications` | `GET /api/alerts/channels` + `POST /api/alerts/test` |
