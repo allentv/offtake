@@ -24,10 +24,10 @@ The engine itself is free and commoditized. Our product is the operational layer
 | D3 | **CI is pluggable.** The product exposes a CI-agnostic contract (CLI + webhooks); concrete CI integrations ship as thin adapters. | Customers arrive with GitHub Actions, GitLab CI, Buildkite, Jenkins, etc. |
 | D4 | **MVP runs entirely under docker compose** on a single host. | Fastest install story; proves the component graph before k8s/Helm work. |
 | D5 | **MVP target warehouse = DuckDB.** | DuckDB is a GA adapter in dbt v2 ([supported data platforms](https://docs.getdbt.com/docs/supported-data-platforms)); zero external credentials; makes the demo and CI deterministic and free. |
-| D6 | **Accepted risk: no Postgres warehouse support in the MVP.** | dbt v2 Postgres adapter is unimplemented; dbt Labs roadmap says "new year" (2027), no date — [dbt-labs/dbt#13123](https://github.com/dbt-labs/dbt/issues/13123). D1 + D6 together mean: Postgres prospects are deferred, not served by a v1 fallback. Revisit when #13123 lands. |
+| D6 | **Postgres warehouse delivered, opt-in — no longer deferred** (past-MVP; `warehouse-config`). | `OFFTAKE_WAREHOUSE_TYPE=postgres` + `OFFTAKE_DB_*` select a server warehouse with no profile edits; DuckDB stays the default. Verified in `dbt-oss` 2.0.15: the Postgres adapter ships behind `DBT_ALLOW_EXPERIMENTAL_ADAPTERS` (both images set it) and needs system libpq (runner image installs it) — the pre-delivery premise that v2 lacked the adapter ([dbt-labs/dbt#13123](https://github.com/dbt-labs/dbt/issues/13123)) no longer holds. Live connection proof runs in the `add-k8s-deployment` smoke test; rendering is pinned by hermetic tests. |
 | D7 | Manifest **v12 artifacts are the integration currency** (state comparisons, docs, CI diffing). Artifacts are persisted per environment from day one. | v12 is shared across dbt 1.8+/2.x; artifact specs are Apache-licensed ([schemas.getdbt.com](https://github.com/dbt-labs/schemas.getdbt.com)). |
 
-> **Note:** Postgres still appears in the stack as *Airflow's metadata database* (a compose container). That is unrelated to D6, which concerns dbt's *warehouse* adapter.
+> **Note:** Postgres in the stack as *Airflow's metadata database* (a compose container) is separate from the dbt *warehouse* adapter that D6 now covers as an opt-in (`OFFTAKE_WAREHOUSE_TYPE=postgres`); compose defaults stay on the DuckDB file.
 
 ---
 
@@ -43,7 +43,7 @@ The engine itself is free and commoditized. Our product is the operational layer
 
 ## 4. Non-goals (MVP)
 
-- ❌ Postgres / Databricks / Snowflake warehouse targets (DuckDB only; adapters arrive post-MVP as the interface is exercised) — per D6.
+- ❌ Databricks / Snowflake warehouse targets (Postgres ships as the proven server warehouse — D6; `OFFTAKE_WAREHOUSE_TYPE` is the extension point for the rest).
 - ❌ Multi-tenancy, user auth, RBAC, SSO — single-user local install.
 - ❌ Dagster adapter *implementation* — only the orchestrator interface exists; Dagster is the first post-MVP adapter.
 - ❌ Concrete GitHub Actions/GitLab/Buildkite integrations — only the CI contract + one reference invocation documented.
@@ -138,9 +138,9 @@ offtake docs build   # regenerate docs site from current branch
 - **MVP ships:** this CLI + one documented reference pipeline (shell-only, CI-agnostic).
 - **Post-MVP:** thin wrappers (GitHub Actions composite action, Buildkite step, GitLab template) — each ≤ 50 lines over the CLI.
 
-### 6.3 Warehouse targets (deferred interface)
+### 6.3 Warehouse targets
 
-`profiles.yml` templating keyed by target name is in the MVP *only to the extent* DuckDB needs it; the seam exists so adding `databricks`/`postgres` targets later is config, not redesign. No multi-warehouse claims are made in MVP docs.
+`profiles.yml` templating keyed by target name is in the MVP *only to the extent* DuckDB needs it — the seam that made warehouse selection configuration, not redesign. It paid off: `postgres` ships as the proven server warehouse via `OFFTAKE_WAREHOUSE_TYPE` (D6). Claims are limited to DuckDB (default) + Postgres (opt-in); other adapters remain future work, one change each.
 
 ---
 
@@ -198,7 +198,7 @@ M0 is deliberately first: if `dbt-oss` lacks the DuckDB adapter or docs generati
 | Risk | Impact | Mitigation |
 |---|---|---|
 | `dbt-oss` feature subset surprises us (linter/lineage/docs gaps vs full `dbt`) | D1 ships an incomplete product | M0 spike verifies every OSS-required feature before M1; gaps documented, never papered over with proprietary `dbt` |
-| Postgres warehouse demand from early prospects (D6) | Lost conversions | Explicit "supported targets" page with link to dbt-labs/dbt#13123; qualify leads on DuckDB/v2-supported warehouses |
+| Postgres warehouse demand from early prospects (D6) | Lost conversions | Served since D6 was delivered: document the supported-targets split plainly (DuckDB default, Postgres opt-in behind dbt's experimental-adapter gate) — live smoke proof in `add-k8s-deployment` |
 | dbt release cadence (~monthly 2.0.x) breaks runner image or strict parsing | Support load | Pin versions; scheduled dependency bump pipeline; changelog triage as a standing weekly task |
 | Airflow major-version migrations | DAG factory rework | Pin Airflow major; adapter interface isolates version-specific calls |
 | "Compose-only" reads as toy to Cloud refugees | Sales friction | State MVP positioning plainly; k8s/Helm is M5+, sized once the component graph proves out |

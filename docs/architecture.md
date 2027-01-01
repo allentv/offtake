@@ -279,6 +279,9 @@ the server runs against the same bytes it writes.
 | `AWS_ENDPOINT_URL` | — | boto3 endpoint (compose sets `http://rustfs:9000`) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | store credentials (compose defaults: `offtake` / `offtake-secret`) |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile (its parent dir is the warehouse root for dev files) |
+| `OFFTAKE_WAREHOUSE_TYPE` | `duckdb` | warehouse switch consumed by the sample profile **and** `profiles.py` (`warehouse-config`): `duckdb` keeps the file target; `postgres` targets a server database via `OFFTAKE_DB_*`; any other value fails before a build. The runner/airflow images set `DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true` — dbt-oss gates its Postgres adapter behind that flag |
+| `OFFTAKE_DB_HOST` / `OFFTAKE_DB_NAME` / `OFFTAKE_DB_USER` / `OFFTAKE_DB_PASSWORD` | — (required only when the type is `postgres`) | postgres connection; a missing one fails the render naming it (config error, exit 2) |
+| `OFFTAKE_DB_PORT` / `OFFTAKE_DB_SSLMODE` | `5432` / `prefer` | postgres connection defaults |
 | `OFFTAKE_DEV_USER` | — | explicit developer identity: dev builds use schema `dbt_<user>` + file `<warehouse root>/dev/<user>.duckdb`; artifacts key as `dev-<user>`; also blocks `--target prod` for that run |
 | `OFFTAKE_DEV_PATH` / `OFFTAKE_DEV_SCHEMA` | — | derived from `OFFTAKE_DEV_USER` by the CLI before dbt runs; read by the sample `profiles.yml` (`env_var` chain) |
 | `OFFTAKE_JOB_RETRIES` | `1` | DAG task retries (alert fires on the final attempt only) |
