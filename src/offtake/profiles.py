@@ -35,14 +35,19 @@ DEV_SCHEMA_ENV = "OFFTAKE_DEV_SCHEMA"  # derived by the CLI, read by profiles.ym
 WAREHOUSE_TYPE_ENV = "OFFTAKE_WAREHOUSE_TYPE"  # warehouse switch (warehouse-config D1)
 DUCKDB_TYPE = "duckdb"
 POSTGRES_TYPE = "postgres"
-WAREHOUSE_TYPES = (DUCKDB_TYPE, POSTGRES_TYPE)
-DB_HOST_ENV = "OFFTAKE_DB_HOST"  # postgres connection contract (D1): required below
+DATABRICKS_TYPE = "databricks"
+WAREHOUSE_TYPES = (DUCKDB_TYPE, POSTGRES_TYPE, DATABRICKS_TYPE)
+SERVER_WAREHOUSE_TYPES = (POSTGRES_TYPE, DATABRICKS_TYPE)
+DB_HOST_ENV = "OFFTAKE_DB_HOST"  # server-warehouse connection contract (D1): required below
 DB_PORT_ENV = "OFFTAKE_DB_PORT"
 DB_NAME_ENV = "OFFTAKE_DB_NAME"
 DB_USER_ENV = "OFFTAKE_DB_USER"
 DB_PASSWORD_ENV = "OFFTAKE_DB_PASSWORD"
 DB_SSLMODE_ENV = "OFFTAKE_DB_SSLMODE"
+DB_TOKEN_ENV = "OFFTAKE_DB_TOKEN"  # databricks PAT auth (add-databricks-warehouse D1)
+DB_HTTP_PATH_ENV = "OFFTAKE_DB_HTTP_PATH"
 REQUIRED_DB_ENV = (DB_HOST_ENV, DB_NAME_ENV, DB_USER_ENV, DB_PASSWORD_ENV)
+REQUIRED_DATABRICKS_ENV = (DB_HOST_ENV, DB_NAME_ENV, DB_TOKEN_ENV, DB_HTTP_PATH_ENV)
 DEFAULT_DB_PORT = "5432"
 DEFAULT_DB_SSLMODE = "prefer"
 
@@ -63,9 +68,10 @@ def duckdb_output(path: str = DEFAULT_DUCKDB_PATH) -> dict:
 def warehouse_type() -> str:
     """The selected warehouse: env, default DuckDB — or a config error.
 
-    Unset selects ``duckdb``; anything but ``duckdb``/``postgres`` (an empty
-    value included — dbt's ``env_var`` treats a set variable as present) raises
-    :class:`ProfileError` naming the variable and value, before any build.
+    Unset selects ``duckdb``; any value outside :data:`WAREHOUSE_TYPES` (an
+    empty value included — dbt's ``env_var`` treats a set variable as present)
+    raises :class:`ProfileError` naming the variable and value, before any
+    build.
     """
     selected = os.environ.get(WAREHOUSE_TYPE_ENV, DUCKDB_TYPE)
     if selected not in WAREHOUSE_TYPES:
@@ -94,6 +100,37 @@ def postgres_output() -> dict:
     }
 
 
+def is_server_warehouse() -> bool:
+    """True when the selected warehouse is a server — no backing file (D2)."""
+    return warehouse_type() in SERVER_WAREHOUSE_TYPES
+
+
+def databricks_output() -> dict:
+    """The connection-only Databricks output: no ``path``, no schema (D1/D3).
+
+    ``OFFTAKE_DB_HOST``/``NAME``/``TOKEN``/``HTTP_PATH`` are required — the
+    error names every missing one. ``NAME`` maps to the profile's ``catalog``
+    (dbt's database-equivalent); there are no defaults to fall back on.
+    """
+    missing = [name for name in REQUIRED_DATABRICKS_ENV if not os.environ.get(name, "").strip()]
+    if missing:
+        raise ProfileError(f"databricks warehouse requires {', '.join(missing)} to be set")
+    return {
+        "type": DATABRICKS_TYPE,
+        "host": os.environ[DB_HOST_ENV],
+        "catalog": os.environ[DB_NAME_ENV],
+        "token": os.environ[DB_TOKEN_ENV],
+        "http_path": os.environ[DB_HTTP_PATH_ENV],
+    }
+
+
+def server_output() -> dict:
+    """The active server warehouse's connection output (dispatch, D2)."""
+    if warehouse_type() == DATABRICKS_TYPE:
+        return databricks_output()
+    return postgres_output()
+
+
 def sanitize_identifier(user: str) -> str:
     """Fold ``user`` into a safe ASCII identifier: ``[A-Za-z0-9_]`` only.
 
@@ -115,7 +152,7 @@ def warehouse_root(path: str | None = None) -> str:
 
     Empty for server warehouses: there is no file to own (D3).
     """
-    if warehouse_type() == POSTGRES_TYPE:
+    if is_server_warehouse():
         return ""
     resolved = path or os.environ.get(DUCKDB_PATH_ENV) or DEFAULT_DUCKDB_PATH
     return os.path.dirname(resolved)
@@ -124,8 +161,8 @@ def warehouse_root(path: str | None = None) -> str:
 def dev_workspace(user: str, path: str | None = None) -> dict:
     """The dev-identified output: personal schema always, own file for DuckDB."""
     ident = sanitize_identifier(user)
-    if warehouse_type() == POSTGRES_TYPE:
-        return {**postgres_output(), "schema": f"{DEV_SCHEMA_PREFIX}{ident}"}
+    if is_server_warehouse():
+        return {**server_output(), "schema": f"{DEV_SCHEMA_PREFIX}{ident}"}
     root = warehouse_root(path)
     location = f"{root}/{DEV_SUBDIR}/{ident}.duckdb" if root else f"{DEV_SUBDIR}/{ident}.duckdb"
     return {"type": DUCKDB_TYPE, "path": location, "schema": f"{DEV_SCHEMA_PREFIX}{ident}"}
@@ -147,8 +184,8 @@ def render_target(
     raw = os.environ.get(DEV_USER_ENV, "") if dev_user is None else dev_user
     user = (raw or "").strip()
     if not user:
-        if warehouse_type() == POSTGRES_TYPE:
-            return postgres_output()
+        if is_server_warehouse():
+            return server_output()
         return duckdb_output(path or os.environ.get(DUCKDB_PATH_ENV) or DEFAULT_DUCKDB_PATH)
     if target != DEV_TARGET:
         raise ProfileError(

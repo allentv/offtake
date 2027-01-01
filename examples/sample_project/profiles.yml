@@ -1,10 +1,14 @@
-# Warehouse type switch (add-postgres-warehouse D1): OFFTAKE_WAREHOUSE_TYPE
-# selects the warehouse — unset or `duckdb` keeps the MVP DuckDB file exactly
-# as before; `postgres` builds against OFFTAKE_DB_HOST/NAME/USER/PASSWORD
-# (required when postgres is selected) + OFFTAKE_DB_PORT/SSLMODE (defaults
-# 5432/prefer); any other type fails at dbt parse with an unsupported-adapter
-# error before a build starts. On postgres the DuckDB `path` renders empty —
-# isolation is the schema namespace alone, no backing file (dev-isolation).
+# Warehouse type switch (add-postgres-warehouse D1, add-databricks-warehouse
+# D1): OFFTAKE_WAREHOUSE_TYPE selects the warehouse — unset or `duckdb` keeps
+# the MVP DuckDB file exactly as before; `postgres` builds against
+# OFFTAKE_DB_HOST/NAME/USER/PASSWORD (required when postgres is selected) +
+# OFFTAKE_DB_PORT/SSLMODE (defaults 5432/prefer); `databricks` builds against
+# OFFTAKE_DB_HOST/NAME (catalog)/TOKEN (PAT)/HTTP_PATH (all four required,
+# no defaults); any other type fails at dbt parse with an unsupported-adapter
+# error before a build starts. On a server warehouse (postgres, databricks)
+# the DuckDB `path` renders empty — isolation is the schema namespace alone,
+# no backing file (dev-isolation). Each warehouse's fields gate on its own
+# type; the inactive ones render as inert empties (verified by parse).
 #
 # NOTE: dbt-oss 2.0.15 parses this file as YAML FIRST and only renders {{ }}
 # inside already-quoted string values — `{% %}` statements cannot appear here
@@ -25,21 +29,27 @@ offtake_sample:
   outputs:
     dev:
       type: "{{ env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') }}"
-      path: "{{ env_var('OFFTAKE_DEV_PATH', env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb')) if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') != 'postgres' else '' }}"
+      path: "{{ env_var('OFFTAKE_DEV_PATH', env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb')) if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'duckdb' else '' }}"
       schema: "{{ env_var('OFFTAKE_DEV_SCHEMA', env_var('OFFTAKE_CI_SCHEMA', 'main')) }}"
-      host: "{{ env_var('OFFTAKE_DB_HOST') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      host: "{{ env_var('OFFTAKE_DB_HOST') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') in ['postgres', 'databricks'] else '' }}"
       port: "{{ env_var('OFFTAKE_DB_PORT', '5432') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
       dbname: "{{ env_var('OFFTAKE_DB_NAME') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
       user: "{{ env_var('OFFTAKE_DB_USER') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
       password: "{{ env_var('OFFTAKE_DB_PASSWORD') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
       sslmode: "{{ env_var('OFFTAKE_DB_SSLMODE', 'prefer') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      catalog: "{{ env_var('OFFTAKE_DB_NAME') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'databricks' else '' }}"
+      token: "{{ env_var('OFFTAKE_DB_TOKEN') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'databricks' else '' }}"
+      http_path: "{{ env_var('OFFTAKE_DB_HTTP_PATH') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'databricks' else '' }}"
     prod:
       type: "{{ env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') }}"
-      path: "{{ env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') != 'postgres' else '' }}"
+      path: "{{ env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'duckdb' else '' }}"
       schema: main
-      host: "{{ env_var('OFFTAKE_DB_HOST') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      host: "{{ env_var('OFFTAKE_DB_HOST') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') in ['postgres', 'databricks'] else '' }}"
       port: "{{ env_var('OFFTAKE_DB_PORT', '5432') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
       dbname: "{{ env_var('OFFTAKE_DB_NAME') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
       user: "{{ env_var('OFFTAKE_DB_USER') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
       password: "{{ env_var('OFFTAKE_DB_PASSWORD') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
       sslmode: "{{ env_var('OFFTAKE_DB_SSLMODE', 'prefer') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      catalog: "{{ env_var('OFFTAKE_DB_NAME') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'databricks' else '' }}"
+      token: "{{ env_var('OFFTAKE_DB_TOKEN') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'databricks' else '' }}"
+      http_path: "{{ env_var('OFFTAKE_DB_HTTP_PATH') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'databricks' else '' }}"

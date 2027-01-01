@@ -25,3 +25,4 @@ acceptance-report.md
 
 # Local env
 .env
+.databricks-smoke.env

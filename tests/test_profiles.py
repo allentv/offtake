@@ -8,10 +8,12 @@ import pytest
 from offtake import profiles
 from offtake.profiles import (
     DB_HOST_ENV,
+    DB_HTTP_PATH_ENV,
     DB_NAME_ENV,
     DB_PASSWORD_ENV,
     DB_PORT_ENV,
     DB_SSLMODE_ENV,
+    DB_TOKEN_ENV,
     DB_USER_ENV,
     DEV_PATH_ENV,
     DEV_SCHEMA_ENV,
@@ -41,6 +43,8 @@ def _clean_dev_env(monkeypatch):
         DB_USER_ENV,
         DB_PASSWORD_ENV,
         DB_SSLMODE_ENV,
+        DB_TOKEN_ENV,
+        DB_HTTP_PATH_ENV,
     )
     for var in wiped:
         monkeypatch.delenv(var, raising=False)
@@ -262,3 +266,70 @@ def test_unknown_type_fails_every_render_path(monkeypatch):
         render_target("dev")
     with pytest.raises(ProfileError, match="OFFTAKE_WAREHOUSE_TYPE"):
         profiles.warehouse_root()
+
+
+# --- databricks: server warehouse over the PAT contract (add-databricks D1) -
+
+
+def _select_databricks(monkeypatch, **overrides: str) -> None:
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, "databricks")
+    for name, value in (
+        (DB_HOST_ENV, "dbc-abc.databricks.com"),
+        (DB_NAME_ENV, "analytics"),
+        (DB_TOKEN_ENV, "dapi0000-1111"),
+        (DB_HTTP_PATH_ENV, "/sql/1.0/warehouses/abc123"),
+        *overrides.items(),
+    ):
+        monkeypatch.setenv(name, value)
+
+
+def test_warehouse_type_accepts_databricks(monkeypatch):
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, "databricks")
+    assert profiles.warehouse_type() == "databricks"
+    assert profiles.is_server_warehouse() is True
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, "duckdb")
+    assert profiles.is_server_warehouse() is False
+
+
+def test_databricks_render_target_is_connection_only(monkeypatch):
+    _select_databricks(monkeypatch)
+    rendered = render_target("dev")
+    assert rendered == {
+        "type": "databricks",
+        "host": "dbc-abc.databricks.com",
+        "catalog": "analytics",
+        "token": "dapi0000-1111",
+        "http_path": "/sql/1.0/warehouses/abc123",
+    }
+    assert "path" not in rendered and "schema" not in rendered
+
+
+def test_databricks_dev_workspace_is_schema_only(monkeypatch):
+    _select_databricks(monkeypatch)
+    workspace = render_target("dev", dev_user="allen")
+    assert workspace["type"] == "databricks"
+    assert workspace["schema"] == "dbt_allen"
+    assert "path" not in workspace  # server warehouse: no backing file
+
+
+def test_warehouse_root_is_empty_for_databricks(monkeypatch):
+    _select_databricks(monkeypatch)
+    assert profiles.warehouse_root() == ""
+    assert profiles.warehouse_root("/srv/wh/offtake.duckdb") == ""
+
+
+def test_apply_dev_identity_databricks_derives_schema_only(monkeypatch):
+    _select_databricks(monkeypatch)
+    monkeypatch.setenv(DEV_USER_ENV, "allen")
+    derived = apply_dev_identity("dev")
+    assert derived == {DEV_SCHEMA_ENV: "dbt_allen"}  # no DEV_PATH to create
+
+
+@pytest.mark.parametrize(
+    "missing", ["OFFTAKE_DB_HOST", "OFFTAKE_DB_NAME", "OFFTAKE_DB_TOKEN", "OFFTAKE_DB_HTTP_PATH"]
+)
+def test_databricks_missing_connection_var_names_it(monkeypatch, missing):
+    _select_databricks(monkeypatch)
+    monkeypatch.delenv(missing)
+    with pytest.raises(ProfileError, match=missing):
+        render_target("dev")

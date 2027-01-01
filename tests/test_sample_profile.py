@@ -31,6 +31,8 @@ DB_VARS = (
     "OFFTAKE_DB_USER",
     "OFFTAKE_DB_PASSWORD",
     "OFFTAKE_DB_SSLMODE",
+    "OFFTAKE_DB_TOKEN",
+    "OFFTAKE_DB_HTTP_PATH",
 )
 CI_SCHEMA_ENV = "OFFTAKE_CI_SCHEMA"
 
@@ -40,7 +42,15 @@ _FULL_POSTGRES = {
     "OFFTAKE_DB_USER": "bt",
     "OFFTAKE_DB_PASSWORD": "s3cret",
 }
-_INERT_FIELDS = ("host", "port", "dbname", "user", "password", "sslmode")
+_FULL_DATABRICKS = {
+    "OFFTAKE_DB_HOST": "dbc-abc.databricks.com",
+    "OFFTAKE_DB_NAME": "analytics",
+    "OFFTAKE_DB_TOKEN": "dapi0000-1111",
+    "OFFTAKE_DB_HTTP_PATH": "/sql/1.0/warehouses/abc123",
+}
+_POSTGRES_FIELDS = ("port", "dbname", "user", "password", "sslmode")
+_DATABRICKS_FIELDS = ("catalog", "token", "http_path")
+_INERT_FIELDS = ("host", "port", "dbname", "user", "password", "sslmode", *_DATABRICKS_FIELDS)
 
 
 class MissingEnvVar(Exception):
@@ -189,3 +199,64 @@ def test_dev_identity_isolates_by_schema_only_on_postgres(monkeypatch):
     dev = render_profile()["offtake_sample"]["outputs"]["dev"]
     assert dev["schema"] == "dbt_allen"
     assert dev["path"] == ""
+
+
+# --- databricks selected by environment (add-databricks-warehouse D1) ------
+
+
+def _select_databricks(monkeypatch, **overrides: str) -> None:
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, "databricks")
+    for key, value in {**_FULL_DATABRICKS, **overrides}.items():
+        monkeypatch.setenv(key, value)
+
+
+def test_databricks_selected_renders_connection_for_dev_and_prod(monkeypatch):
+    _select_databricks(monkeypatch)
+    outputs = render_profile()["offtake_sample"]["outputs"]
+    for name in ("dev", "prod"):
+        out = outputs[name]
+        assert out["type"] == "databricks"
+        assert out["host"] == "dbc-abc.databricks.com"
+        assert out["catalog"] == "analytics"
+        assert out["token"] == "dapi0000-1111"
+        assert out["http_path"] == "/sql/1.0/warehouses/abc123"
+        assert out["path"] == ""  # server warehouse: schema-only, no backing file
+        # the postgres fields render inert on databricks, and vice versa
+        assert all(out[k] == "" for k in _POSTGRES_FIELDS)
+
+
+def test_postgres_fields_render_inert_on_databricks_and_back(monkeypatch):
+    _select_databricks(monkeypatch)
+    dev = render_profile()["offtake_sample"]["outputs"]["dev"]
+    assert dev["port"] == "" and dev["user"] == ""  # no 5432 default leaks in
+    for key, value in _FULL_POSTGRES.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, "postgres")
+    dev = render_profile()["offtake_sample"]["outputs"]["dev"]
+    assert all(dev[k] == "" for k in _DATABRICKS_FIELDS)  # no token/catalog leak
+
+
+@pytest.mark.parametrize("missing", list(_FULL_DATABRICKS))
+def test_databricks_missing_required_variable_names_it(monkeypatch, missing):
+    _select_databricks(monkeypatch)
+    monkeypatch.delenv(missing)
+    with pytest.raises(MissingEnvVar, match=missing):
+        render_profile()
+
+
+def test_dev_identity_isolates_by_schema_only_on_databricks(monkeypatch):
+    _select_databricks(monkeypatch)
+    monkeypatch.setenv(DEV_USER_ENV, "allen")
+    monkeypatch.setenv(DEV_PATH_ENV, "/srv/wh/dev/allen.duckdb")  # CLI-derived, must not leak
+    monkeypatch.setenv(DEV_SCHEMA_ENV, "dbt_allen")
+    dev = render_profile()["offtake_sample"]["outputs"]["dev"]
+    assert dev["schema"] == "dbt_allen"
+    assert dev["path"] == ""
+
+
+def test_stray_dev_path_never_leaks_into_databricks(monkeypatch):
+    # `path` gates on == 'duckdb', so a leftover DEV_PATH must stay empty
+    _select_databricks(monkeypatch)
+    monkeypatch.setenv(DEV_PATH_ENV, "/srv/wh/dev/allen.duckdb")
+    for name in ("dev", "prod"):
+        assert render_profile()["offtake_sample"]["outputs"][name]["path"] == ""
