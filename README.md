@@ -35,9 +35,9 @@ rebuilds that platform layer on open components:
 | Docs + lineage | `dbt docs` output served statically, refreshed on every run |
 | Hosted state (`dbt State`) | Per-environment artifacts on your own disk (`manifest.json`, `run_results.json`) |
 | Deployments to prod | Queued **prod apply** — one `apply: true` job, single-slot pool, state-aware build, last writer wins ([docs/job-spec.md](docs/job-spec.md)) |
-| Warehouse compute | **Your** warehouse — DuckDB in the MVP; Databricks et al. after |
+| Warehouse compute | **Your** warehouse — DuckDB by default; Postgres and Databricks opt-in (`OFFTAKE_WAREHOUSE_TYPE`) |
 
-Non-goals for the MVP (auth, multi-tenancy, Postgres targets, Semantic
+Non-goals for the MVP (auth, multi-tenancy, Snowflake targets, Semantic
 Layer) are listed in [MVP-SCOPE.md](MVP-SCOPE.md) §4.
 
 ## Quickstart

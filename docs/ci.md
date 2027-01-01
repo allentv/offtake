@@ -59,9 +59,11 @@ local fallback once the decision was made.
 selects the warehouse — unset/`duckdb` builds the DuckDB file and needs no
 credentials; `postgres` needs `OFFTAKE_DB_HOST`, `OFFTAKE_DB_NAME`,
 `OFFTAKE_DB_USER`, `OFFTAKE_DB_PASSWORD` (optionally `OFFTAKE_DB_PORT`,
-`OFFTAKE_DB_SSLMODE`) available to whoever runs dbt. An unknown type or a
-missing connection variable fails before the build with the standard
-configuration error (exit 2; env table:
+`OFFTAKE_DB_SSLMODE`) available to whoever runs dbt; `databricks` needs
+`OFFTAKE_DB_HOST`, `OFFTAKE_DB_NAME` (the catalog), `OFFTAKE_DB_TOKEN`
+(personal access token), and `OFFTAKE_DB_HTTP_PATH` (SQL warehouse) — all
+four, no defaults. An unknown type or a missing connection variable fails
+before the build with the standard configuration error (exit 2; env table:
 [architecture.md](architecture.md#environment-variables)).
 
 Polling tolerates a bounded run of transient failures (3 consecutive →

@@ -200,8 +200,9 @@ these commands — no CI-specific logic in Offtake itself.
 ### Warehouse targets — `src/offtake/profiles.py`
 
 Targets are named output dicts rendered into `profiles.yml`, keyed by target
-name. MVP renders DuckDB only; adding Databricks (GA in dbt v2) or Postgres
-(when dbt-labs/dbt#13123 lands) is configuration through this seam.
+name. DuckDB is the default; `postgres` and `databricks` are env-selected
+server warehouses through this seam (`OFFTAKE_WAREHOUSE_TYPE`), each verified
+by parse inside the built runner image before shipping.
 
 The dev target renders through this seam from `OFFTAKE_DEV_USER`: a
 sanitized identifier → schema `dbt_<user>` and file
@@ -298,8 +299,9 @@ the server runs against the same bytes it writes.
 | `AWS_ENDPOINT_URL` | — | boto3 endpoint (compose sets `http://rustfs:9000`) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | store credentials (compose defaults: `offtake` / `offtake-secret`) |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile (its parent dir is the warehouse root for dev files) |
-| `OFFTAKE_WAREHOUSE_TYPE` | `duckdb` | warehouse switch consumed by the sample profile **and** `profiles.py` (`warehouse-config`): `duckdb` keeps the file target; `postgres` targets a server database via `OFFTAKE_DB_*`; any other value fails before a build. The runner/airflow images set `DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true` — dbt-oss gates its Postgres adapter behind that flag |
-| `OFFTAKE_DB_HOST` / `OFFTAKE_DB_NAME` / `OFFTAKE_DB_USER` / `OFFTAKE_DB_PASSWORD` | — (required only when the type is `postgres`) | postgres connection; a missing one fails the render naming it (config error, exit 2) |
+| `OFFTAKE_WAREHOUSE_TYPE` | `duckdb` | warehouse switch consumed by the sample profile **and** `profiles.py` (`warehouse-config`): `duckdb` keeps the file target; `postgres` targets a server database via `OFFTAKE_DB_*`; `databricks` targets a Databricks SQL warehouse (`host`/`catalog`/`token`/`http_path`); any other value fails before a build. The runner/airflow images set `DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true` — dbt-oss gates its Postgres adapter behind that flag (databricks needs no gate) |
+| `OFFTAKE_DB_HOST` / `OFFTAKE_DB_NAME` / `OFFTAKE_DB_USER` / `OFFTAKE_DB_PASSWORD` | — (required when the type is `postgres`; `HOST`/`NAME` also when it is `databricks`) | server-warehouse connection; a missing required one fails the render naming it (config error, exit 2) |
+| `OFFTAKE_DB_TOKEN` / `OFFTAKE_DB_HTTP_PATH` | — (required only when the type is `databricks`) | Databricks PAT token + SQL warehouse path (`NAME` maps to the profile's `catalog`) |
 | `OFFTAKE_DB_PORT` / `OFFTAKE_DB_SSLMODE` | `5432` / `prefer` | postgres connection defaults |
 | `OFFTAKE_DEV_USER` | — | explicit developer identity: dev builds use schema `dbt_<user>` + file `<warehouse root>/dev/<user>.duckdb`; artifacts key as `dev-<user>`; also blocks `--target prod` for that run |
 | `OFFTAKE_DEV_PATH` / `OFFTAKE_DEV_SCHEMA` | — | derived from `OFFTAKE_DEV_USER` by the CLI before dbt runs; read by the sample `profiles.yml` (`env_var` chain) |

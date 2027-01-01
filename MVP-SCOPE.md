@@ -24,7 +24,7 @@ The engine itself is free and commoditized. Our product is the operational layer
 | D3 | **CI is pluggable.** The product exposes a CI-agnostic contract (CLI + webhooks); concrete CI integrations ship as thin adapters. | Customers arrive with GitHub Actions, GitLab CI, Buildkite, Jenkins, etc. |
 | D4 | **MVP runs entirely under docker compose** on a single host. | Fastest install story; proves the component graph before k8s/Helm work. The k8s/Helm packaging it de-risked has since landed as the **production deployment path** (`add-k8s-deployment` → [docs/kubernetes.md](docs/kubernetes.md)); compose stays the MVP/dev story. |
 | D5 | **MVP target warehouse = DuckDB.** | DuckDB is a GA adapter in dbt v2 ([supported data platforms](https://docs.getdbt.com/docs/supported-data-platforms)); zero external credentials; makes the demo and CI deterministic and free. |
-| D6 | **Postgres warehouse delivered, opt-in — no longer deferred** (past-MVP; `warehouse-config`). | `OFFTAKE_WAREHOUSE_TYPE=postgres` + `OFFTAKE_DB_*` select a server warehouse with no profile edits; DuckDB stays the default. Verified in `dbt-oss` 2.0.15: the Postgres adapter ships behind `DBT_ALLOW_EXPERIMENTAL_ADAPTERS` (both images set it) and needs system libpq (runner image installs it) — the pre-delivery premise that v2 lacked the adapter ([dbt-labs/dbt#13123](https://github.com/dbt-labs/dbt/issues/13123)) no longer holds. Live connection proof runs in the `add-k8s-deployment` smoke test; rendering is pinned by hermetic tests. |
+| D6 | **Postgres and Databricks warehouses delivered, opt-in — no longer deferred** (past-MVP; `warehouse-config`). | `OFFTAKE_WAREHOUSE_TYPE=postgres` + `OFFTAKE_DB_*` select a server warehouse with no profile edits; `=databricks` selects a Databricks SQL warehouse via `OFFTAKE_DB_HOST`/`DB_NAME` (catalog)/`DB_TOKEN` (PAT)/`DB_HTTP_PATH` (all four required); DuckDB stays the default. Verified in `dbt-oss` 2.0.15: the Postgres adapter ships behind `DBT_ALLOW_EXPERIMENTAL_ADAPTERS` (both images set it) and needs system libpq (runner image installs it) — the pre-delivery premise that v2 lacked the adapter ([dbt-labs/dbt#13123](https://github.com/dbt-labs/dbt/issues/13123)) no longer holds; the Databricks adapter and SQL-warehouse connector are compiled into `dbt-oss` itself (`add-databricks-warehouse` probe, 2027-01-01 — `host` is the profile key, 2.0 renamed it from `server_hostname`, and the upstream `dbt-databricks` wheel cannot be co-installed since it needs `dbt-core<2.0`). Live connection proof runs in the `add-k8s-deployment` smoke test (Postgres) and the opt-in `pipelines/databricks-smoke.sh` (real account); rendering is pinned by hermetic tests. |
 | D7 | Manifest **v12 artifacts are the integration currency** (state comparisons, docs, CI diffing). Artifacts are persisted per environment from day one. | v12 is shared across dbt 1.8+/2.x; artifact specs are Apache-licensed ([schemas.getdbt.com](https://github.com/dbt-labs/schemas.getdbt.com)). |
 
 > **Note:** Postgres in the stack as *Airflow's metadata database* (a compose container) is separate from the dbt *warehouse* adapter that D6 now covers as an opt-in (`OFFTAKE_WAREHOUSE_TYPE=postgres`); compose defaults stay on the DuckDB file.
@@ -43,7 +43,7 @@ The engine itself is free and commoditized. Our product is the operational layer
 
 ## 4. Non-goals (MVP)
 
-- ❌ Databricks / Snowflake warehouse targets (Postgres ships as the proven server warehouse — D6; `OFFTAKE_WAREHOUSE_TYPE` is the extension point for the rest).
+- ❌ Snowflake warehouse targets (Postgres and Databricks ship as the proven opt-in server warehouses — D6; `OFFTAKE_WAREHOUSE_TYPE` is the extension point for the rest).
 - ❌ Multi-tenancy, user auth, RBAC, SSO — single-user local install.
 - ❌ Dagster adapter *implementation* — only the orchestrator interface exists; Dagster is the first post-MVP adapter.
 - ❌ Concrete GitHub Actions/GitLab/Buildkite integrations — only the CI contract + one reference invocation documented.
@@ -144,7 +144,7 @@ offtake docs build   # regenerate docs site from current branch
 
 ### 6.3 Warehouse targets
 
-`profiles.yml` templating keyed by target name is in the MVP *only to the extent* DuckDB needs it — the seam that made warehouse selection configuration, not redesign. It paid off: `postgres` ships as the proven server warehouse via `OFFTAKE_WAREHOUSE_TYPE` (D6). Claims are limited to DuckDB (default) + Postgres (opt-in); other adapters remain future work, one change each.
+`profiles.yml` templating keyed by target name is in the MVP *only to the extent* DuckDB needs it — the seam that made warehouse selection configuration, not redesign. It paid off: `postgres` and `databricks` ship as opt-in server warehouses via `OFFTAKE_WAREHOUSE_TYPE` (D6). Claims are limited to DuckDB (default) + Postgres and Databricks (opt-in); other adapters remain future work, one change each.
 
 ---
 
