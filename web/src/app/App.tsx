@@ -36,10 +36,10 @@ const SETTINGS_ITEMS: NavItem[] = [
 ];
 
 function navLinkClass({ isActive }: { isActive: boolean }): string {
-  // The active tint is accent/10 over white (#e9effd), where accent text
-  // measures 4.49:1 (below AA); blue-700 on the same tint is 5.82:1.
+  // The active tint is accent/10 over white (#e7f0f2); accent-strong on it
+  // measures 7.98:1 (the plain accent would still pass at 5.42:1).
   return isActive
-    ? "block rounded px-2 py-1.5 text-sm font-medium bg-accent/10 text-blue-700"
+    ? "block rounded px-2 py-1.5 text-sm font-medium bg-accent/10 text-accent-strong"
     : "block rounded px-2 py-1.5 text-sm hover:bg-surface-alt";
 }
 
@@ -94,12 +94,15 @@ export default function App() {
     <div className="flex min-h-screen">
       <a
         href="#main"
-        className="fixed left-4 top-3 z-50 -translate-y-20 rounded bg-fg px-3 py-2 text-sm font-medium text-surface focus:translate-y-0 focus:outline-none focus:ring-2 focus:ring-blue-700 focus:ring-offset-2"
+        className="fixed left-4 top-3 z-50 -translate-y-20 rounded bg-fg px-3 py-2 text-sm font-medium text-surface focus:translate-y-0 focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
       >
         Skip to content
       </a>
       <aside className="hidden w-56 shrink-0 border-r border-border md:block">
-        <div className="px-4 py-4 text-base font-semibold tracking-tight">Offtake</div>
+        <div className="flex items-center gap-2 px-4 py-4 text-base font-semibold tracking-tight">
+          <img src="/logo.svg" alt="" className="h-5 w-5" />
+          Offtake
+        </div>
         <nav aria-label="Primary" className="flex flex-col gap-3 px-2 pb-4">
           <div>
             <div
@@ -163,7 +166,10 @@ export default function App() {
             <main> keeps the full width: the same links in one wrapping row —
             no drawer, nothing hidden behind a toggle. */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 md:hidden">
-          <div className="text-base font-semibold tracking-tight">Offtake</div>
+          <div className="flex items-center gap-2 text-base font-semibold tracking-tight">
+            <img src="/logo.svg" alt="" className="h-5 w-5" />
+            Offtake
+          </div>
           <nav aria-label="Primary" className="flex flex-wrap items-center gap-x-1">
             {ORCHESTRATION_ITEMS.map((item) => (
               <NavLink key={item.to} to={item.to} className={navLinkClass}>

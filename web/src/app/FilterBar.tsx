@@ -86,7 +86,7 @@ export function FilterBar({
                 onClick={() => onToggle(option.value)}
                 className={
                   isActive
-                    ? "inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700"
+                    ? "inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-1 text-xs font-medium text-white hover:bg-accent-strong"
                     : "inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-1 text-xs font-medium text-fg hover:bg-surface-alt"
                 }
               >

@@ -9,7 +9,11 @@
   --color-border: #e4e4e7;
   --color-surface: #ffffff;
   --color-surface-alt: #f4f4f5;
-  --color-accent: #2563eb;
+  /* headworks brand — river teal, shared with the docs site. The darker
+     shade carries hovers and active fills: accent on white is 6.27:1,
+     accent-strong on the accent/10 tint is 7.98:1 (both AA). */
+  --color-accent: #0b6a78;
+  --color-accent-strong: #074f5a;
 }
 
 body {
