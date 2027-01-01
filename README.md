@@ -1,5 +1,10 @@
 # Offtake
 
+[![CI](https://github.com/allentv/offtake/actions/workflows/ci.yml/badge.svg)](https://github.com/allentv/offtake/actions/workflows/ci.yml)
+[![docs](https://github.com/allentv/offtake/actions/workflows/docs.yml/badge.svg)](https://github.com/allentv/offtake/actions/workflows/docs.yml)
+[![License](https://img.shields.io/github/license/allentv/offtake)](https://github.com/allentv/offtake/blob/main/LICENSE)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/allentv/offtake/badge)](https://securityscorecards.dev/viewer/?uri=github.com/allentv/offtake)
+
 **A self-hosted, open-source alternative to dbt Cloud.**
 
 Keep your dbt project, artifacts, and data inside your own infrastructure:
