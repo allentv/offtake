@@ -43,6 +43,7 @@ from .cli_credentials import (
     cmd_credentials_rotate,
 )
 from .cli_develop import cmd_develop_compile, cmd_develop_preview
+from .cli_import import DEFAULT_CLOUD_URL, cmd_import_dbt_cloud_jobs
 
 
 def _add_api_url_arg(parser: argparse.ArgumentParser) -> None:
@@ -319,6 +320,53 @@ def build_parser() -> argparse.ArgumentParser:
     _add_api_url_arg(seed_state)
     _add_endpoint_arg(seed_state)
     seed_state.set_defaults(func=cmd_artifacts_seed_state)
+
+    imp = sub.add_parser("import", help="import external job configuration into offtake.jobs.yml")
+    imp_sub = imp.add_subparsers(dest="import_command", required=True)
+    dbcloud = imp_sub.add_parser(
+        "dbt-cloud-jobs",
+        help="map a dbt Cloud jobs export into offtake.jobs.yml (exit 0 written, 2 on any config error)",
+    )
+    dbcloud.add_argument(
+        "--project",
+        type=Path,
+        default=Path(os.environ.get(PROJECT_DIR_ENV, ".")),
+        help=f"dbt project directory (env: {PROJECT_DIR_ENV}, default: .)",
+    )
+    dbcloud.add_argument(
+        "--file",
+        type=Path,
+        default=None,
+        help="path to dbt Cloud's exported jobs JSON (primary input source)",
+    )
+    dbcloud.add_argument(
+        "--cloud-token",
+        default=None,
+        help="dbt Cloud API token (secondary source; requires --cloud-project-id)",
+    )
+    dbcloud.add_argument(
+        "--cloud-project-id",
+        default=None,
+        help="dbt Cloud project id (secondary source; requires --cloud-token)",
+    )
+    dbcloud.add_argument(
+        "--cloud-url",
+        default=None,
+        help=f"dbt Cloud API base URL (default: {DEFAULT_CLOUD_URL})",
+    )
+    dbcloud.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="output file (default: <project>/offtake.jobs.yml)",
+    )
+    dbcloud.add_argument(
+        "--force",
+        action="store_true",
+        help="merge into an existing output file (name-keyed upsert; jobs absent from the input are kept)",
+    )
+    dbcloud.set_defaults(func=cmd_import_dbt_cloud_jobs)
 
     selection = sub.add_parser(
         "selection", help="state-selection commands (lineage blast radius)",

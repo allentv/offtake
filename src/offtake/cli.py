@@ -103,6 +103,7 @@ from .cli_credentials import (
     cmd_credentials_rotate,
 )
 from .cli_develop import _post_raw, cmd_develop_compile, cmd_develop_preview
+from .cli_import import DEFAULT_CLOUD_URL, cmd_import_dbt_cloud_jobs
 from .cli_parser import _add_api_url_arg, _add_endpoint_arg, _add_project_args, build_parser
 from .cli_transport import (
     CiTransportError,
