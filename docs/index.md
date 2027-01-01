@@ -59,6 +59,7 @@ on GitHub.
 ## How-to guides
 
 - [Dev proxy](dev-proxy.md) — expose a local stack through the proxy, for demos and review
+- [MCP server](mcp.md) — let AI agents query runs, lineage, catalog, and freshness over MCP
 - [Authentication](authentication.md) — sessions, password accounts, OIDC sign-in
 - [Authorization](authorization.md) — roles and permissions
 - [Alerting](alerting.md) — Slack and email notifications for failed runs

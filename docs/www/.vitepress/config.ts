@@ -106,6 +106,7 @@ export default withMermaid({
           { text: "Job spec", link: "/job-spec" },
           { text: "Control-plane UI", link: "/ui" },
           { text: "Dev proxy", link: "/dev-proxy" },
+          { text: "MCP server", link: "/mcp" },
         ],
       },
       {
@@ -134,6 +135,7 @@ export default withMermaid({
           { text: "Job spec", link: "/job-spec" },
           { text: "Control-plane UI", link: "/ui" },
           { text: "Dev proxy", link: "/dev-proxy" },
+          { text: "MCP server", link: "/mcp" },
         ],
       },
       {
