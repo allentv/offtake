@@ -93,6 +93,34 @@ def test_rule_violation_is_invalid_job_spec_with_the_field_path():
     assert payload["error"]["code"] == "invalid_job_spec"
     assert payload["error"]["field"] == "jobs[0].target"
     assert "apply: true" in payload["error"]["message"]
+    # Single violation: the ratified keys stay on the first (only) problem.
+    assert payload["error"]["problems"] == [
+        {"message": payload["error"]["message"], "field": "jobs[0].target"}
+    ]
+
+
+def test_several_violations_are_reported_as_an_ordered_problem_list():
+    yaml_text = (
+        "version: 1\n"
+        "project: p\n"
+        "jobs:\n"
+        "  - name: a\n"
+        "    target: prod\n"
+        "    bogus: 1\n"
+        "  - target: dev\n"
+    )
+    status, payload = _validate(_json(yaml_text))
+    assert status == 400
+    error = payload["error"]
+    assert error["code"] == "invalid_job_spec"
+    assert [p["field"] for p in error["problems"]] == [
+        "jobs[0]",
+        "jobs[0].target",
+        "jobs[1].name",
+    ]
+    assert error["field"] == "jobs[0]"
+    assert error["message"] == error["problems"][0]["message"]
+    assert all(p["message"] for p in error["problems"])
 
 
 def test_malformed_yaml_is_invalid_yaml_with_position():

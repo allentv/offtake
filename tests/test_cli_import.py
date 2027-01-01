@@ -126,6 +126,38 @@ def test_import_malformed_json_exits_2_without_writing(tmp_path, capfd):
     assert "offtake:" in _stderr(capfd)
 
 
+def test_existing_spec_with_several_violations_prints_all_of_them_and_exits_2(tmp_path, capfd):
+    """--force validates the existing file before anything is written: every
+    problem appears on stderr, one per line, in document order, exit 2
+    (reconcile-validation-reporting)."""
+    project = _project(tmp_path)
+    bad = (
+        "version: 1\n"
+        "project: p\n"
+        "jobs:\n"
+        "  - name: nightly\n"
+        "    target: prod\n"
+        "    bogus: 1\n"
+        "  - target: dev\n"
+    )
+    existing = project / "offtake.jobs.yml"
+    existing.write_text(bad)
+
+    rc = _run(project, _export(tmp_path, EXAMPLE_EXPORT), "--force")
+
+    assert rc == cli.EXIT_CONFIG
+    assert existing.read_text() == bad  # refused before any write
+    err = _stderr(capfd)
+    assert err.startswith("offtake: ")
+    expected = [
+        "jobs[0]: unknown key(s): bogus",
+        "job 'nightly': target 'prod' requires 'apply: true' — only apply jobs may write prod",
+        "jobs[1]: 'name' is required and must be a non-empty string",
+    ]
+    positions = [err.index(message) for message in expected]
+    assert positions == sorted(positions)  # document order on stderr
+
+
 def test_import_jobs_missing_exits_2_without_writing(tmp_path, capfd):
     project = _project(tmp_path)
     rc = _run(project, _export(tmp_path, {"not_jobs": [{"name": "x"}]}))

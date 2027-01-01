@@ -242,6 +242,33 @@ def test_job_spec_valid_counts_jobs(monkeypatch, tmp_path):
     assert "2 job(s)" in check.detail
 
 
+def test_job_spec_violations_all_reported_in_order_and_exit_2(monkeypatch, tmp_path):
+    kw = _env(monkeypatch, tmp_path, with_jobs=False)
+    (tmp_path / "offtake.jobs.yml").write_text(
+        "version: 1\n"
+        "project: p\n"
+        "jobs:\n"
+        "  - name: nightly\n"
+        "    target: prod\n"
+        "    bogus: 1\n"
+        "  - target: dev\n"
+    )
+
+    out = io.StringIO()
+    code = doctor.run_doctor(ENDPOINT, out=out, **kw)
+
+    assert code == doctor.EXIT_CONFIG == 2
+    printed = out.getvalue()
+    assert "(config)" in printed
+    expected = [
+        "jobs[0]: unknown key(s): bogus",
+        "job 'nightly': target 'prod' requires 'apply: true' — only apply jobs may write prod",
+        "jobs[1]: 'name' is required and must be a non-empty string",
+    ]
+    positions = [printed.index(message) for message in expected]
+    assert positions == sorted(positions)  # every problem, in document order
+
+
 # --- 5. device grant -------------------------------------------------------
 
 

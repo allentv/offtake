@@ -264,9 +264,9 @@ def test_parse_text_reports_1_based_line_and_column_for_broken_yaml():
     assert str(error).startswith("invalid YAML:")
 
 
-def test_parse_text_keeps_fail_fast_order_for_a_spec_violating_two_rules():
-    # version is wrong AND project is empty AND jobs is empty: only the
-    # first violation in field order reports, exactly like parse_job_spec.
+def test_structural_error_stops_validation_and_reports_alone():
+    # version is wrong AND project is empty AND jobs is empty: the structural
+    # failure is all that can be evaluated, so it reports alone.
     text = "version: 2\nproject: ''\njobs: []\n"
     with pytest.raises(JobSpecError) as from_text:
         parse_job_spec_text(text)
@@ -275,6 +275,85 @@ def test_parse_text_keeps_fail_fast_order_for_a_spec_violating_two_rules():
     assert str(from_text.value) == str(from_object.value) == "unsupported job spec version: 2 (expected 1)"
     assert from_text.value.field == "version"
     assert from_text.value.line is None  # semantic errors carry no position
+    assert len(from_text.value.problems) == 1
+
+
+def test_every_violation_is_reported_in_document_order():
+    # Five distinct violations across three jobs — all reported, in the
+    # order the author wrote them (reconcile-validation-reporting).
+    raw = {
+        "version": 1,
+        "project": "p",
+        "jobs": [
+            {"name": "a", "target": "prod", "bogus": 1},
+            {"name": "a", "schedule": "* * *"},
+            {"target": "dev"},
+        ],
+    }
+    with pytest.raises(JobSpecError) as excinfo:
+        parse_job_spec(raw)
+    error = excinfo.value
+    assert [(p.field, p.message) for p in error.problems] == [
+        ("jobs[0]", "jobs[0]: unknown key(s): bogus"),
+        (
+            "jobs[0].target",
+            "job 'a': target 'prod' requires 'apply: true' — only apply jobs may write prod",
+        ),
+        ("jobs[1].name", "duplicate job name: 'a'"),
+        ("jobs[1].schedule", "job 'a': schedule must be a 5-field cron expression, got 3 field(s)"),
+        ("jobs[2].name", "jobs[2]: 'name' is required and must be a non-empty string"),
+    ]
+    # The first problem still owns field/message, and str() is one line each.
+    assert error.field == "jobs[0]"
+    assert str(error).splitlines() == [p.message for p in error.problems]
+
+
+def test_invalid_project_does_not_mask_other_violations():
+    # An unusable project must collect, not short-circuit: the job's own
+    # violation has to surface alongside it.
+    raw = {"version": 1, "project": "", "jobs": [{"name": "a", "target": "prod"}]}
+    with pytest.raises(JobSpecError) as excinfo:
+        parse_job_spec(raw)
+    assert [p.field for p in excinfo.value.problems] == ["project", "jobs[0].target"]
+
+
+def test_duplicate_is_still_reported_when_an_earlier_job_also_fails():
+    # `seen` must be populated even for jobs that produced other problems,
+    # or a duplicate would be swallowed (design D4).
+    raw = {
+        "version": 1,
+        "project": "p",
+        "jobs": [
+            {"name": "a", "bogus": 1},
+            {"name": "a"},
+        ],
+    }
+    with pytest.raises(JobSpecError) as excinfo:
+        parse_job_spec(raw)
+    fields = [p.field for p in excinfo.value.problems]
+    assert fields == ["jobs[0]", "jobs[1].name"]
+
+
+def test_malformed_inputs_never_manufacture_a_cross_field_complaint():
+    # A non-string target and a non-boolean apply each report on their own
+    # terms; neither feeds the prod/apply rule (design D4).
+    raw = {"version": 1, "project": "p", "jobs": [{"name": "a", "target": 123, "apply": True}]}
+    with pytest.raises(JobSpecError) as excinfo:
+        parse_job_spec(raw)
+    assert [(p.field, p.message) for p in excinfo.value.problems] == [
+        ("jobs[0].target", "job 'a': 'target' must be a non-empty string"),
+    ]
+
+
+def test_single_problem_keeps_the_exact_pre_reconciliation_shape():
+    raw = {**VALID, "project": ""}
+    with pytest.raises(JobSpecError) as excinfo:
+        parse_job_spec(raw)
+    error = excinfo.value
+    assert len(error.problems) == 1
+    assert str(error) == "'project' is required and must be a non-empty string"
+    assert error.field == "project"
+    assert error.line is None and error.column is None
 
 
 # --- job templates (task 2.1) -----------------------------------------------

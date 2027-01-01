@@ -49,14 +49,25 @@ class JobValidateOk(BaseModel):
     jobs: list[JobSummary]
 
 
+class JobSpecProblem(BaseModel):
+    """One validation failure: a message and the path of the offending field."""
+
+    message: str
+    field: str | None = None
+
+
 class JobSpecErrorBody(BaseModel):
-    """The uniform envelope body plus D1's additive error context."""
+    """The uniform envelope body plus D1's additive error context, extended
+    with the ordered problem list (reconcile-validation-reporting): every
+    violation in document order, while ``message``/``field`` stay on the
+    first problem so clients written before the list keep working."""
 
     code: str
     message: str
     field: str | None = None
     line: int | None = None
     column: int | None = None
+    problems: list[JobSpecProblem] | None = None
 
 
 class JobSpecErrorEnvelope(BaseModel):
@@ -72,7 +83,8 @@ class JobTemplatesPayload(BaseModel):
 
 def _error_payload(exc: JobSpecError) -> Json:
     """Map one JobSpecError to its 400 envelope: syntax errors carry
-    line/column (``invalid_yaml``), rule violations carry the field path
+    line/column (``invalid_yaml``), rule violations carry the field path of
+    the first problem *and* every problem found, in document order
     (``invalid_job_spec``) — never a 500 (D1: a user's typo is not an
     internal error)."""
     if exc.line is not None:
@@ -84,7 +96,13 @@ def _error_payload(exc: JobSpecError) -> Json:
                 "column": exc.column,
             }
         }
-    error: Json = {"code": "invalid_job_spec", "message": str(exc)}
+    error: Json = {
+        "code": "invalid_job_spec",
+        "message": exc.problems[0].message,
+        "problems": [
+            {"message": problem.message, "field": problem.field} for problem in exc.problems
+        ],
+    }
     if exc.field is not None:
         error["field"] = exc.field
     return {"error": error}
