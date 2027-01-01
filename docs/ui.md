@@ -21,7 +21,7 @@ crumbs).
 | Jobs list | `/jobs` | `GET /api/jobs` + last run from `GET /api/runs` |
 | Job detail | `/jobs/{name}` | job spec + `GET /api/runs?job={name}` |
 | Run history | `/runs` | `GET /api/runs` |
-| Run detail | `/runs/{run_id}` | run, node results, step logs, artifact links |
+| Run detail | `/runs/{run_id}` | run, steps (every row selectable for its live log), node results, artifact links, and exactly one external link — the advanced/scheduler view |
 | Approvals | `/approvals` | `GET /api/apply-requests` — pending table (job, run, requester, requested-at) with per-row Approve / Reject-with-reason actions POSTing to `/api/apply-requests/{run_id}/approve\|reject`; decided requests leave the list |
 | Freshness | `/data-sources` | `GET /api/freshness` |
 | Lineage | `/lineage[?node=…&run=…]` | `GET /api/lineage`, run-scoped `GET /api/runs/{run_id}/blast-radius`, overlay from `GET /api/runs/{run_id}/results` |
@@ -91,6 +91,7 @@ authentication routes that skip authorization. Unlisted routes default to
 | `POST /api/apply-requests/{run_id}/approve` | admin | release a pending request → 200 record (`approved` + approver + decided_at); 404 `not_found` (no request, or the run vanished), 409 `already_decided`, 409 `run_not_awaiting` when the run already finished, 403 `separation_of_duties` when requester and approver are the same known identity; session-only (no machine credential scope maps) |
 | `POST /api/apply-requests/{run_id}/reject` | admin | close a pending request with optional `{"reason": "…"}` → 200 record (`rejected` + reason); same envelopes as approve, except reject also closes a record whose run has finished — the run terminates without any dbt command executing |
 | `GET /api/runs/{run_id}/results` | viewer | node results + step logs from the run snapshot (`results: null` when no snapshot yet) |
+| `GET /api/runs/{run_id}/logs/{step}[?offset=N]` | viewer | **live** step log (proxied from Airflow with server-side credentials, latest attempt): 200 `{run_id, step, content, next_offset, truncated}` serving the byte window `[max(offset, end − 512 KiB), end)` — `offset` is a non-negative byte cursor (default 0), the 512 KiB cap and the field names are fixed contract constants, `next_offset` is always the log's absolute byte end (pass it back as `offset`), `truncated: true` marks that the cap skipped bytes the offset asked for; 400 `invalid_offset` for a non-integer/negative `offset`, 404 `not_found` for an unknown run or a step not in the run, **200 with empty `content`** for a step that has produced no output yet (live polling never flickers through an error), 502 `upstream_error` when Airflow is unreachable or answers 5xx, 405 `method_not_allowed` for any non-GET method |
 | `GET /api/runs/{run_id}/artifacts/{name}` | viewer | `manifest.json` / `run_results.json` / `selection.json` download (allowlisted) |
 | `POST /api/ci/runs` | developer (`run-dev`) | stage a delegated CI run `{v: 1, pr, command, select?, full_refresh?, skip_lint?, source: {data, sha256?}}` → 201 `{v, run_id, pr, schema, status}`; any validation failure is a 400 envelope that creates no run, a decoded source over 50 MiB is a 413 envelope |
 | `GET /api/ci/runs/{run_id}` | viewer (`read`) | versioned status `{v, run_id, status, exit_code, pr, schema, queued_at, started_at, finished_at}`; `status` ∈ `queued`/`running`/`passed`/`failed`/`error`, `exit_code` null until terminal then 0/1/2; 404 envelope for unknown ids |
@@ -120,6 +121,21 @@ absent object is the usual 404/null envelope; an unreachable store is
 on the `volumes/artifacts` bind mount are not served — see the migration
 note in [architecture.md](architecture.md).
 
+The run detail screen's live log pane (spec: run-monitoring) sources that
+logs endpoint: every step in the run's step list is selectable for its log
+(selection still deep-links via `?step=`), and while the run is non-terminal
+the pane re-requests on the shared 10 s refresh cadence with the previous
+`next_offset` as `offset`, appending `content` (empty `content` is a no-op)
+and replacing the buffer with an omission marker when `truncated` is true.
+A terminal run loads once and stops requesting; an empty `content` renders
+an empty state, 404 renders the empty state via `errorStatus`, and 502
+renders the retryable error notice. Exactly one link leaves the control
+plane on this screen — the advanced/scheduler view
+(`/airflow/dags/{job}/grid?dag_run_id={run_id}`, `target="_blank"`,
+`rel="noreferrer"`, opening the run in Airflow's own UI); steps, node
+results, step logs, artifact downloads, blast radius, and rerun all stay
+in-plane.
+
 Example payloads (kept in sync with `tests/test_webapi_lineage.py`):
 
 `GET /api/lineage`:
@@ -133,6 +149,27 @@ Example payloads (kept in sync with `tests/test_webapi_lineage.py`):
 
 ```json
 {"modified": ["model.proj.orders"], "downstream": ["model.proj.customers", "exposure.proj.dashboard"]}
+```
+
+Log payloads (kept in sync with `tests/test_webapi_logs.py`) —
+`GET /api/runs/{run_id}/logs/{step}`:
+
+```json
+{"run_id": "nightly__20261229T030000000000", "step": "build", "content": "line one\nline two\n", "next_offset": 18, "truncated": false}
+```
+
+`?offset=18` once the log grew by `"line three (new)\n"` (only the appended
+bytes come back; unchanged content answers `content: ""` with the same
+`next_offset`):
+
+```json
+{"run_id": "nightly__20261229T030000000000", "step": "build", "content": "line three (new)\n", "next_offset": 35, "truncated": false}
+```
+
+A log past the cap answers with its final 512 KiB and the marker:
+
+```json
+{"run_id": "nightly__20261229T030000000000", "step": "build", "content": "…final 512 KiB…", "next_offset": 2097152, "truncated": true}
 ```
 
 CI and artifact-transport payloads (kept in sync with
