@@ -94,6 +94,7 @@ ROUTE_PROBES: list[tuple[str, str]] = [
     ("GET", "/api/ci/topology"),
     ("GET", "/api/artifacts/proj/prod/manifest.json"),
     ("POST", "/api/artifacts/proj/prod/manifest.json"),
+    ("POST", "/api/events"),  # add-ci-event-ingress: HMAC-signed, guard-exempt
 ]
 
 

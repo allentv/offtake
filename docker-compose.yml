@@ -175,6 +175,13 @@ services:
         condition: service_started
     environment:
       OFFTAKE_PROJECT_DIR: /workspace/project
+      # CI event ingress (add-ci-event-ingress D3): one deployment-wide HMAC
+      # secret for POST /api/events — shared with each CI system's own secret
+      # store (webhook-secret scheme). Empty = endpoint fails closed.
+      OFFTAKE_EVENTS_SECRET: ${OFFTAKE_EVENTS_SECRET:-}
+      # Merged-close cleanup (add-ci-event-ingress D6): ui-api runs dbt here,
+      # so the warehouse must be reachable and writable like in the runner.
+      OFFTAKE_DUCKDB_PATH: /workspace/warehouse/offtake.duckdb
       # Run-history proxy (design D3): reach the airflow REST API over the
       # compose network as the fixed service user (created at airflow start).
       # Server-side only (add-machine-credentials D7): proxy credential
@@ -241,7 +248,12 @@ services:
       AIRFLOW__SMTP__SMTP_MAIL_FROM: ${AIRFLOW__SMTP__SMTP_MAIL_FROM:-}
       AIRFLOW__SMTP__SMTP_STARTTLS: ${AIRFLOW__SMTP__SMTP_STARTTLS:-}
     volumes:
-      - ./examples/sample_project:/workspace/project:ro
+      # Not :ro (add-ci-event-ingress D6): merged-close cleanup runs dbt in
+      # the project dir, which writes logs/ and target/.
+      - ./examples/sample_project:/workspace/project
+      # Warehouse (add-ci-event-ingress D6): OFFTAKE_DUCKDB_PATH above — the
+      # same bind mount the runner and airflow services use for dbt runs.
+      - ./volumes/warehouse:/workspace/warehouse
       # Coordination mount (add-object-store-snapshots D4, amended):
       # snapshots now write to and read from the store, but three flows
       # still share it — CI run staging (add-ci-runner-topology D1/D2:

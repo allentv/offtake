@@ -19,6 +19,7 @@ import os
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from offtake.profiles import DEV_USER_ENV, sanitize_identifier
 
@@ -277,6 +278,60 @@ def read_text(location: Path | str) -> str | None:
     if not path.is_file():
         return None
     return path.read_text()
+
+
+# --- event store (ci/events, design D5) ------------------------------------
+
+EVENTS_SEGMENT = "_events"  # reserved segment: unreachable as a dbt project name
+
+
+def event_location(root: Path | str, project: str, event_id: str) -> Path | str:
+    """``<root>/_events/<project>/<event-id>.json`` — path or s3 URI (D5).
+
+    The id is percent-encoded into exactly one filesystem-safe segment, so
+    any sender id (slashes included) stays inside the project directory.
+    """
+    return join_location(root, EVENTS_SEGMENT, project, f"{quote(event_id, safe='')}.json")
+
+
+def event_exists(root: Path | str, project: str, event_id: str) -> bool:
+    """True when the record exists — the dedupe check; store failures raise."""
+    location = event_location(root, project, event_id)
+    if is_s3_uri(str(location)):
+        return object_exists(str(location))
+    return Path(location).is_file()
+
+
+def write_event(root: Path | str, project: str, event_id: str, record: dict) -> str:
+    """Persist one event record — atomic local replace, single s3 put (D5)."""
+    location = event_location(root, project, event_id)
+    data = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if is_s3_uri(str(location)):
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        bucket, key = s3_split(str(location))
+        try:
+            _s3_client().put_object(Bucket=bucket, Key=key, Body=data)
+        except (ClientError, BotoCoreError) as e:
+            raise ArtifactStoreError(f"cannot write s3://{bucket}/{key}: {e}") from e
+        return str(location)
+    path = Path(location)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.tmp"
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    return str(location)
+
+
+def read_event(root: Path | str, project: str, event_id: str) -> dict | None:
+    """The stored record; None when absent (a corrupt record is a store failure)."""
+    text = read_text(event_location(root, project, event_id))
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        raise ArtifactStoreError(f"event record is not JSON: {e}") from e
 
 
 # --- environment inventory (settings screen, design D1) --------------------

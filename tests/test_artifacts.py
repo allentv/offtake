@@ -429,3 +429,42 @@ class ListingClient:
             return {"CommonPrefixes": [{"Prefix": p} for p in self.common if p.startswith(Prefix)]}
         self.plain.append(Prefix)
         return {"Contents": self.contents.get(Prefix, [])}
+
+
+# --- event store (ci/events, design D5) ------------------------------------
+
+
+def test_event_location_layout_and_id_encoding(tmp_path):
+    location = artifacts.event_location(tmp_path, "proj", "evt-1")
+    assert str(location) == str(tmp_path / "_events" / "proj" / "evt-1.json")
+    # A hostile id stays one segment: slashes percent-encoded, never traversal.
+    hostile = artifacts.event_location(tmp_path, "proj", "../../etc/passwd")
+    assert str(hostile).startswith(str(tmp_path / "_events" / "proj"))
+
+
+def test_event_local_round_trip(tmp_path):
+    record = {"envelope": {"id": "evt-1"}, "recorded_at": "2027-01-01T00:00:00.000000Z", "action": None}
+    assert not artifacts.event_exists(tmp_path, "proj", "evt-1")
+    written = artifacts.write_event(tmp_path, "proj", "evt-1", record)
+    assert written == str(tmp_path / "_events" / "proj" / "evt-1.json")
+    assert artifacts.event_exists(tmp_path, "proj", "evt-1")
+    assert artifacts.read_event(tmp_path, "proj", "evt-1") == record
+    assert artifacts.read_event(tmp_path, "proj", "missing") is None
+
+
+def test_event_s3_key_layout(fake_s3):
+    store = "s3://bucket/root"
+    record = {"envelope": {"id": "evt-1"}, "recorded_at": "t", "action": None}
+    artifacts.write_event(store, "proj", "evt-1", record)
+    assert "root/_events/proj/evt-1.json" in fake_s3.objects
+    assert artifacts.event_exists(store, "proj", "evt-1")
+    assert artifacts.read_event(store, "proj", "evt-1") == record
+    assert not artifacts.event_exists(store, "proj", "other")
+
+
+def test_event_read_rejects_corrupt_record(tmp_path):
+    path = tmp_path / "_events" / "proj" / "evt-1.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+    with pytest.raises(ArtifactStoreError, match="not JSON"):
+        artifacts.read_event(tmp_path, "proj", "evt-1")

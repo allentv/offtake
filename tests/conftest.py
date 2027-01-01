@@ -123,6 +123,12 @@ class FakeS3Store:
             raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
         return {}
 
+    def put_object(self, Bucket, Key, Body):
+        self._check()
+        text = Body.decode("utf-8") if isinstance(Body, bytes) else Body
+        self.objects[Key] = (text, "1970-01-01T00:00:00Z")
+        return {}
+
 
 @pytest.fixture
 def fake_s3(monkeypatch: pytest.MonkeyPatch) -> FakeS3Store:

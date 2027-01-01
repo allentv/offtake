@@ -344,6 +344,46 @@ class ArtifactWritten(BaseModel):
     written: bool
 
 
+# --- events family (ci/events) ----------------------------------------------
+
+
+class EventEnvelopePayload(BaseModel):
+    """Documented payload shape; the committed envelope schema validates deliveries."""
+
+    model_config = ConfigDict(extra="allow")
+
+    pr: int
+    branch: str
+    commit: str
+    project: str
+    merged: bool | None = None  # required on pr.closed, per the envelope schema
+
+
+class EventEnvelopeRequest(BaseModel):
+    """The signed delivery body; handlers validate it against event-envelope-v1."""
+
+    model_config = ConfigDict(extra="allow")
+
+    v: int
+    type: str
+    id: str
+    occurred_at: str
+    payload: EventEnvelopePayload
+
+
+class EventAction(BaseModel):
+    kind: str
+    exit_code: int
+
+
+class EventAccepted(BaseModel):
+    """A recorded delivery: the id, the replay flag, and the dispatched action (if any)."""
+
+    event_id: str
+    duplicate: bool
+    action: EventAction | None = None
+
+
 # --- admin family ------------------------------------------------------------
 
 

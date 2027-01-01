@@ -282,9 +282,10 @@ def _one_segment(value: object) -> bool:
 
 
 # add-login D1: one enforcement point. Everything but health, the version
-# pin, and the auth routes themselves needs a live session; the SPA turns
-# a 401 into a /login redirect.
-PUBLIC_PATHS = frozenset({"/api/health", "/api/version", "/api/openapi.json", "/api/docs"})
+# pin, the auth routes themselves, and the HMAC-signed event ingress need
+# no session (POST /api/events authenticates per-delivery in its handler,
+# ci/events); the SPA turns a 401 into a /login redirect.
+PUBLIC_PATHS = frozenset({"/api/health", "/api/version", "/api/openapi.json", "/api/docs", "/api/events"})
 
 # add-rbac D1/D2: one authorization point, right after the 401 guard.
 # EXEMPT is returned only for the public paths above (never reached by the

@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Offtake CI event envelope",
+  "description": "One CI event delivery for POST /api/events, envelope version 1 (add-ci-event-ingress D2). Open shape: unrecognized extra fields inside a supported version are ignored, so newer senders stay compatible; the version rule itself (v == 1) is enforced in code so an unsupported version yields the distinct unsupported_version error.",
+  "type": "object",
+  "required": ["v", "type", "id", "occurred_at", "payload"],
+  "properties": {
+    "v": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Envelope version. Any integer >= 1 passes the schema; the server supports exactly 1."
+    },
+    "type": {
+      "type": "string",
+      "description": "Event type: pr.opened, pr.pushed, or pr.closed (unknown types rejected in code as unknown_event_type)."
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Sender-unique event id — the idempotency key: a repeat delivery replays the stored outcome."
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the event happened (RFC 3339 timestamp)."
+    },
+    "payload": {
+      "type": "object",
+      "required": ["pr", "branch", "commit", "project"],
+      "properties": {
+        "pr": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Pull request number."
+        },
+        "branch": {
+          "type": "string",
+          "description": "PR head branch."
+        },
+        "commit": {
+          "type": "string",
+          "description": "Commit SHA the event refers to."
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "dbt project name; also the _events store segment (must be one path segment)."
+        },
+        "merged": {
+          "type": "boolean",
+          "description": "Required on pr.closed: merged: true dispatches ephemeral-schema cleanup."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["type"],
+        "properties": {"type": {"const": "pr.closed"}}
+      },
+      "then": {
+        "properties": {
+          "payload": {"required": ["merged"]}
+        }
+      }
+    }
+  ]
+}

@@ -346,6 +346,8 @@ _ROUTE_SAMPLES = [
     ("GET", "/api/ci/topology"),
     ("GET", "/api/artifacts/proj/prod/manifest.json"),
     ("POST", "/api/artifacts/proj/prod/manifest.json"),
+    # CI event ingress (add-ci-event-ingress): HMAC-signed delivery, exempt
+    ("POST", "/api/events"),
 ]
 
 
