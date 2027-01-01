@@ -3,17 +3,31 @@
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  /** Extended error-envelope context (add-job-scaffold): the offending field
+   *  path for job-spec rule violations (e.g. `jobs[0].target`), the 1-based
+   *  line/column for YAML syntax errors. Absent on the base envelope. */
+  readonly field?: string;
+  readonly line?: number;
+  readonly column?: number;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    context?: { field?: string; line?: number; column?: number },
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.field = context?.field;
+    this.line = context?.line;
+    this.column = context?.column;
   }
 }
 
 interface ErrorEnvelope {
-  error?: { code?: string; message?: string };
+  error?: { code?: string; message?: string; field?: string; line?: number; column?: number };
 }
 
 async function send<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
@@ -37,6 +51,11 @@ async function send<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
       response.status,
       envelope.error?.code ?? "unknown_error",
       envelope.error?.message ?? `request failed with status ${response.status}`,
+      {
+        field: envelope.error?.field,
+        line: envelope.error?.line,
+        column: envelope.error?.column,
+      },
     );
   }
   return payload as T;
@@ -47,7 +66,7 @@ export function apiGet<T>(path: string): Promise<T> {
 }
 
 /** Trigger endpoints take no request body — POST alone identifies the action;
- *  mutation endpoints with JSON input (login) pass the body. */
+ *  mutation endpoints with JSON input (login, job-spec validation) pass it. */
 export function apiPost<T>(path: string, body?: unknown): Promise<T> {
   return send("POST", path, body);
 }

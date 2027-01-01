@@ -5,7 +5,7 @@ import { approvalRoutes } from "../features/approvals/routes";
 import { catalogRoutes } from "../features/catalog/routes";
 import FreshnessScreen from "../features/freshness/FreshnessScreen";
 import JobsList from "../features/jobs/JobsList";
-import { jobDetailRoutes } from "../features/jobs/routes";
+import { jobRoutes } from "../features/jobs/routes";
 import { lineageRoutes } from "../features/lineage/routes";
 import RunsList from "../features/runs/RunsList";
 import { runDetailRoutes } from "../features/runs/routes";
@@ -52,7 +52,7 @@ export const routes: RouteObject[] = [
           {
             path: "/jobs",
             handle: { crumb: "Jobs", to: "/jobs" },
-            children: [{ index: true, element: <JobsList /> }, ...jobDetailRoutes],
+            children: [{ index: true, element: <JobsList /> }, ...jobRoutes],
           },
           { path: "/runs", handle: { crumb: "Runs", to: "/runs" }, element: <RunsList /> },
           ...runDetailRoutes,

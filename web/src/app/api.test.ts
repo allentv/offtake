@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, apiGet, lineageApi } from "./api";
+import { ApiError, apiGet, apiPost, lineageApi } from "./api";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -45,6 +45,77 @@ describe("apiGet", () => {
     );
 
     await expect(apiGet("/api/jobs")).rejects.toThrow("request failed with status 500");
+  });
+});
+
+describe("apiPost", () => {
+  it("sends an optional JSON body with the JSON content type", async () => {
+    const fetchMock = vi.fn(async () =>
+      ({ ok: true, status: 200, json: async () => ({ valid: true }) }) as Response,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await apiPost("/api/jobs/validate", { yaml: "version: 1\n" });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/jobs/validate", {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ yaml: "version: 1\n" }),
+    });
+  });
+
+  it("posts without a body or content type for bodyless callers", async () => {
+    const fetchMock = vi.fn(async () =>
+      ({ ok: true, status: 200, json: async () => ({}) }) as Response,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await apiPost("/api/jobs/nightly/run");
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/jobs/nightly/run", {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: undefined,
+    });
+  });
+
+  it("parses the extended validate error envelope as an ApiError", async () => {
+    stubResponse(false, 400, {
+      error: {
+        code: "invalid_job_spec",
+        message: "target prod requires apply: true",
+        field: "jobs[0].target",
+      },
+    });
+
+    const error = await apiPost("/api/jobs/validate", { yaml: "jobs: []" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      status: 400,
+      code: "invalid_job_spec",
+      message: "target prod requires apply: true",
+      field: "jobs[0].target",
+    });
+    expect((error as ApiError).line).toBeUndefined();
+  });
+
+  it("keeps line/column position context for YAML syntax errors", async () => {
+    stubResponse(false, 400, {
+      error: {
+        code: "invalid_yaml",
+        message: "mapping values are not allowed here",
+        line: 4,
+        column: 3,
+      },
+    });
+
+    const error = await apiPost("/api/jobs/validate", { yaml: "bad: [yaml" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({ code: "invalid_yaml", line: 4, column: 3 });
+    expect((error as ApiError).field).toBeUndefined();
   });
 });
 

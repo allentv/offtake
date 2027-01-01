@@ -236,7 +236,17 @@ export default function JobsList() {
 
   return (
     <div className="space-y-3">
-      <h1 className="text-xl font-semibold">Jobs</h1>
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold">Jobs</h1>
+        {/* add-job-scaffold: the scaffold flow starts here and ends at the
+            copy block on /jobs/new — no server write from this screen. */}
+        <Link
+          to="/jobs/new"
+          className="rounded bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-strong"
+        >
+          New job
+        </Link>
+      </div>
       {content}
     </div>
   );
