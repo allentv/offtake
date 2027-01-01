@@ -13,6 +13,10 @@ services:
     command: ["--tls=false"]
 
 steps:
+  # The gate command list below is mirrored by .github/workflows/ci.yml
+  # (add-verification-reports D1: every commit carries a public check in the
+  # repository's checks UI). Change a command here -> change it there too,
+  # and vice versa.
   test:
     image: python:3.12-slim
     commands:

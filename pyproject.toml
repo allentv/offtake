@@ -26,6 +26,9 @@ offtake = "offtake.cli:main"
 [dependency-groups]
 dev = [
     "hypothesis>=6.179.0",
+    # add-verification-reports D2: coverage measurement in the public gate —
+    # dev-only, report-only; the approved runtime dependency list is untouched.
+    "pytest-cov>=5.0",
     "pyrefly>=1.5.3",
     "pytest>=8.0",
     "ruff>=0.17.8",
