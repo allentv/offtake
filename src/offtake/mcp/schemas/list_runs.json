@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "job": {
+      "type": "string",
+      "description": "Only runs of this job — mirrors the optional GET /api/runs?job=name query."
+    }
+  },
+  "additionalProperties": false
+}

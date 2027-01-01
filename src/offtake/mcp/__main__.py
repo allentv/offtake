@@ -1,0 +1,46 @@
+"""``python -m offtake.mcp`` — the MCP server entry point (transport flag, D1).
+
+``stdio`` (the default) serves local agent processes over line-delimited
+JSON-RPC on stdin/stdout; ``http`` serves streamable-HTTP beside ui-api with
+plain-JSON responses (D1's expectation, asserted by test) — same registry,
+same tools either way (parity holds by construction, D1).
+"""
+
+from __future__ import annotations
+
+import argparse
+
+from .. import rbac
+from .server import build_server
+
+HOST = "0.0.0.0"
+PORT = 8082  # beside ui-api's 8081 (D7: compose wiring is a note, not this change)
+HTTP_PATH = "/mcp"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m offtake.mcp",
+        description="Offtake MCP server: read-only control-plane tools over stdio or streamable-HTTP.",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "http"),
+        default="stdio",
+        help="stdio (default) for local agents, http for streamable-HTTP access",
+    )
+    parser.add_argument("--host", default=HOST, help="http transport bind address")
+    parser.add_argument("--port", type=int, default=PORT, help="http transport port")
+    args = parser.parse_args(argv)
+
+    rbac.load()  # startup: read the role store, seed bootstrap admins once (add-rbac D4)
+    server = build_server()
+    if args.transport == "stdio":
+        server.run(transport="stdio", show_banner=False)
+        return 0
+    server.run(transport="http", host=args.host, port=args.port, path=HTTP_PATH, json_response=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

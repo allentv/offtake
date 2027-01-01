@@ -34,6 +34,7 @@ dev = [
     "ruff>=0.17.8",
     "types-jsonschema>=4.26.0",
     "types-pyyaml>=6.0.12.20261226",
+    "mcp>=2.4.1",
 ]
 
 [build-system]
@@ -51,6 +52,9 @@ project-includes = [
     "**/*.py*",
     "**/*.ipynb",
 ]
+# Shared test helpers (tests/*.py) resolve as top-level modules, the way
+# pytest's rootdir insertion imports them at runtime.
+search-path = ["tests"]
 
 [tool.ruff]
 line-length = 120

@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "description": "Run id as reported by GET /api/runs."
+    }
+  },
+  "required": ["run_id"],
+  "additionalProperties": false
+}
