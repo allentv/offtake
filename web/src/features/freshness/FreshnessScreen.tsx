@@ -39,7 +39,7 @@ const STATUS_CLASSES: Record<FreshnessStatus, string> = {
   Error: "bg-red-100 text-red-700 ring-red-300",
 };
 
-function FreshnessChip({ status }: { status: FreshnessStatus }) {
+export function FreshnessChip({ status }: { status: FreshnessStatus }) {
   return (
     <span
       className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${STATUS_CLASSES[status]}`}

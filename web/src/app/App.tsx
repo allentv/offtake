@@ -27,6 +27,9 @@ const ORCHESTRATION_ITEMS: NavItem[] = [
 const DATA_SOURCES: NavItem = { to: "/data-sources", label: "Data sources" };
 const LINEAGE: NavItem = { to: "/lineage", label: "Lineage" };
 const CATALOG: NavItem = { to: "/catalog", label: "Catalog" };
+// add-develop-screen: the develop loop's UI leg — a single screen, so it
+// sits beside the other standalone entries rather than in an area group.
+const DEVELOP: NavItem = { to: "/develop", label: "Develop" };
 
 // Settings is its own top-level area, last in the nav (settings-nav D1):
 // it describes the deployment, not data assets.
@@ -127,6 +130,9 @@ export default function App() {
             >
               {DATA_SOURCES.label}
             </NavLink>
+            <NavLink to={DEVELOP.to} className={navLinkClass}>
+              {DEVELOP.label}
+            </NavLink>
             <NavLink to={LINEAGE.to} className={navLinkClass}>
               {LINEAGE.label}
             </NavLink>
@@ -182,6 +188,9 @@ export default function App() {
               data-current-area={dataSourcesActive ? "true" : "false"}
             >
               {DATA_SOURCES.label}
+            </NavLink>
+            <NavLink to={DEVELOP.to} className={navLinkClass}>
+              {DEVELOP.label}
             </NavLink>
             <NavLink to={LINEAGE.to} className={navLinkClass}>
               {LINEAGE.label}

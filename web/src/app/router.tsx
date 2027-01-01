@@ -3,6 +3,7 @@ import App from "./App";
 import { requireSession } from "./session";
 import { approvalRoutes } from "../features/approvals/routes";
 import { catalogRoutes } from "../features/catalog/routes";
+import { developRoutes } from "../features/develop/routes";
 import FreshnessScreen from "../features/freshness/FreshnessScreen";
 import JobsList from "../features/jobs/JobsList";
 import { jobRoutes } from "../features/jobs/routes";
@@ -64,6 +65,7 @@ export const routes: RouteObject[] = [
         handle: { crumb: "Data sources" },
         element: <FreshnessScreen />,
       },
+      ...developRoutes,
       ...lineageRoutes,
       ...catalogRoutes,
       ...notificationSettingsRoutes,
