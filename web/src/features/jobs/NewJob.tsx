@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, apiPost } from "../../app/api";
+import { ApiError, apiPost, type Problem } from "../../app/api";
 import { useApi } from "../../app/useApi";
 import { CopyBlock } from "./CopyBlock";
 import {
@@ -36,7 +36,7 @@ interface ValidationResult {
 
 /** One inline field-level error: the envelope message plus the offending
  *  field path (e.g. jobs[0].target), shown under its own input. */
-function FieldError({ error }: { error: ApiError }) {
+function FieldError({ error }: { error: { message: string; field?: string } }) {
   return (
     <p role="alert" className="mt-1 text-sm text-red-700">
       {error.message}
@@ -118,12 +118,23 @@ export default function NewJob() {
     setJob(PRESET_FIELDS[name as PresetName] ?? PRESET_FIELDS.nightly);
   };
 
-  // One failure at a time (fail-fast server): paths that name a single
-  // input render under it, everything else form-level above the form.
+  // Every violation the envelope carried, in document order
+  // (reconcile-validation-reporting): a path that names an input renders
+  // under it, everything else form-level above the form. YAML and shape
+  // failures carry no list and stand alone as a single problem.
   const failure = result && !result.ok ? result.error : null;
-  const fieldErrors = new Map<string, ApiError>();
-  const mappedInput = failure ? inputForField(failure.field) : null;
-  if (failure && mappedInput) fieldErrors.set(mappedInput, failure);
+  // Copied so the fallback below never mutates the error's own array.
+  const problemList: Problem[] = failure ? [...(failure.problems ?? [])] : [];
+  if (failure && problemList.length === 0) {
+    problemList.push({ message: failure.message, field: failure.field });
+  }
+  const fieldErrors = new Map<string, Problem>();
+  const formProblems: Problem[] = [];
+  for (const problem of problemList) {
+    const mappedInput = inputForField(problem.field);
+    if (mappedInput) fieldErrors.set(mappedInput, problem);
+    else formProblems.push(problem);
+  }
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
@@ -135,15 +146,21 @@ export default function NewJob() {
         </p>
       </div>
 
-      {failure && !mappedInput ? (
+      {failure && formProblems.length > 0 ? (
         <div role="alert" className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">
-          <p>{failure.message}</p>
-          <p className="mt-1 text-xs">
-            {failure.field ? <code>{failure.field}</code> : failure.code}
-            {failure.line !== undefined && failure.column !== undefined
-              ? ` — line ${failure.line}, column ${failure.column}`
-              : ""}
-          </p>
+          <ul className="space-y-2">
+            {formProblems.map((problem, index) => (
+              <li key={`${problem.field ?? failure.code}-${index}`}>
+                <p>{problem.message}</p>
+                <p className="mt-1 text-xs">
+                  {problem.field ? <code>{problem.field}</code> : failure.code}
+                  {failure.line !== undefined && failure.column !== undefined
+                    ? ` — line ${failure.line}, column ${failure.column}`
+                    : ""}
+                </p>
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
 

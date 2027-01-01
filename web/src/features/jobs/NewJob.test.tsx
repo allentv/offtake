@@ -42,16 +42,16 @@ const NIGHTLY_JOB: JobRow = {
   environment: "Dev/CI",
 };
 
-/** Stub a 400 validate envelope while every other URL succeeds. */
+/** Stub a 400 validate envelope while every other URL succeeds.
+ *  Returns the fetch mock so a test can count the validation calls. */
 function stubValidateError(error: Record<string, unknown>) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input) === "/api/jobs/validate")
-        return { ok: false, status: 400, json: async () => ({ error }) } as Response;
-      return { ok: true, status: 200, json: async () => TEMPLATES } as Response;
-    }),
-  );
+  const mock = vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input) === "/api/jobs/validate")
+      return { ok: false, status: 400, json: async () => ({ error }) } as Response;
+    return { ok: true, status: 200, json: async () => TEMPLATES } as Response;
+  });
+  vi.stubGlobal("fetch", mock);
+  return mock;
 }
 
 /** The real route shape under App: Orchestration → Jobs → {list, routes}. */
@@ -110,6 +110,58 @@ describe("NewJob", () => {
     expect(screen.getByLabelText("Target").parentElement).toHaveTextContent("jobs[0].target");
     expect(router.state.location.pathname).toBe("/jobs/new");
     expectNoServerJobActions();
+  });
+
+  it("shows every problem in the envelope at once, each under its own input", async () => {
+    const fetchMock = stubValidateError({
+      code: "invalid_job_spec",
+      message: "target prod requires apply: true",
+      field: "jobs[0].target",
+      problems: [
+        { message: "target prod requires apply: true", field: "jobs[0].target" },
+        { message: "'project' is required and must be a non-empty string", field: "project" },
+        { message: "jobs[1]: unknown key(s): bogus", field: "jobs[1]" },
+      ],
+    });
+    const router = renderApp("/jobs/new");
+
+    fireEvent.change(screen.getByLabelText("Target"), { target: { value: "prod" } });
+
+    // One round of validation, three problems, three rendered rows.
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts).toHaveLength(3);
+    const shown = alerts.map((alert) => alert.textContent ?? "").join("\n");
+    expect(shown).toContain("target prod requires apply: true");
+    expect(shown).toContain("'project' is required and must be a non-empty string");
+    expect(shown).toContain("jobs[1]: unknown key(s): bogus");
+
+    // Field paths that name an input render with that input...
+    expect(screen.getByLabelText("Target").parentElement).toHaveTextContent("jobs[0].target");
+    expect(screen.getByLabelText("Project").parentElement).toHaveTextContent("project");
+    // ...and the one that names no input (jobs[1]) renders form-level.
+    const formLevel = alerts.find((alert) => alert.textContent?.includes("jobs[1]:"));
+    expect(formLevel?.className).toContain("rounded border");
+    // One debounce settle → exactly one round of validation produced this set.
+    expect(validateCalls(fetchMock)).toHaveLength(1);
+    expect(router.state.location.pathname).toBe("/jobs/new");
+  });
+
+  it("renders exactly one row when the envelope carries a single problem", async () => {
+    stubValidateError({
+      code: "invalid_job_spec",
+      message: "target prod requires apply: true",
+      field: "jobs[0].target",
+      problems: [{ message: "target prod requires apply: true", field: "jobs[0].target" }],
+    });
+    renderApp("/jobs/new");
+
+    fireEvent.change(screen.getByLabelText("Target"), { target: { value: "prod" } });
+
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("target prod requires apply: true");
+    expect(alerts[0]).toHaveTextContent("jobs[0].target");
+    expect(screen.getByLabelText("Target").parentElement).toHaveTextContent("jobs[0].target");
   });
 
   it("shows the full validated YAML with a copy control and no save/edit/delete action", async () => {

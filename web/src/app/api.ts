@@ -1,5 +1,12 @@
 /** Control-plane API client (add-control-plane-ui, design D1/D3). */
 
+/** One entry of the envelope's ordered problem list (reconcile-validation-reporting):
+ *  a validation failure and the path of the field that caused it. */
+export interface Problem {
+  message: string;
+  field?: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -9,12 +16,15 @@ export class ApiError extends Error {
   readonly field?: string;
   readonly line?: number;
   readonly column?: number;
+  /** Every violation found, in document order. `field`/`message` above stay
+   *  on the first one, so envelopes without the list behave as before. */
+  readonly problems?: Problem[];
 
   constructor(
     status: number,
     code: string,
     message: string,
-    context?: { field?: string; line?: number; column?: number },
+    context?: { field?: string; line?: number; column?: number; problems?: Problem[] },
   ) {
     super(message);
     this.name = "ApiError";
@@ -23,11 +33,19 @@ export class ApiError extends Error {
     this.field = context?.field;
     this.line = context?.line;
     this.column = context?.column;
+    this.problems = context?.problems;
   }
 }
 
 interface ErrorEnvelope {
-  error?: { code?: string; message?: string; field?: string; line?: number; column?: number };
+  error?: {
+    code?: string;
+    message?: string;
+    field?: string;
+    line?: number;
+    column?: number;
+    problems?: Problem[];
+  };
 }
 
 async function send<T>(
@@ -61,6 +79,7 @@ async function send<T>(
         field: envelope.error?.field,
         line: envelope.error?.line,
         column: envelope.error?.column,
+        problems: envelope.error?.problems,
       },
     );
   }
