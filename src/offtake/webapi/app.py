@@ -24,7 +24,16 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .. import artifacts
 from ..jobspec import JobSpecError
-from . import admin_routes, auth_routes, ci_routes, develop_routes, event_routes, read_routes, run_routes
+from . import (
+    admin_routes,
+    auth_routes,
+    ci_routes,
+    develop_routes,
+    event_routes,
+    jobs_routes,
+    read_routes,
+    run_routes,
+)
 from .docs_page import PAGE as DOCS_PAGE
 from .guard import guard
 from .models import ERROR_RESPONSES, HealthStatus, VersionInfo
@@ -156,6 +165,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_routes.router)
     app.include_router(read_routes.router)
+    app.include_router(jobs_routes.router)
     app.include_router(run_routes.router)
     app.include_router(ci_routes.router)
     app.include_router(event_routes.router)

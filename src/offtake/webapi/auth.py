@@ -325,6 +325,15 @@ def declared_permission(method: str, path: str) -> str | None:
         return "run-dev"  # add-develop-preview routes (spec: developer)
     if segments[:2] == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
         return "run-dev" if method == "POST" else None
+    if segments[:2] == ["api", "jobs"] and len(segments) == 3:
+        # add-job-scaffold: both endpoints are side-effect-free (no repo
+        # writes, no orchestrator calls), so they demand the same
+        # permission as GET /api/jobs — viewers hold it. Method/path
+        # mismatches fall through to the fail-closed default below.
+        if segments[2] == "validate" and method == "POST":
+            return "read"
+        if segments[2] == "templates" and method == "GET":
+            return "read"
     if segments[:2] == ["api", "runs"] and len(segments) == 4 and segments[3] == "rerun":
         return "run-dev" if method == "POST" else None
     # add-ci-runner-topology: pinned mapping — create is a trigger (run-dev),

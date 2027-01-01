@@ -314,6 +314,8 @@ _ROUTE_SAMPLES = [
     ("POST", "/api/auth/workload-token"),
     # read routes
     ("GET", "/api/jobs"),
+    ("POST", "/api/jobs/validate"),  # add-job-scaffold: side-effect-free validate
+    ("GET", "/api/jobs/templates"),  # add-job-scaffold: scaffold presets
     ("GET", "/api/freshness"),
     ("GET", "/api/lineage"),
     ("GET", "/api/catalog"),

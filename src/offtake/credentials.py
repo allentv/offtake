@@ -339,6 +339,9 @@ def acceptable_scopes(method: str, path: str) -> frozenset[str] | None:
             return _TRIGGER_SCOPES
         if family == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
             return _TRIGGER_SCOPES
+        if family == ["api", "jobs"] and len(segments) == 3 and segments[2] == "validate":
+            # add-job-scaffold: side-effect-free validation reads like GET /api/jobs.
+            return _READ_SCOPES
         if family == ["api", "runs"] and len(segments) == 4 and segments[3] == "rerun":
             return _TRIGGER_SCOPES
         if path == "/api/alerts/test":
@@ -347,6 +350,9 @@ def acceptable_scopes(method: str, path: str) -> frozenset[str] | None:
     if method != "GET":
         return None
     if path in _READ_PATHS:
+        return _READ_SCOPES
+    if family == ["api", "jobs"] and len(segments) == 3 and segments[2] == "templates":
+        # add-job-scaffold: the template presets are static data, a read.
         return _READ_SCOPES
     if path in _SESSION_ONLY_GET_PATHS:
         return _SESSION_ONLY

@@ -75,6 +75,8 @@ ROUTE_PROBES: list[tuple[str, str]] = [
     ("GET", "/api/alerts/channels"),
     ("POST", "/api/alerts/test"),
     ("POST", "/api/jobs/nightly/run"),
+    ("POST", "/api/jobs/validate"),  # add-job-scaffold: side-effect-free validate
+    ("GET", "/api/jobs/templates"),  # add-job-scaffold: scaffold presets
     ("POST", "/api/runs/run1/rerun"),
     ("GET", "/api/runs"),
     ("GET", "/api/runs/run1"),
