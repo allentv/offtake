@@ -7,10 +7,17 @@ import pytest
 
 from offtake import profiles
 from offtake.profiles import (
+    DB_HOST_ENV,
+    DB_NAME_ENV,
+    DB_PASSWORD_ENV,
+    DB_PORT_ENV,
+    DB_SSLMODE_ENV,
+    DB_USER_ENV,
     DEV_PATH_ENV,
     DEV_SCHEMA_ENV,
     DEV_USER_ENV,
     DUCKDB_PATH_ENV,
+    WAREHOUSE_TYPE_ENV,
     ProfileError,
     apply_dev_identity,
     duckdb_output,
@@ -21,8 +28,21 @@ from offtake.profiles import (
 
 @pytest.fixture(autouse=True)
 def _clean_dev_env(monkeypatch):
-    """Tests must not see the invoking shell's identity/path env."""
-    for var in (DEV_USER_ENV, DEV_PATH_ENV, DEV_SCHEMA_ENV, DUCKDB_PATH_ENV):
+    """Tests must not see the invoking shell's identity/path/warehouse env."""
+    wiped = (
+        DEV_USER_ENV,
+        DEV_PATH_ENV,
+        DEV_SCHEMA_ENV,
+        DUCKDB_PATH_ENV,
+        WAREHOUSE_TYPE_ENV,
+        DB_HOST_ENV,
+        DB_PORT_ENV,
+        DB_NAME_ENV,
+        DB_USER_ENV,
+        DB_PASSWORD_ENV,
+        DB_SSLMODE_ENV,
+    )
+    for var in wiped:
         monkeypatch.delenv(var, raising=False)
     yield
     for var in (DEV_PATH_ENV, DEV_SCHEMA_ENV):
@@ -152,3 +172,93 @@ def test_ensure_workspace_dir_creates_derived_parent(tmp_path, monkeypatch):
 
 def test_ensure_workspace_dir_noop_without_identity():
     profiles.ensure_workspace_dir({})  # must not raise, must not create
+
+
+# --- server warehouse: schema-only isolation (warehouse-config D1/D2) ------
+
+
+def _select_postgres(monkeypatch, **overrides: str) -> None:
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, "postgres")
+    for name, value in (
+        (DB_HOST_ENV, "db.internal"),
+        (DB_NAME_ENV, "analytics"),
+        (DB_USER_ENV, "bt"),
+        (DB_PASSWORD_ENV, "s3cret"),
+        *overrides.items(),
+    ):
+        monkeypatch.setenv(name, value)
+
+
+def test_explicit_duckdb_type_renders_exactly_as_unset(monkeypatch):
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, "duckdb")
+    explicit = render_target("dev", dev_user="allen")
+    assert render_target("dev") == duckdb_output()
+    monkeypatch.delenv(WAREHOUSE_TYPE_ENV, raising=False)
+    assert explicit == render_target("dev", dev_user="allen")
+    assert render_target("dev") == duckdb_output()
+
+
+def test_warehouse_type_rejects_unknown_and_empty(monkeypatch):
+    for bad in ("oracle", ""):
+        monkeypatch.setenv(WAREHOUSE_TYPE_ENV, bad)
+        with pytest.raises(ProfileError, match="OFFTAKE_WAREHOUSE_TYPE"):
+            profiles.warehouse_type()
+
+
+def test_postgres_render_target_is_connection_only(monkeypatch):
+    _select_postgres(monkeypatch)
+    rendered = render_target("dev")
+    assert rendered == {
+        "type": "postgres",
+        "host": "db.internal",
+        "port": "5432",
+        "dbname": "analytics",
+        "user": "bt",
+        "password": "s3cret",
+        "sslmode": "prefer",
+    }
+    assert "path" not in rendered and "schema" not in rendered
+
+
+def test_postgres_port_and_sslmode_override(monkeypatch):
+    _select_postgres(monkeypatch, **{DB_PORT_ENV: "6543", DB_SSLMODE_ENV: "verify-full"})
+    rendered = render_target("dev")
+    assert rendered["port"] == "6543"
+    assert rendered["sslmode"] == "verify-full"
+
+
+@pytest.mark.parametrize("missing", ["OFFTAKE_DB_HOST", "OFFTAKE_DB_NAME", "OFFTAKE_DB_USER", "OFFTAKE_DB_PASSWORD"])
+def test_postgres_missing_connection_var_names_it(monkeypatch, missing):
+    _select_postgres(monkeypatch)
+    monkeypatch.delenv(missing)
+    with pytest.raises(ProfileError, match=missing):
+        render_target("dev")
+
+
+def test_postgres_dev_workspace_is_schema_only(monkeypatch):
+    _select_postgres(monkeypatch)
+    workspace = render_target("dev", dev_user="allen")
+    assert workspace["type"] == "postgres"
+    assert workspace["schema"] == "dbt_allen"
+    assert "path" not in workspace  # server warehouse: no backing file
+
+
+def test_warehouse_root_is_empty_for_server_warehouse(monkeypatch):
+    _select_postgres(monkeypatch)
+    assert profiles.warehouse_root() == ""
+    assert profiles.warehouse_root("/srv/wh/offtake.duckdb") == ""
+
+
+def test_apply_dev_identity_postgres_derives_schema_only(monkeypatch):
+    _select_postgres(monkeypatch)
+    monkeypatch.setenv(DEV_USER_ENV, "allen")
+    derived = apply_dev_identity("dev")
+    assert derived == {DEV_SCHEMA_ENV: "dbt_allen"}  # no DEV_PATH to create
+
+
+def test_unknown_type_fails_every_render_path(monkeypatch):
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, "mongodb")
+    with pytest.raises(ProfileError, match="OFFTAKE_WAREHOUSE_TYPE='mongodb'"):
+        render_target("dev")
+    with pytest.raises(ProfileError, match="OFFTAKE_WAREHOUSE_TYPE"):
+        profiles.warehouse_root()

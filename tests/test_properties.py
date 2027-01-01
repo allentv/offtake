@@ -14,8 +14,10 @@ Fast profile: the suite must stay seconds-fast (AGENTS.md).
 
 from __future__ import annotations
 
+import os
 import shlex
 import string
+from contextlib import contextmanager
 
 import pytest
 import yaml
@@ -24,7 +26,20 @@ from hypothesis import strategies as st
 
 from offtake.jobspec import Job, JobSpec, JobSpecError, parse_job_spec
 from offtake.orchestrators.airflow import DAG_START_DATE, AirflowAdapter, render_dag
-from offtake.profiles import build_profile, duckdb_output, render
+from offtake.profiles import (
+    DB_HOST_ENV,
+    DB_NAME_ENV,
+    DB_PASSWORD_ENV,
+    DB_USER_ENV,
+    DEV_USER_ENV,
+    DUCKDB_PATH_ENV,
+    WAREHOUSE_TYPE_ENV,
+    build_profile,
+    duckdb_output,
+    render,
+    render_target,
+    sanitize_identifier,
+)
 
 settings.register_profile(
     "fast",
@@ -189,6 +204,72 @@ class TestRenderProperties:
             )
             assert freshness_cmd is not None
             assert "--target" in shlex.split(freshness_cmd)
+
+
+@contextmanager
+def _warehouse(kind: str | None, **env: str):
+    """Pin the warehouse env for one example (``None`` = type unset), then restore."""
+    keys = (WAREHOUSE_TYPE_ENV, DEV_USER_ENV, DUCKDB_PATH_ENV, *env)
+    saved = {k: os.environ.get(k) for k in keys}
+    try:
+        if kind is None:
+            os.environ.pop(WAREHOUSE_TYPE_ENV, None)
+        else:
+            os.environ[WAREHOUSE_TYPE_ENV] = kind
+        os.environ.pop(DEV_USER_ENV, None)  # identity always comes from the argument
+        os.environ.pop(DUCKDB_PATH_ENV, None)
+        for name, value in env.items():
+            os.environ[name] = value
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+# always usable as an identity (>=1 ASCII alnum — sanitize folds everything
+# else), may still be hostile (../.., unicode)
+_USER = st.text(
+    st.characters(blacklist_categories=("Cs", "Cc", "Zs"), blacklist_characters="'\\"),
+    min_size=1,
+    max_size=20,
+).map(lambda s: s if any(ch.isascii() and ch.isalnum() for ch in s) else f"u{s}")
+
+_POSTGRES_ENV = {
+    DB_HOST_ENV: "db.internal",
+    DB_NAME_ENV: "analytics",
+    DB_USER_ENV: "bt",
+    DB_PASSWORD_ENV: "s3cret",
+}
+
+
+class TestWarehouseTypeProperties:
+    @given(user=_USER, other=_USER)
+    def test_postgres_workspace_is_schema_only_always(self, user: str, other: str) -> None:
+        with _warehouse("postgres", **_POSTGRES_ENV):
+            first = render_target("dev", dev_user=user)
+            second = render_target("dev", dev_user=other)
+        for workspace in (first, second):
+            assert workspace["type"] == "postgres"
+            assert "path" not in workspace  # never a file field on a server warehouse
+            assert workspace["schema"].startswith("dbt_")
+        # distinct sanitized identities can never share a schema
+        if sanitize_identifier(user) != sanitize_identifier(other):
+            assert first["schema"] != second["schema"]
+
+    @given(user=_USER)
+    def test_duckdb_rendering_is_identical_whether_the_type_is_set(self, user: str) -> None:
+        with _warehouse("duckdb", **_POSTGRES_ENV):
+            explicit = render_target("dev", dev_user=user)
+            explicit_plain = render_target("dev")
+        with _warehouse(None):  # unset: today's rendering, byte-identical
+            unset = render_target("dev", dev_user=user)
+            unset_plain = render_target("dev")
+        assert explicit == unset
+        assert explicit_plain == unset_plain == duckdb_output()
+        assert set(explicit) == {"type", "path", "schema"}
 
 
 class TestProfileProperties:

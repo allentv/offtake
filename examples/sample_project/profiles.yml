@@ -1,19 +1,45 @@
-# DuckDB target only (MVP-SCOPE D5). OFFTAKE_DUCKDB_PATH is set to an
-# absolute path inside the compose stack (runner service).
+# Warehouse type switch (add-postgres-warehouse D1): OFFTAKE_WAREHOUSE_TYPE
+# selects the warehouse — unset or `duckdb` keeps the MVP DuckDB file exactly
+# as before; `postgres` builds against OFFTAKE_DB_HOST/NAME/USER/PASSWORD
+# (required when postgres is selected) + OFFTAKE_DB_PORT/SSLMODE (defaults
+# 5432/prefer); any other type fails at dbt parse with an unsupported-adapter
+# error before a build starts. On postgres the DuckDB `path` renders empty —
+# isolation is the schema namespace alone, no backing file (dev-isolation).
+#
+# NOTE: dbt-oss 2.0.15 parses this file as YAML FIRST and only renders {{ }}
+# inside already-quoted string values — `{% %}` statements cannot appear here
+# (verified: dbt1013 at the tag line), so the switch is an inline-if
+# expression per field. The inactive warehouse's fields render as inert
+# empties, which dbt tolerates on the active target type (verified by parse).
+#
+# OFFTAKE_DUCKDB_PATH is set to an absolute path inside the compose stack
+# (runner service).
 # `schema` gives per-PR isolation for `offtake ci run` (docs/ci.md): the CLI
 # sets OFFTAKE_CI_SCHEMA=offtake_ci_<pr>, defaulting to `main` otherwise.
 # Dev isolation: with OFFTAKE_DEV_USER set the CLI derives OFFTAKE_DEV_PATH/
 # OFFTAKE_DEV_SCHEMA (src/offtake/profiles.py) and the dev target resolves to
 # the developer's own file + schema; without it nothing changes.
-# `prod` is the shared warehouse file — reachable only by apply jobs.
+# `prod` is the shared warehouse — reachable only by apply jobs.
 offtake_sample:
   target: dev
   outputs:
     dev:
-      type: duckdb
-      path: "{{ env_var('OFFTAKE_DEV_PATH', env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb')) }}"
+      type: "{{ env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') }}"
+      path: "{{ env_var('OFFTAKE_DEV_PATH', env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb')) if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') != 'postgres' else '' }}"
       schema: "{{ env_var('OFFTAKE_DEV_SCHEMA', env_var('OFFTAKE_CI_SCHEMA', 'main')) }}"
+      host: "{{ env_var('OFFTAKE_DB_HOST') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      port: "{{ env_var('OFFTAKE_DB_PORT', '5432') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      dbname: "{{ env_var('OFFTAKE_DB_NAME') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      user: "{{ env_var('OFFTAKE_DB_USER') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      password: "{{ env_var('OFFTAKE_DB_PASSWORD') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      sslmode: "{{ env_var('OFFTAKE_DB_SSLMODE', 'prefer') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
     prod:
-      type: duckdb
-      path: "{{ env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb') }}"
+      type: "{{ env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') }}"
+      path: "{{ env_var('OFFTAKE_DUCKDB_PATH', 'offtake.duckdb') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') != 'postgres' else '' }}"
       schema: main
+      host: "{{ env_var('OFFTAKE_DB_HOST') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      port: "{{ env_var('OFFTAKE_DB_PORT', '5432') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      dbname: "{{ env_var('OFFTAKE_DB_NAME') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      user: "{{ env_var('OFFTAKE_DB_USER') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      password: "{{ env_var('OFFTAKE_DB_PASSWORD') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
+      sslmode: "{{ env_var('OFFTAKE_DB_SSLMODE', 'prefer') if env_var('OFFTAKE_WAREHOUSE_TYPE', 'duckdb') == 'postgres' else '' }}"
