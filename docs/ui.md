@@ -20,6 +20,7 @@ crumbs).
 | Device approval | `/devices/approve?request_id=…` | `GET /api/auth/device-requests/{request_id}` with approve/deny decisions (outside the app shell like Login — no nav, no breadcrumb; its own session guard sends signed-out openers to `/login?next=…` and back) |
 | Jobs list | `/jobs` | `GET /api/jobs` + last run from `GET /api/runs` |
 | Job detail | `/jobs/{name}` | job spec + `GET /api/runs?job={name}` |
+| New job | `/jobs/new` | preset picker + job fields that validate the generated YAML live through `POST /api/jobs/validate` (presets from `GET /api/jobs/templates`); breadcrumb Orchestration → Jobs → New job; the flow ends at copying the YAML — no server write |
 | Run history | `/runs` | `GET /api/runs` |
 | Run detail | `/runs/{run_id}` | run, steps (every row selectable for its live log), node results, artifact links, and exactly one external link — the advanced/scheduler view |
 | Approvals | `/approvals` | `GET /api/apply-requests` — pending table (job, run, requester, requested-at) with per-row Approve / Reject-with-reason actions POSTing to `/api/apply-requests/{run_id}/approve\|reject`; decided requests leave the list |
@@ -83,6 +84,8 @@ authentication routes that skip authorization. Unlisted routes default to
 | `GET /api/auth/devices` | exempt (auth) + session | the session subject's own grants, newest first; revoked grants stay listed so an owner can see why access stopped |
 | `DELETE /api/auth/devices/{device_id}` | exempt (auth) + session | idempotent revoke → 200 `{"device_id": …, "revoked": true}` — own grant always, another subject's only as admin (403 otherwise), 404 unknown; audits `device.revoke` on the first transition only |
 | `GET /api/jobs` | viewer | job specs parsed from `offtake.jobs.yml` |
+| `POST /api/jobs/validate` | viewer (`read`) | validate a submitted spec with **no side effects** (no repo writes, no orchestrator calls, job file never read): body `{"yaml": "<string>"}` → 200 `{"valid": true, "version": 1, "project": "…", "jobs": [{"name", "schedule", "target", "apply"}]}` (one entry per job, defaults as parsed); 400 `invalid_job_spec` + `field` (the offending path, e.g. `jobs[0].target`), 400 `invalid_yaml` + 1-based `line`/`column`, 400 `invalid_request` (body not JSON or `yaml` not a string) — the three codes are additive keys on the standard envelope |
+| `GET /api/jobs/templates[?preset=…]` | viewer (`read`) | scaffold YAML → `{"presets": {"nightly": "…", "manual": "…", "apply": "…"}}`; `?preset=` narrows to one preset, an unknown preset → 404 `not_found` naming it; serves literal templates, never reads or writes the job file |
 | `GET /api/runs[?job=name]` | viewer | run history, newest first (proxied from Airflow's REST API) |
 | `GET /api/runs/{run_id}` | viewer | one run |
 | `POST /api/jobs/{name}/run` | developer (admin when the job is `apply: true`) | start a run → `{"run_id"}`; a gated apply (not `approval_exempt`) allocates its run id, persists the approval request first, and returns `{"run_id", "approval": "pending"}` |

@@ -79,6 +79,15 @@ philosophy).
 > keys are rejected, an older Offtake build fails loudly on the key
 > instead of silently running an ungated apply.
 
+**Error context.** Every `JobSpecError` also carries structured context
+alongside the message: `field` names the path of the field that failed
+(`version`, `project`, `jobs`, `jobs[0]`, `jobs[0].schedule`, …), and YAML
+syntax failures (via `parse_job_spec_text()`, which parses text as the API's
+validate endpoint does) additionally carry the 1-based `line`/`column` where
+parsing stopped. Messages, validation strictness, fail-fast order (only the
+first violation reports), and the CLI exit-code contract below are all
+unchanged — the context is additive, for programmatic consumers.
+
 ## CLI exit-code contract (for CI)
 
 | Code | Meaning |
