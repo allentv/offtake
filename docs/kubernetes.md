@@ -3,7 +3,7 @@
 Offtake has two deployment paths:
 
 - **docker compose** — the 5-minute MVP path on a single host
-  ([README](../README.md), [architecture](architecture.md)).
+  ([README](https://github.com/allentv/offtake/blob/main/README.md), [architecture](architecture.md)).
 - **Helm chart (`charts/offtake/`)** — the production path: one stateless
   `helm install` pointed at services you run and back up, a single
   entrypoint with optional Ingress/TLS, credentials only as secrets, and no
@@ -12,7 +12,7 @@ Offtake has two deployment paths:
 This document is the chart's manual: prerequisites, install/upgrade/uninstall,
 the values ↔ compose mapping, the runner invocation, scaling, and the
 persistence boundary. Scope decisions live in
-[MVP-SCOPE.md](../MVP-SCOPE.md) (D4 and the deferred bundle); component
+[MVP-SCOPE.md](https://github.com/allentv/offtake/blob/main/MVP-SCOPE.md) (D4 and the deferred bundle); component
 detail lives in [architecture.md](architecture.md).
 
 ## Tooling
@@ -52,7 +52,7 @@ The chart provisions **no state**. Three services must exist before
    only.
 3. **Warehouse** — where dbt builds. DuckDB (default) runs as a pod-local
    file under scratch; `warehouse.type: postgres` targets a server database
-   (`OFFTAKE_DB_*`, see [warehouse-config](../openspec/specs/warehouse-config/spec.md)).
+   (`OFFTAKE_DB_*`, see [warehouse-config](https://github.com/allentv/offtake/blob/main/openspec/specs/warehouse-config/spec.md)).
    For production, postgres is the point: the file target dies with the pod.
 
 ### Connection values and secrets

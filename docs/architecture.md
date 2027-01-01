@@ -4,7 +4,7 @@ Offtake's MVP is a single-host docker compose stack (MVP-SCOPE D4) that
 replaces the platform layer of dbt Cloud around the free `dbt-oss` engine.
 This document describes the components, the three data flows, and the
 extension contracts. Scope decisions and rationale live in
-[MVP-SCOPE.md](../MVP-SCOPE.md).
+[MVP-SCOPE.md](https://github.com/allentv/offtake/blob/main/MVP-SCOPE.md).
 
 **Packaging:** compose is the MVP/dev path above; the production path is the
 Helm chart (`charts/offtake/`) — the same component graph deployed
@@ -315,4 +315,4 @@ the server runs against the same bytes it writes.
 | M4 — docs integration + acceptance run | 🟡 implemented (install/architecture/alerting docs + post-run docs refresh) — acceptance run pending |
 
 Verification commands (`uv run pytest`, `docker compose config -q`) are in
-[AGENTS.md](../AGENTS.md).
+[AGENTS.md](https://github.com/allentv/offtake/blob/main/AGENTS.md).

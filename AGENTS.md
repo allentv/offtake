@@ -27,6 +27,8 @@ uv run pyrefly check         # static type check — pyrefly is THE type checker
 uv run offtake --help        # CLI smoke check
 uv run offtake ci prepare --project examples/sample_project   # needs dbt-oss installed
 docker compose config -q     # validates the compose file without starting anything
+uv run mkdocs serve          # docs site with live reload (also: mise run docs)
+uv run mkdocs build --strict # docs gate — broken links/nav fail the build
 openspec list --json         # OpenSpec status — run this first for any OpenSpec work
 ```
 
@@ -70,6 +72,8 @@ src/offtake/            the CLI + control-plane package
                          facade + `airflow_api|commands|tasks.py` siblings (M1)
 .githooks/                pre-commit hook — runs the local gate before each commit
 .woodpecker.yml           CI: ruff + pytest + pyrefly, compose config, Caddyfile validate, image build
+.github/workflows/docs.yml  docs gate on every PR + MkDocs build published to GitHub Pages on main
+mkdocs.yml                docs site config (MkDocs + Material, dev-group deps, sources in docs/)
 docker-compose.yml       MVP stack: proxy, airflow + metadata db, runner
 runner/                  dbt runner image (dbt-oss)
 config/caddy/            single-entrypoint proxy (Caddyfile)
@@ -118,8 +122,11 @@ openspec/                specs (current behavior) and changes (planned work)
   (it rides `uv run pytest`, so the gate and CI both catch it). Split
   oversized files into cohesive modules *before* crossing the budget; never
   raise the limit or exclude paths to make a check pass.
-- Docs live in `docs/`; deep-scope decisions live in `MVP-SCOPE.md` — update
-  them in the same change as the behavior they describe.
+- Docs live in `docs/` and are published as a static site (MkDocs + Material,
+  config in `mkdocs.yml`); every doc must build under
+  `uv run mkdocs build --strict` — broken links and pages missing from `nav`
+  fail it. Deep-scope decisions live in `MVP-SCOPE.md` — update docs in the
+  same change as the behavior they describe.
 - One idea per document; don't duplicate content between README, docs/, and
   MVP-SCOPE — link instead.
 

@@ -152,4 +152,4 @@ entire state.
 - [dev-proxy.md](dev-proxy.md) — device login, the local proxy, and `offtake doctor`
 - [alerting.md](alerting.md) — failure alerting behavior
 - [job-spec.md](job-spec.md) — the job spec format
-- [../MVP-SCOPE.md](../MVP-SCOPE.md) — what is and isn't in the MVP
+- [MVP-SCOPE.md](https://github.com/allentv/offtake/blob/main/MVP-SCOPE.md) — what is and isn't in the MVP
