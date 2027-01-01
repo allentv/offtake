@@ -81,7 +81,9 @@ ROUTE_PROBES: list[tuple[str, str]] = [
     ("GET", "/api/runs/run1/results"),
     ("GET", "/api/runs/run1/blast-radius"),
     ("GET", "/api/runs/run1/artifacts/manifest.json"),
-    ("POST", "/api/develop/preview"),  # add-develop-preview: spec-declared, not served yet
+    ("POST", "/api/develop/compile"),  # add-develop-preview: the bounded develop loop
+    ("POST", "/api/develop/preview"),
+    ("POST", "/api/develop/freshness"),
     ("GET", "/api/roles"),
     ("PUT", "/api/roles/sam"),
     ("DELETE", "/api/roles/sam"),

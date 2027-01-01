@@ -333,6 +333,10 @@ def acceptable_scopes(method: str, path: str) -> frozenset[str] | None:
             return _WRITE_SCOPES
         return None
     if method == "POST":
+        if family == ["api", "develop"]:
+            # add-develop-preview: the bounded develop loop is a run-dev
+            # trigger — the same trigger vocabulary the job/run routes use.
+            return _TRIGGER_SCOPES
         if family == ["api", "jobs"] and len(segments) == 4 and segments[3] == "run":
             return _TRIGGER_SCOPES
         if family == ["api", "runs"] and len(segments) == 4 and segments[3] == "rerun":

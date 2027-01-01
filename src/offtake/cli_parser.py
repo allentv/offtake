@@ -42,6 +42,7 @@ from .cli_credentials import (
     cmd_credentials_revoke,
     cmd_credentials_rotate,
 )
+from .cli_develop import cmd_develop_compile, cmd_develop_preview
 
 
 def _add_api_url_arg(parser: argparse.ArgumentParser) -> None:
@@ -401,6 +402,34 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"stack base URL to forward to (env: {proxy.UPSTREAM_ENV}, default: {proxy.DEFAULT_UPSTREAM})",
     )
     dev_up.set_defaults(func=cmd_dev_up)
+
+    develop = sub.add_parser(
+        "develop",
+        help="server-side develop loop: compile/preview one node through the stack API (no local dbt)",
+    )
+    develop_sub = develop.add_subparsers(dest="develop_command", required=True)
+
+    develop_compile = develop_sub.add_parser(
+        "compile",
+        help="compile one node server-side (exit 0 ok, 1 dbt errors, 2 error/no endpoint)",
+    )
+    develop_compile.add_argument("--select", required=True, help="exact manifest node name to compile")
+    _add_endpoint_arg(develop_compile)
+    develop_compile.set_defaults(func=cmd_develop_compile)
+
+    develop_preview = develop_sub.add_parser(
+        "preview",
+        help="preview one node's rows server-side (exit 0 ok, 1 dbt errors, 2 error/no endpoint)",
+    )
+    develop_preview.add_argument("--select", required=True, help="exact manifest node name to preview")
+    develop_preview.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="maximum rows to return (server default 100, maximum 1000)",
+    )
+    _add_endpoint_arg(develop_preview)
+    develop_preview.set_defaults(func=cmd_develop_preview)
 
     doctor_cmd = sub.add_parser(
         "doctor",

@@ -245,6 +245,7 @@ _TRIGGER_SAMPLES = (
     ("POST", "/api/jobs/etl/run"),
     ("POST", "/api/runs/abc/rerun"),
     ("POST", "/api/ci/runs"),
+    ("POST", "/api/develop/preview"),  # add-develop-preview: run-dev trigger family
 )
 
 # The artifact-write route (add-ci-runner-topology task 2.5): the one and
@@ -348,6 +349,10 @@ _ROUTE_SAMPLES = [
     ("POST", "/api/artifacts/proj/prod/manifest.json"),
     # CI event ingress (add-ci-event-ingress): HMAC-signed delivery, exempt
     ("POST", "/api/events"),
+    # develop loop (add-develop-preview): run-dev triggers, bearer-scoped
+    ("POST", "/api/develop/compile"),
+    ("POST", "/api/develop/preview"),
+    ("POST", "/api/develop/freshness"),
 ]
 
 
