@@ -5,6 +5,8 @@ __pycache__/
 dist/
 .venv/
 .pytest_cache/
+# pytest-cov data file (report-only coverage in ci.yml)
+.coverage
 
 # Offtake runtime state (bind-mounted into containers)
 volumes/
@@ -16,6 +18,10 @@ logs/
 *.duckdb
 *.duckdb.wal
 .user.yml
+
+# Acceptance report (add-verification-reports D4) — shareable artifact,
+# regenerated per run, never committed.
+acceptance-report.md
 
 # Local env
 .env
