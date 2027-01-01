@@ -9,10 +9,12 @@ call.
 
 from __future__ import annotations
 
+import ast
 import base64
 import json
 import logging
 import os
+import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,11 +56,12 @@ _JOB_FIELDS = (
 )
 
 
-def _api_request(method: str, path: str, body: dict | None = None) -> dict:
-    """One authenticated call against ``{AIRFLOW_BASE_URL}/api/v1``.
+def _open(path: str, method: str, body: dict | None = None, headers: dict | None = None) -> bytes:
+    """One authenticated call against ``{AIRFLOW_BASE_URL}/api/v1`` — raw response bytes.
 
     Env is read at call time (not import time) so callers and tests control
-    the endpoint and credentials.
+    the endpoint and credentials; the basic-auth header and 10 s timeout are
+    shared verbatim by every caller (``_api_request``, ``fetch_step_log``).
     """
     base = os.environ.get(AIRFLOW_BASE_URL_ENV, AIRFLOW_BASE_URL_DEFAULT).rstrip("/")
     data = json.dumps(body).encode() if body is not None else None
@@ -66,7 +69,7 @@ def _api_request(method: str, path: str, body: dict | None = None) -> dict:
         f"{base}/api/v1{path}",
         data=data,
         method=method,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **(headers or {})},
     )
     credentials = (
         f"{os.environ.get(API_USER_ENV, API_USER_DEFAULT)}:"
@@ -75,7 +78,11 @@ def _api_request(method: str, path: str, body: dict | None = None) -> dict:
     token = base64.b64encode(credentials.encode()).decode()
     request.add_header("Authorization", f"Basic {token}")
     with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT_SECONDS) as response:
-        return json.loads(response.read())
+        return response.read()
+
+
+def _api_request(method: str, path: str, body: dict | None = None) -> dict:
+    return json.loads(_open(path, method, body))
 
 
 # UI-read run history (design D3): same env/auth as trigger/status, but a
@@ -111,6 +118,72 @@ def list_run_steps(dag_id: str, run_id: str) -> list[dict]:
     """Per-step task instances for one run — the run-detail timeline (D3)."""
     path = f"/dags/{quote(dag_id, safe='')}/dagRuns/{quote(run_id, safe='')}/taskInstances"
     return _api_request("GET", path)["task_instances"]
+
+
+def _unwrap_log_content(content: object) -> str | None:
+    """The readable log text from one ``content`` field value.
+
+    Recorded against the reference stack (Airflow 2.10.5, compose): the
+    JSON ``content`` is a *Python repr* of ``[(host, chunk), …]`` —
+    ``str(list_of_tuples)`` with escaped newlines — so serving it raw
+    would render ``\\n`` escapes instead of lines. ``literal_eval`` is
+    safe (data only) and unwraps it; anything that does not parse (plain
+    text when Airflow ignores the Accept header, a bare chunk string) is
+    served as-is. A list value (multi-file logs) joins its chunks.
+    """
+    if isinstance(content, list):
+        return "".join(str(chunk) for chunk in content)
+    if not isinstance(content, str):
+        return None
+    if content.lstrip().startswith("[("):
+        try:
+            parsed = ast.literal_eval(content)
+        except (ValueError, SyntaxError):
+            return content
+        if isinstance(parsed, list):
+            text = "".join(chunk for *_host, chunk in parsed if isinstance(chunk, str))
+            if text:
+                return text
+    return content
+
+
+def fetch_step_log(dag_id: str, run_id: str, step: str, try_number: int) -> str | None:
+    """One step's latest-attempt log text, or None when no log resource exists yet.
+
+    ``add-run-log-pane`` D2/D3: ``GET .../taskInstances/{step}/logs/{try}``
+    with ``full_content=true`` so one buffered call returns the whole
+    attempt (``continuation_token`` reports ``end_of_log: true``) and the
+    caller slices its own tail window. Airflow answers its
+    ``{content, continuation_token}`` JSON when the Accept header is
+    honored and plain text when it is not — both are tolerated. A 404
+    means the log resource is missing; a try number below 1 means the
+    task has never started, so no attempt log can exist — both map to
+    None (the endpoint answers 200 with empty content). Transport errors
+    and 5xx propagate for the caller's upstream (502) mapping.
+    """
+    if try_number < 1:
+        # Never-started task instances report try_number 0; upstream would
+        # answer 200 with "Try number 0 is invalid." — no output yet, no call.
+        return None
+    path = (
+        f"/dags/{quote(dag_id, safe='')}/dagRuns/{quote(run_id, safe='')}"
+        f"/taskInstances/{quote(step, safe='')}/logs/{try_number}?full_content=true"
+    )
+    try:
+        raw = _open(path, "GET", headers={"Accept": "application/json"})
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return raw.decode("utf-8", errors="replace")
+    if isinstance(payload, dict):
+        return _unwrap_log_content(payload.get("content"))
+    # Not the documented object body: a plain-text response that happens to
+    # parse as a JSON scalar is still the log text we were served.
+    return raw.decode("utf-8", errors="replace")
 
 
 class AirflowAdapter:

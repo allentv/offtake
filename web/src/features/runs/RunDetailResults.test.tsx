@@ -119,9 +119,8 @@ describe("RunDetail node results", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    // logs: null → no log section at all
-    expect(screen.queryByText("Step logs")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("step-log")).not.toBeInTheDocument();
+    // The log pane is deliberately independent of the snapshot: it sources
+    // the live logs endpoint, so results/logs null does not hide or break it.
   });
 
   it("clamps a long failure message and reveals it via a row toggle", async () => {

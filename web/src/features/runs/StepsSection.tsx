@@ -22,12 +22,10 @@ const STEP_COLUMNS: Column<StepRow>[] = [
 
 export function StepsSection({
   steps,
-  logs,
   activeStep,
   onSelect,
 }: {
   steps: StepRow[];
-  logs: Record<string, string> | null;
   activeStep: string | null;
   onSelect: (step: string) => void;
 }) {
@@ -35,25 +33,22 @@ export function StepsSection({
     {
       key: "task",
       header: "Step",
-      // A step with captured logs is a button that selects its log viewer
-      // and sets ?step= (F27); steps without logs stay plain text.
-      render: (step) =>
-        logs !== null && Object.hasOwn(logs, step.task) ? (
-          <button
-            type="button"
-            onClick={() => onSelect(step.task)}
-            aria-current={activeStep === step.task ? "step" : undefined}
-            className={`-mx-1 w-full rounded px-1 py-0.5 text-left ${
-              activeStep === step.task
-                ? "font-medium text-accent"
-                : "font-medium hover:text-accent hover:underline"
-            }`}
-          >
-            {step.task}
-          </button>
-        ) : (
-          step.task
-        ),
+      // Every step row selects its log in the pane and sets ?step= (F27);
+      // selection is not gated on the snapshot's logs map (design D4).
+      render: (step) => (
+        <button
+          type="button"
+          onClick={() => onSelect(step.task)}
+          aria-current={activeStep === step.task ? "step" : undefined}
+          className={`-mx-1 w-full rounded px-1 py-0.5 text-left ${
+            activeStep === step.task
+              ? "font-medium text-accent"
+              : "font-medium hover:text-accent hover:underline"
+          }`}
+        >
+          {step.task}
+        </button>
+      ),
     },
     ...STEP_COLUMNS,
   ];

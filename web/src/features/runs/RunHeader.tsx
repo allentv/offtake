@@ -137,6 +137,19 @@ export function RunHeader({
             Blast radius
           </Link>
         ) : null}
+        {/* The one escape hatch off the control plane (design D5): the
+            scheduler's own grid view of this run, as plain external
+            navigation — every diagnostic stays here. */}
+        <a
+          href={`/airflow/dags/${encodeURIComponent(run.job)}/grid?dag_run_id=${encodeURIComponent(
+            run.run_id,
+          )}`}
+          target="_blank"
+          rel="noreferrer"
+          className="rounded border border-border px-3 py-1 text-sm font-medium hover:bg-surface-alt"
+        >
+          Advanced scheduler view
+        </a>
         {rerunError ? (
           <ErrorNotice
             title="Couldn’t rerun:"

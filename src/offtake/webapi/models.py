@@ -266,6 +266,21 @@ class RunResults(BaseModel):
     logs: dict[str, str] | None = None
 
 
+class StepLogPayload(BaseModel):
+    """The live step-log tail window — exactly these five fields (add-run-log-pane).
+
+    ``content`` is the served byte window of the step's latest-attempt log,
+    ``next_offset`` the absolute byte end to pass back as ``?offset`` on the
+    next poll, ``truncated`` true when bytes before the window were omitted.
+    """
+
+    run_id: str
+    step: str
+    content: str
+    next_offset: int
+    truncated: bool
+
+
 class BlastRadius(BaseModel):
     """The run's persisted selection (lineage.blast_radius), served as-is."""
 

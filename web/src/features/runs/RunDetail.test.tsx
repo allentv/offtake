@@ -167,4 +167,26 @@ describe("RunDetail", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Run nightly__9 not found");
   });
+
+  it("offers exactly one external link: the advanced scheduler view", async () => {
+    stubFetch({
+      "/api/runs/nightly__7": { run: RUN, steps: STEPS },
+      "/api/runs/nightly__7/results": RESULTS,
+    });
+    renderRun("/runs/nightly__7");
+    await screen.findByRole("heading", { level: 1, name: "nightly__7" });
+
+    // Exactly one anchor leaves the control plane (design D5)…
+    const external = document.querySelectorAll('a[target="_blank"]');
+    expect(external).toHaveLength(1);
+    expect(document.querySelectorAll('a[href^="/airflow/"]')).toHaveLength(1);
+    // …and it opens this run's grid view in the scheduler's own UI.
+    const link = screen.getByRole("link", { name: "Advanced scheduler view" });
+    expect(link).toHaveAttribute(
+      "href",
+      "/airflow/dags/nightly/grid?dag_run_id=nightly__7",
+    );
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noreferrer");
+  });
 });

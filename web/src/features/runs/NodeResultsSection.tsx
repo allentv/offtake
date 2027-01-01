@@ -2,7 +2,6 @@ import { useState } from "react";
 import { DataTable, type Column } from "../../app/DataTable";
 import { EmptyState } from "../../app/EmptyState";
 import { ErrorNotice } from "../../app/ErrorNotice";
-import { StepLogs } from "./StepLogs";
 import {
   OUTCOME_CLASSES,
   nodeLabel,
@@ -55,19 +54,14 @@ export function NodeResultsSection({
   data,
   error,
   onRetry,
-  activeStep,
-  onSelectStep,
 }: {
   runFailed: boolean;
   data: RunResultsResponse | null;
   error: string | null;
   onRetry: () => void;
-  activeStep: string | null;
-  onSelectStep: (step: string) => void;
 }) {
   const [expandedResult, setExpandedResult] = useState<string | null>(null);
   const results = data?.results ?? null;
-  const logs = data?.logs ?? null;
   // Failed/errored nodes lead the table — stable within each group — so a
   // failed run's causes read first instead of hiding behind green rows (F19).
   const orderedResults =
@@ -152,9 +146,6 @@ export function NodeResultsSection({
           </p>
           <p className="mt-1 whitespace-pre-wrap break-words">{expandedMessage}</p>
         </div>
-      ) : null}
-      {logs !== null && Object.keys(logs).length > 0 && activeStep !== null ? (
-        <StepLogs logs={logs} selected={activeStep} onSelect={onSelectStep} />
       ) : null}
     </section>
   );

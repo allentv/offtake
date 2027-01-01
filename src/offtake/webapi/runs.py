@@ -9,6 +9,7 @@ from ..jobspec import JobSpecError, load_job_spec
 from ..orchestrators.airflow import (
     RUNS_LOOKUP_LIMIT,
     AirflowAdapter,
+    fetch_step_log,
     find_run,
     list_run_steps,
     list_runs,
@@ -271,3 +272,59 @@ def _run_detail(run_id: str, mount: Path) -> tuple[int, Json]:
     record = approvals.read(run_id, mount=mount)
     approval = str(record.get("status")) if record is not None else None
     return 200, {"run": run_payload(run, approval), "steps": _steps_payload(steps)}
+
+
+# add-run-log-pane D2: fixed contract constants — each response serves the
+# window ``[max(offset, end − LOG_WINDOW_MAX_BYTES), end)`` of the step's
+# latest-attempt log, and ``next_offset`` is always the absolute end.
+LOG_WINDOW_MAX_BYTES = 512 * 1024
+
+
+def _log_offset(query: dict[str, list[str]]) -> int:
+    """``?offset`` — a non-negative byte cursor, default 0 (spec).
+
+    Validated before any upstream call: a malformed cursor is the client's
+    error to fix and must not cost an orchestrator round trip.
+    """
+    raw = query.get("offset", ["0"])[0]
+    if not (raw.isascii() and raw.isdigit()):
+        raise ApiError(400, "invalid_offset", f"offset must be a non-negative integer: {raw!r}")
+    return int(raw)
+
+
+def _run_logs(run_id: str, step: str, query: dict[str, list[str]]) -> tuple[int, Json]:
+    """``GET /api/runs/{run_id}/logs/{step}[?offset=N]`` — the live tail window (D3).
+
+    Three upstream calls per fetch: resolve the run (404 outside the
+    lookup window), resolve the step among the run's task instances (404
+    when absent), then read the latest attempt's log. A validated step
+    that has produced no output answers 200 with empty content — live
+    polling never flickers through an error state (spec). Unreachable or
+    5xx upstreams propagate to the shared 502 mapping.
+    """
+    offset = _log_offset(query)
+    run = find_run(run_id)
+    if run is None:
+        raise ApiError(404, "not_found", f"unknown run: {run_id!r}")
+    dag_id = str(run["dag_id"])
+    instances = list_run_steps(dag_id, run_id)
+    match = next((instance for instance in instances if instance.get("task_id") == step), None)
+    if match is None:
+        raise ApiError(404, "not_found", f"step {step!r} is not part of run {run_id!r}")
+    text = fetch_step_log(dag_id, run_id, step, int(match.get("try_number") or 0))
+    data = (text or "").encode("utf-8")
+    end = len(data)  # absolute end: next_offset always equals the log's byte length
+    payload: Json = {"run_id": run_id, "step": step, "next_offset": end}
+    if offset >= end:
+        payload.update(content="", truncated=False)
+        return 200, payload
+    start = max(offset, end - LOG_WINDOW_MAX_BYTES)
+    payload.update(
+        content=data[start:end].decode("utf-8", errors="replace"),
+        # truncated = the SERVER skipped bytes the offset asked for (the
+        # cap bit into them) — a window starting exactly at the client's
+        # own offset omits nothing it requested (spec: appended-bytes poll
+        # reports truncated false).
+        truncated=start > offset,
+    )
+    return 200, payload

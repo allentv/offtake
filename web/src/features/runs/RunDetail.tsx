@@ -6,6 +6,7 @@ import { RUN_REFRESH_MS, useApi } from "../../app/useApi";
 import type { BlastRadius } from "../lineage/types";
 import { NodeResultsSection } from "./NodeResultsSection";
 import { RunHeader } from "./RunHeader";
+import { StepLogPane } from "./StepLogPane";
 import { StepsSection } from "./StepsSection";
 import type { RunResultsResponse } from "./results";
 import type { StepRow } from "./StepsSection";
@@ -70,28 +71,32 @@ export default function RunDetail() {
   if (runState.data === null)
     return <p className="text-sm text-muted">Loading run…</p>;
   const { run, steps } = runState.data;
-  const logs = resultsState.data?.logs ?? null;
-  const stepParam = searchParams.get("step");
-  const activeStep =
-    logs !== null
-      ? stepParam !== null && Object.hasOwn(logs, stepParam)
-        ? stepParam
-        : Object.keys(logs)[0]
-      : null;
+  // Selection is the ?step= param, defaulting to the first step — every
+  // step in the run is selectable (D4), no longer gated on the snapshot's
+  // logs map; the pane sources the live logs endpoint itself.
+  const activeStep = searchParams.get("step") ?? steps[0]?.task ?? null;
 
   return (
     <div className="space-y-6">
       <RunHeader run={run} runId={runId} hasBlastRadius={hasBlastRadius} />
 
-      <StepsSection steps={steps} logs={logs} activeStep={activeStep} onSelect={selectStep} />
+      <StepsSection steps={steps} activeStep={activeStep} onSelect={selectStep} />
+
+      {runId !== undefined && activeStep !== null ? (
+        <StepLogPane
+          runId={runId}
+          steps={steps.map((step) => step.task)}
+          selected={activeStep}
+          runLive={runLive}
+          onSelect={selectStep}
+        />
+      ) : null}
 
       <NodeResultsSection
         runFailed={run.state === "failed"}
         data={resultsState.data}
         error={resultsState.error}
         onRetry={resultsState.reload}
-        activeStep={activeStep}
-        onSelectStep={selectStep}
       />
 
       <section className="space-y-2">

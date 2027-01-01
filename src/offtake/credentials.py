@@ -355,6 +355,8 @@ def acceptable_scopes(method: str, path: str) -> frozenset[str] | None:
             return _READ_SCOPES
         if len(segments) == 4 and segments[3] in ("results", "blast-radius"):
             return _READ_SCOPES
-        if len(segments) == 5 and segments[3] == "artifacts":
+        if len(segments) == 5 and segments[3] in ("artifacts", "logs"):
+            # add-run-log-pane: the live step-log read joins results and
+            # artifacts — viewer (session) or a read scope (machine identity).
             return _READ_SCOPES
     return None

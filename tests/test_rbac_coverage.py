@@ -79,6 +79,7 @@ ROUTE_PROBES: list[tuple[str, str]] = [
     ("GET", "/api/runs"),
     ("GET", "/api/runs/run1"),
     ("GET", "/api/runs/run1/results"),
+    ("GET", "/api/runs/run1/logs/build"),  # add-run-log-pane: live step-log read
     ("GET", "/api/runs/run1/blast-radius"),
     ("GET", "/api/runs/run1/artifacts/manifest.json"),
     ("POST", "/api/develop/compile"),  # add-develop-preview: the bounded develop loop

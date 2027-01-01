@@ -1,5 +1,6 @@
 import { render } from "@testing-library/react";
 import { Navigate, RouterProvider, createMemoryRouter } from "react-router-dom";
+import { vi } from "vitest";
 import App from "../../app/App";
 import type { RunResultsResponse } from "./results";
 import type { StepRow } from "./StepsSection";
@@ -18,6 +19,15 @@ export const RUN: RunRow = {
   start_date: START,
   end_date: END,
   duration_seconds: 120,
+};
+
+/** The same run while still non-terminal — the log pane's polling fixture. */
+export const LIVE_RUN: RunRow = {
+  ...RUN,
+  state: "queued",
+  status: "Queued",
+  end_date: null,
+  duration_seconds: null,
 };
 
 /** The same job's next run after a rerun: still queued (F25 destination). */
@@ -82,6 +92,50 @@ export const RESULTS: RunResultsResponse = {
     load_manifest: "Fetching manifest",
   },
 };
+
+/** One canned response for the logs endpoint (status defaults to 200). */
+export interface LogStub {
+  status?: number;
+  body: unknown;
+}
+
+/** A 200 logs-endpoint body: tail-window content plus the next offset. */
+export const logBody = (content: string, nextOffset: number, truncated = false): LogStub => ({
+  body: { content, next_offset: nextOffset, truncated },
+});
+
+/**
+ * fetch stub for run detail: static JSON per plain endpoint URL, plus a
+ * queue of responses for `.../logs/{step}` — shifted per call, the last one
+ * repeating. Returns the mock and the log-request URLs it has served, in
+ * order (with their `?offset=` suffix), for offset/lifecycle assertions.
+ */
+export function stubRunFetch(
+  responses: Record<string, unknown>,
+  logResponses: LogStub[] = [{ body: { content: "", next_offset: 0, truncated: false } }],
+) {
+  const logCalls: string[] = [];
+  const mock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/logs/")) {
+      logCalls.push(url);
+      const next = logResponses.length > 1 ? logResponses.shift()! : logResponses[0];
+      const status = next.status ?? 200;
+      return {
+        ok: status < 400,
+        status,
+        json: async () => next.body,
+      } as Response;
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => responses[url] ?? {},
+    } as Response;
+  });
+  vi.stubGlobal("fetch", mock);
+  return { mock, logCalls };
+}
 
 export function renderRun(initialEntry: string) {
   const router = createMemoryRouter(

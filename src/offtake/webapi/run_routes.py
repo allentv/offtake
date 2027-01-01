@@ -22,12 +22,21 @@ from .models import (
     RunDetail,
     RunResults,
     RunsList,
+    StepLogPayload,
     TriggerResult,
     json_request,
 )
 from .payloads import to_response
 from .reads import _blast_radius, _run_artifact, _run_results
-from .runs import _apply_decision, _apply_requests, _rerun, _run_detail, _runs_list, _trigger_job
+from .runs import (
+    _apply_decision,
+    _apply_requests,
+    _rerun,
+    _run_detail,
+    _run_logs,
+    _runs_list,
+    _trigger_job,
+)
 from .seams import mount_of, principal, raw_body, seam, store_root_of
 
 router = APIRouter(responses=ERROR_RESPONSES)
@@ -48,6 +57,14 @@ def run_detail_route(request: Request, run_id: str):
 @router.get("/api/runs/{run_id}/results", response_model=RunResults)
 def run_results_route(request: Request, run_id: str):
     return to_response(*_run_results(unquote(run_id), store_root_of(request)))
+
+
+@router.get("/api/runs/{run_id}/logs/{step}", response_model=StepLogPayload)
+def run_logs_route(request: Request, run_id: str, step: str):
+    # keep_blank_values: an explicit-but-empty ``?offset=`` must 400, not
+    # silently read as the default (add-run-log-pane contract).
+    query = parse_qs(request.url.query, keep_blank_values=True)
+    return to_response(*_run_logs(unquote(run_id), unquote(step), query))
 
 
 @router.get("/api/runs/{run_id}/blast-radius", response_model=BlastRadius)
