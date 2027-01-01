@@ -1,0 +1,230 @@
+/* Offtake docs — brand layer over the VitePress default theme.
+ *
+ * Direction: "headworks" — the offtake channel that diverts a river onto
+ * your own land. River-teal on cool slate paper, silt clay for warnings,
+ * Public Sans (self-hosted variable font, no runtime CDN).
+ * Every text/background pair below is WCAG AA (>= 4.5:1) in both modes.
+ */
+
+/* ---------------------------------------------------------------------------
+ * Typefaces — self-hosted Public Sans (variable roman + static 400 italic)
+ * ------------------------------------------------------------------------ */
+
+@font-face {
+  font-family: "Public Sans";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/public-sans-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6,
+    U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122,
+    U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Public Sans";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/public-sans-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7,
+    U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF,
+    U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Public Sans";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/public-sans-400-italic-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6,
+    U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122,
+    U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Public Sans";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/public-sans-400-italic-latin-ext.woff2")
+    format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7,
+    U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF,
+    U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* ---------------------------------------------------------------------------
+ * Brand tokens — light: cool slate paper, river teal, silt clay
+ * ------------------------------------------------------------------------ */
+
+:root {
+  color-scheme: light;
+
+  --vp-font-family-base: "Public Sans", ui-sans-serif, system-ui, sans-serif,
+    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol",
+    "Noto Color Emoji";
+
+  /* ink */
+  --vp-c-text-1: #17262b;
+  --vp-c-text-2: #46585c;
+  --vp-c-text-3: #63767a;
+
+  /* paper */
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-alt: #f4f8f9;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #f1f6f7;
+
+  /* structure */
+  --vp-c-border: #bccdd0;
+  --vp-c-divider: #dde8e9;
+  --vp-c-gutter: #dde8e9;
+  --vp-c-gray-1: #d7e4e5;
+  --vp-c-gray-2: #e3edee;
+  --vp-c-gray-3: #edf4f4;
+  --vp-c-gray-soft: rgba(70, 95, 100, 0.12);
+
+  /* river */
+  --vp-c-brand-1: #0b6a78;
+  --vp-c-brand-2: #074f5a;
+  --vp-c-brand-3: #0d7887;
+  --vp-c-brand-soft: rgba(11, 106, 120, 0.1);
+
+  /* silt */
+  --vp-c-warning-1: #8a4a15;
+  --vp-c-warning-2: #743d0f;
+  --vp-c-warning-3: #8a4a15;
+  --vp-c-warning-soft: rgba(138, 74, 21, 0.12);
+
+  /* admonitions: full border, tinted water */
+  --vp-custom-block-info-border: rgba(11, 106, 120, 0.3);
+  --vp-custom-block-info-bg: rgba(11, 106, 120, 0.06);
+  --vp-custom-block-info-code-bg: rgba(11, 106, 120, 0.1);
+  --vp-custom-block-note-border: rgba(11, 106, 120, 0.3);
+  --vp-custom-block-note-bg: rgba(11, 106, 120, 0.06);
+  --vp-custom-block-note-code-bg: rgba(11, 106, 120, 0.1);
+  --vp-custom-block-tip-border: rgba(11, 106, 120, 0.3);
+  --vp-custom-block-warning-border: rgba(138, 74, 21, 0.35);
+}
+
+/* ---------------------------------------------------------------------------
+ * Brand tokens — dark: river at night; same water, brighter surface
+ * ------------------------------------------------------------------------ */
+
+.dark {
+  color-scheme: dark;
+
+  /* ink */
+  --vp-c-text-1: #e3edee;
+  --vp-c-text-2: #a4b9bb;
+  --vp-c-text-3: #7d9396;
+
+  /* paper */
+  --vp-c-bg: #10191b;
+  --vp-c-bg-alt: #0c1315;
+  --vp-c-bg-elv: #182426;
+  --vp-c-bg-soft: #172426;
+
+  /* structure */
+  --vp-c-border: #2e4246;
+  --vp-c-divider: #1e2e31;
+  --vp-c-gutter: #0a1012;
+  --vp-c-gray-1: #465a5e;
+  --vp-c-gray-2: #34474b;
+  --vp-c-gray-3: #26383c;
+  --vp-c-gray-soft: rgba(120, 150, 155, 0.14);
+
+  /* river — brand-1/2 are bright enough for AA text on the dark paper,
+     so button hover/active backgrounds decouple from them and stay dark
+     enough for their white label text. */
+  --vp-c-brand-1: #5fc9d6;
+  --vp-c-brand-2: #8addea;
+  --vp-c-brand-3: #0d7887;
+  --vp-c-brand-soft: rgba(95, 201, 214, 0.14);
+  --vp-button-brand-hover-bg: #0a6270;
+  --vp-button-brand-active-bg: #074f5a;
+
+  /* silt */
+  --vp-c-warning-1: #e3a15c;
+  --vp-c-warning-2: #d08c46;
+  --vp-c-warning-3: #8a4a15;
+  --vp-c-warning-soft: rgba(227, 161, 92, 0.14);
+
+  /* admonitions */
+  --vp-custom-block-info-border: rgba(95, 201, 214, 0.3);
+  --vp-custom-block-info-bg: rgba(95, 201, 214, 0.07);
+  --vp-custom-block-info-code-bg: rgba(95, 201, 214, 0.1);
+  --vp-custom-block-note-border: rgba(95, 201, 214, 0.3);
+  --vp-custom-block-note-bg: rgba(95, 201, 214, 0.07);
+  --vp-custom-block-note-code-bg: rgba(95, 201, 214, 0.1);
+  --vp-custom-block-tip-border: rgba(95, 201, 214, 0.3);
+  --vp-custom-block-warning-border: rgba(227, 161, 92, 0.35);
+}
+
+/* ---------------------------------------------------------------------------
+ * Global polish
+ * ------------------------------------------------------------------------ */
+
+::selection {
+  background-color: var(--vp-c-brand-soft);
+  color: var(--vp-c-text-1);
+}
+
+:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+}
+
+/* Typography ------------------------------------------------------------- */
+
+.vp-doc h1 {
+  letter-spacing: -0.03em;
+}
+
+.vp-doc h2,
+.vp-doc h3,
+.vp-doc h4,
+.vp-doc h5,
+.vp-doc h6 {
+  letter-spacing: -0.02em;
+}
+
+.vp-doc table {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Homepage --------------------------------------------------------------- */
+
+/* Feature icons inherit the river color in either mode. */
+.VPFeature .icon {
+  color: var(--vp-c-brand-1);
+}
+
+.VPFeature .icon svg {
+  display: block;
+}
+
+.VPFeature.link:hover {
+  background-color: var(--vp-c-brand-soft);
+}
+
+/* Admonitions ------------------------------------------------------------ */
+
+.custom-block.info .custom-block-title,
+.custom-block.note .custom-block-title,
+.custom-block.tip .custom-block-title {
+  color: var(--vp-c-brand-1);
+}
+
+.custom-block.warning .custom-block-title {
+  color: var(--vp-c-warning-1);
+}
+
+/* Navbar ----------------------------------------------------------------- */
+
+/* The mark sits left of the site title; scale it to the nav bar height. */
+.VPNavBarTitle .logo {
+  width: calc(var(--vp-nav-logo-height, 24px) * 1.0833);
+}
