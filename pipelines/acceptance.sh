@@ -58,14 +58,12 @@ done
 
 # --- helpers -----------------------------------------------------------------
 
-STEP_NAMES=()
 STEP_RESULTS=()
 STEP_EVIDENCE=()
 
 record() { # record <1-based step> <PASS|FAIL|SKIP> <evidence>
-  STEP_NAMES[$1]="$2"
-  STEP_RESULTS[$1]="$3"
-  STEP_EVIDENCE[$1]="$4"
+  STEP_RESULTS[$1]="$2"
+  STEP_EVIDENCE[$1]="$3"
 }
 
 note() { printf '%s\n' "$*"; }
