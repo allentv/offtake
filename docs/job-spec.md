@@ -79,13 +79,23 @@ philosophy).
 > keys are rejected, an older Offtake build fails loudly on the key
 > instead of silently running an ungated apply.
 
+**Every problem is reported.** Validation collects each rule violation in
+document (field) order — jobs in array order, then the order the rules run
+within a job — instead of stopping at the first, so a single pass reports
+the whole file. `str(JobSpecError)` joins the messages one per line (the
+shape deploy-time validation has always raised), and the validate endpoint
+returns them as an ordered `problems` list. Three structural failures still
+stop on their own terms, because nothing beneath them can be evaluated: a
+spec that is not a mapping, an unsupported `version`, and a missing or
+non-list `jobs` key.
+
 **Error context.** Every `JobSpecError` also carries structured context
-alongside the message: `field` names the path of the field that failed
-(`version`, `project`, `jobs`, `jobs[0]`, `jobs[0].schedule`, …), and YAML
-syntax failures (via `parse_job_spec_text()`, which parses text as the API's
-validate endpoint does) additionally carry the 1-based `line`/`column` where
-parsing stopped. Messages, validation strictness, fail-fast order (only the
-first violation reports), and the CLI exit-code contract below are all
+alongside the messages: `field` names the path of the field that failed
+(`version`, `project`, `jobs`, `jobs[0]`, `jobs[0].schedule`, …) — the
+first one when several are reported — and YAML syntax failures (via
+`parse_job_spec_text()`, which parses text as the API's validate endpoint
+does) additionally carry the 1-based `line`/`column` where parsing stopped.
+Messages, validation strictness, and the CLI exit-code contract below are
 unchanged — the context is additive, for programmatic consumers.
 
 ## CLI exit-code contract (for CI)
