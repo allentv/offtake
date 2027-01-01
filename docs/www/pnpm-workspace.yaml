@@ -3,6 +3,13 @@
 # outside the vulnerable ranges (GHSA-p4f5-76q4-ffq7 critical RCE
 # < 6.4.6; the launch-editor chain <= 6.4.3).
 
+# mermaid pins katex ^0.16.47, below the patched line for Dependabot alert
+# #5 (prototype pollution, low, vulnerable >= 0.11.0 < 0.18.2); katex is
+# only loaded dynamically for math-enabled diagrams. Force the patched
+# release.
+overrides:
+  katex: ^0.18.2
+
 # esbuild ships a postinstall check; pnpm 12 blocks it without an allowlist.
 allowBuilds:
   esbuild: true
