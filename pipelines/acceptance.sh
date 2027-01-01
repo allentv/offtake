@@ -30,6 +30,7 @@ cd "$(dirname "$0")/.."
 PROXY="${OFFTAKE_ACCEPTANCE_PROXY:-http://localhost:8080}"
 REPORT="acceptance-report.md"
 PROJECT_CONTAINER="/workspace/project"   # bind mount of examples/sample_project
+PROJECT_HOST="examples/sample_project"   # the same mount, on the host
 MUTATED_MODEL="examples/sample_project/models/example/my_first_dbt_model.sql"
 # Compose-default service credentials (docker-compose.yml) — never echoed.
 AIRFLOW_USER="offtake"
@@ -240,7 +241,9 @@ else
     deadline=$(( $(date +%s) + TRIGGER_TIMEOUT_S ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
       run_json="$(api GET "/airflow/api/v1/dags/nightly/dagRuns/${run_id}")"
-      state="$(printf '%s' "$run_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("dag_run",{}).get("state",""))' 2>/dev/null)"
+      # Single-run GETs return the DagRun flat (collections use an envelope) —
+      # accept both shapes.
+      state="$(printf '%s' "$run_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); d=d.get("dag_run",d); print(d.get("state",""))' 2>/dev/null)"
       { [ "$state" = "success" ] || [ "$state" = "failed" ]; } && break
       sleep 5
     done
@@ -248,7 +251,7 @@ else
     tasks="$(printf '%s' "$ti_json" | python3 -c '
 import json, sys
 tis = json.load(sys.stdin).get("task_instances", [])
-print(", ".join(f"{t[\"task_id\"]}={t[\"state\"]}" for t in sorted(tis, key=lambda t: t["task_id"])))
+print(", ".join("{}={}".format(t["task_id"], t["state"]) for t in sorted(tis, key=lambda t: t["task_id"])))
 ' 2>/dev/null)"
     if [ "$state" = "success" ]; then
       record 2 PASS "dag_run_id=${run_id} state=success${unpause_note}; tasks: ${tasks}"
@@ -269,11 +272,12 @@ nodes = m["nodes"]
 models = sorted(n["name"] for n in nodes.values() if n["resource_type"] == "model")
 tests = [n for n in nodes.values() if n["resource_type"] == "test"]
 edges = sum(1 for n in nodes.values() if n.get("depends_on", {}).get("nodes"))
-if m["metadata"]["project_name"] != "offtake_sample":
-    sys.exit(f"unexpected project: {m[\"metadata\"][\"project_name\"]}")
+project = m["metadata"]["project_name"]
+if project != "offtake_sample":
+    sys.exit("unexpected project: " + project)
 if len(models) < 3 or not tests or not edges:
-    sys.exit(f"missing content: models={len(models)} tests={len(tests)} edges={edges}")
-print(f"project=offtake_sample models={models} tests={len(tests)} lineage_edges={edges}")
+    sys.exit("missing content: models={} tests={} edges={}".format(len(models), len(tests), edges))
+print("project=offtake_sample models={} tests={} lineage_edges={}".format(models, len(tests), edges))
 ' 2>&1)"
 if [ $? -eq 0 ]; then
   record 3 PASS "GET ${PROXY}/docs/manifest.json: ${docs_summary}"
@@ -307,7 +311,9 @@ select
     'acceptance duplicate row' as label
 SQL
     build_out="$(runner ci build --project "$PROJECT_CONTAINER" 2>&1)"; build_rc=$?
-    sel_summary="$(python3 - "$PROJECT_CONTAINER/target/selection.json" <<'PY'
+    # The assertion runs on the host — read the bind mount, not the
+    # container path.
+    sel_summary="$(python3 - "${PROJECT_HOST}/target/selection.json" <<'PY'
 import json
 import sys
 
