@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "offtake.fullname" . }}-proxy
+  labels:
+    {{- include "offtake.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  type: {{ .Values.proxy.service.type }}
+  {{- if and (eq .Values.proxy.service.type "NodePort") .Values.proxy.service.nodePort }}
+  nodePort: {{ .Values.proxy.service.nodePort }}
+  {{- end }}
+  ports:
+    - name: http
+      port: {{ .Values.proxy.service.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "offtake.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy

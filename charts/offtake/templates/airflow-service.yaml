@@ -1,0 +1,22 @@
+{{- /*
+Service name is fixed to `airflow`: the Caddyfile that Dockerfile.proxy
+packages reverse-proxies exactly `airflow:8080`, and ui-api's AIRFLOW_BASE_URL
+uses the same hostname (compose parity).
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: airflow
+  labels:
+    {{- include "offtake.labels" . | nindent 4 }}
+    app.kubernetes.io/component: webserver
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "offtake.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: webserver

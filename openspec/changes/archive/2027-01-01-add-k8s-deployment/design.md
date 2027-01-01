@@ -133,9 +133,21 @@ planned rather than smuggled in. LocalExecutor on a resource-bounded
 scheduler pod is a legitimate production topology at this product's
 scale; scaling today = raising the scheduler's resources value.
 
-**D10 — Prerequisite ordering:** `add-object-store-snapshots` and
-`add-postgres-warehouse` apply first; this change edits no
-`src/offtake/`, no compose, no images beyond `Dockerfile.proxy`.
+**D10 — Prerequisite ordering:** `add-object-store-snapshots` and `add-postgres-warehouse` apply first; this change edits no
+compose and no images beyond `Dockerfile.proxy` — with two exceptions the
+smoke test forced, both pre-existing product bugs this spec's acceptance runs
+through, fixed at the root rather than masked:
+
+1. `airflow/Dockerfile` pins `pyopenssl>=25`: fastmcp's `joserfc` forces
+   `cryptography>=45`, and the base image's pyOpenSSL 24.3.0 breaks every
+   `botocore` import beside it (`_lib.GEN_EMAIL`) — so compose's object-store
+   paths crashed identically. Cryptography cannot move down (`<44` conflicts
+   with joserfc), so pyOpenSSL moves up.
+2. `webapi/reads.py` `_find_catalog` gains the empty-prefix guard every other
+   key join already had: a bare `s3://bucket` root (the documented
+   compose/chart shape) listed `/project/` and matched nothing, so the
+   catalog endpoint could never serve a persisted catalog. Regression test in
+   `tests/test_webapi_catalog.py`.
 
 ## Risks / Trade-offs
 

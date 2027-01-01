@@ -1,0 +1,153 @@
+{{- /*
+Control-plane JSON API — same image as every other app-image workload
+(the project content lives in the image; compose mounts it read-only).
+Service name is fixed to `ui-api`: the packaged Caddyfile reverse-proxies
+`ui-api:8081`.
+*/}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "offtake.fullname" . }}-ui-api
+  labels:
+    {{- include "offtake.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ui-api
+spec:
+  replicas: {{ .Values.uiApi.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "offtake.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: ui-api
+  template:
+    metadata:
+      labels:
+        {{- include "offtake.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: ui-api
+    spec:
+      {{- include "offtake.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.uiApi.antiAffinity }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "offtake.selectorLabels" . | nindent 20 }}
+                    app.kubernetes.io/component: ui-api
+                topologyKey: kubernetes.io/hostname
+      {{- end }}
+      containers:
+        - name: ui-api
+          image: "{{ .Values.image.app.repository }}:{{ .Values.image.app.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.app.pullPolicy }}
+          command:
+            - python
+            - -m
+            - offtake.webapi
+          ports:
+            - name: http
+              containerPort: 8081
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+          env:
+            - name: OFFTAKE_PROJECT_DIR
+              value: /workspace/project
+            # Server-side proxy credential (add-machine-credentials D7):
+            # ui-api → Airflow over the cluster network — never a client
+            # credential, never accepted as API auth for external clients.
+            - name: AIRFLOW_BASE_URL
+              value: {{ .Values.airflow.internalBaseUrl | quote }}
+            {{- if or .Values.airflow.api.password .Values.airflow.api.existingSecret }}
+            - name: OFFTAKE_AIRFLOW_API_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.airflow.api.existingSecret | default (include "offtake.credentialsSecretName" .) }}
+                  key: {{ .Values.airflow.api.passwordKey }}
+            {{- end }}
+            - name: OFFTAKE_JOB_RETRIES
+              value: {{ .Values.airflow.jobRetries | quote }}
+            {{- include "offtake.env.s3" . | nindent 12 }}
+            # Local accounts: no shipped default (compose's dev-default
+            # verifier deliberately does not carry over) — empty = method not
+            # configured; OIDC below may be the only sign-in path.
+            {{- if or .Values.uiApi.auth.users .Values.uiApi.auth.existingSecret }}
+            - name: OFFTAKE_AUTH_USERS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.uiApi.auth.existingSecret | default (include "offtake.credentialsSecretName" .) }}
+                  key: {{ .Values.uiApi.auth.usersKey }}
+            {{- end }}
+            - name: OFFTAKE_USERS_FILE
+              value: {{ .Values.uiApi.usersFile | quote }}
+            - name: OFFTAKE_SESSION_TTL
+              value: {{ .Values.uiApi.sessionTtl | quote }}
+            - name: OFFTAKE_OIDC_ISSUER
+              value: {{ .Values.oidc.issuer | quote }}
+            - name: OFFTAKE_OIDC_CLIENT_ID
+              value: {{ .Values.oidc.clientId | quote }}
+            {{- if or .Values.oidc.clientSecret .Values.oidc.existingSecret }}
+            - name: OFFTAKE_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.oidc.existingSecret | default (include "offtake.credentialsSecretName" .) }}
+                  key: {{ .Values.oidc.clientSecretKey }}
+            {{- end }}
+            - name: OFFTAKE_OIDC_SCOPES
+              value: {{ .Values.oidc.scopes | quote }}
+            - name: OFFTAKE_OIDC_REDIRECT_URI
+              value: {{ .Values.oidc.redirectUri | quote }}
+            - name: OFFTAKE_BOOTSTRAP_ADMINS
+              value: {{ .Values.uiApi.bootstrapAdmins | quote }}
+            # Writable-state paths (compose mount destinations) — the pod's
+            # scratch dirs below; lost with the pod, never with the state
+            # services (see docs/kubernetes.md for the persistence boundary).
+            - name: OFFTAKE_ROLES_FILE
+              value: {{ .Values.uiApi.rolesFile | quote }}
+            - name: OFFTAKE_DEVICES_FILE
+              value: {{ .Values.uiApi.devicesFile | quote }}
+            - name: OFFTAKE_DBT_VERSION
+              value: {{ .Values.uiApi.dbtVersion | quote }}
+            - name: OFFTAKE_CREDENTIALS_FILE
+              value: {{ .Values.uiApi.credentialsFile | quote }}
+            - name: OFFTAKE_AUDIT_DB
+              value: {{ .Values.uiApi.auditDb | quote }}
+            - name: OFFTAKE_AUDIT_RETENTION_DAYS
+              value: {{ .Values.uiApi.auditRetentionDays | quote }}
+            {{- include "offtake.env.alerts" . | nindent 12 }}
+            - name: AIRFLOW__SMTP__SMTP_STARTTLS
+              value: {{ .Values.smtp.starttls | quote }}
+          resources:
+            {{- toYaml .Values.uiApi.resources | nindent 12 }}
+          volumeMounts:
+            - name: state
+              mountPath: /workspace/state
+            - name: credentials
+              mountPath: /var/lib/offtake
+            - name: audit
+              mountPath: /workspace/audit
+            - name: artifacts
+              mountPath: /workspace/artifacts
+      volumes:
+        - name: state
+          emptyDir: {}
+        - name: credentials
+          emptyDir: {}
+        - name: audit
+          emptyDir: {}
+        - name: artifacts
+          emptyDir: {}

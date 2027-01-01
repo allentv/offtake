@@ -42,6 +42,46 @@ steps:
     image: caddy:2-alpine
     commands:
       - caddy validate --config config/caddy/Caddyfile
+  # Helm chart tier-1 gate (add-k8s-deployment, design D7): no cluster —
+  # lint, render, double-render determinism, DAG-copy drift, kubeconform over
+  # the rendered manifests. Mirrors the compose-config/caddy-validate
+  # pattern; `helm` is deliberately not a dev-venv tool, so this lives in CI
+  # (local equivalents: docs/kubernetes.md).
+  chart:
+    image: alpine/helm:3.16.4
+    commands:
+      - apk add --no-cache curl
+      - helm lint charts/offtake
+      - helm lint charts/offtake -f charts/offtake/ci/fixture-values.yaml
+      # Both renders must succeed: defaults carry no credentials (the
+      # install-time guard skips offline renders by design) and the fixture
+      # values populate every credential group.
+      - helm template charts/offtake > /tmp/default.yaml
+      - helm template charts/offtake -f charts/offtake/ci/fixture-values.yaml > /tmp/fixture.yaml
+      # Deterministic rendering (spec): identical values → identical manifests.
+      - helm template charts/offtake -f charts/offtake/ci/fixture-values.yaml > /tmp/fixture-2.yaml
+      - diff /tmp/fixture.yaml /tmp/fixture-2.yaml
+      # The chart ships its own copy of the DAG source (files/dags/) — it
+      # must not drift from the compose-mounted dags/.
+      - diff dags/offtake_jobs.py charts/offtake/files/dags/offtake_jobs.py
+      # Schema-validate every rendered kind, strict mode — chart output and
+      # the out-of-band lab fixtures alike.
+      - curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz -C /usr/local/bin kubeconform
+      - kubeconform -strict -summary /tmp/default.yaml /tmp/fixture.yaml
+      - kubeconform -strict -summary deploy/fixtures/*.yaml
+      # Spec invariants lint/template do not catch: no PersistentVolumeClaim
+      # anywhere, no Secret in a credentials-free default render, and scale
+      # flows from values (exactly one workload picks up replicas: 3).
+      - '! grep -q PersistentVolumeClaim /tmp/default.yaml'
+      - '! grep -q PersistentVolumeClaim /tmp/fixture.yaml'
+      - '! grep -q "kind: Secret" /tmp/default.yaml'
+      - test "$(helm template charts/offtake --set uiApi.replicaCount=3 | grep -c '^  replicas: 3$')" = "1"
+      # Fixture values must agree with the fixture manifests they point at
+      # (both password fields are the one fixture Postgres user's password —
+      # drift here fails only at smoke time, so fail CI instead).
+      - test "$(grep -c 'POSTGRES_PASSWORD' deploy/fixtures/postgres.yaml)" = "1"
+      - test "$(grep -c 'value: fixture-metadata-password' deploy/fixtures/postgres.yaml)" = "1"
+      - test "$(grep -c 'password: fixture-metadata-password' charts/offtake/ci/fixture-values.yaml)" = "2"
 
   compose-build:
     image: docker:cli

@@ -1,0 +1,281 @@
+# Offtake chart values — the production configuration surface.
+#
+# Every knob docker-compose.yml exposes is here, plus the production surface:
+# required external connections, credentials as Secret references with NO
+# shipped defaults (install-time enforcement lives in
+# templates/config-guard.yaml), per-component scale and resources, and edge
+# exposure. docs/kubernetes.md carries the values ↔ compose env mapping.
+#
+# Values are strings where compose interpolates strings (ports, retries,
+# TTLs): they land verbatim in container env.
+
+nameOverride: ""
+fullnameOverride: ""
+
+imagePullSecrets: []
+
+image:
+  # Proxy — Dockerfile.proxy (Caddy + Caddyfile + built SPA + docs volume).
+  proxy:
+    repository: offtake/proxy
+    tag: "" # default → Chart.appVersion
+    pullPolicy: IfNotPresent
+  # App image — Dockerfile.app: the derived Airflow image (dbt-oss + offtake
+  # CLI) with the dbt project baked at /workspace/project (design D4). It
+  # carries project content for webserver, scheduler, ui-api and the runner
+  # Job; override with your own project image.
+  app:
+    repository: offtake/airflow-app
+    tag: "" # default → Chart.appVersion
+    pullPolicy: IfNotPresent
+
+# Pod-level securityContext for every workload that runs the app image: the
+# image's default uid applies (design D2 — compose's root user was a
+# bind-mount workaround, not a requirement); fsGroup makes pod-local scratch
+# (emptyDir) writable for that uid. The runner Job carries its own block so a
+# root-based image override stays settable.
+podSecurityContext:
+  fsGroup: 50000
+  fsGroupChangePolicy: OnRootMismatch
+
+# ---------------------------------------------------------------------------
+# Object store connection — required at install (spec: one install pointed at
+# operator-provided services; the chart provisions no state of its own).
+# ---------------------------------------------------------------------------
+s3:
+  # AWS_ENDPOINT_URL — S3 API endpoint, e.g. http://minio.storage.svc:9000
+  endpoint: ""
+  # OFFTAKE_ARTIFACTS_ROOT — must be s3://bucket[/prefix]; run state,
+  # snapshots and the D7 artifact layout resolve here (config-guard rejects a
+  # filesystem root: this deployment owns no shared volume).
+  artifactsRoot: ""
+  # Inline credentials render into the chart-managed Secret below; prefer
+  # existingSecret in production. No defaults ship — a missing credential
+  # fails install naming the value.
+  accessKeyId: ""
+  secretAccessKey: ""
+  existingSecret: ""
+  accessKeyKey: access-key-id
+  secretKeyKey: secret-access-key
+
+# ---------------------------------------------------------------------------
+# Warehouse contract for dbt-executing workloads (profiles.py /
+# warehouse-config): type + OFFTAKE_DB_*. "" or duckdb = pod-local file
+# (scratch under /workspace/warehouse); postgres = the operator's server
+# database. Passthrough reaches the webserver/scheduler (DAG tasks) and the
+# runner Job.
+# ---------------------------------------------------------------------------
+warehouse:
+  type: "" # OFFTAKE_WAREHOUSE_TYPE: duckdb | postgres (empty = duckdb default)
+  # OFFTAKE_DUCKDB_PATH — pod-local DuckDB file when type is duckdb (scratch;
+  # the directory is an emptyDir the chart mounts).
+  duckdbPath: /workspace/warehouse/offtake.duckdb
+  db:
+    host: "" # OFFTAKE_DB_HOST
+    port: "5432" # OFFTAKE_DB_PORT
+    name: "" # OFFTAKE_DB_NAME
+    user: "" # OFFTAKE_DB_USER
+    password: "" # OFFTAKE_DB_PASSWORD — credential → Secret reference
+    sslmode: "prefer" # OFFTAKE_DB_SSLMODE
+  # Password comes from this secret instead of the inline value above.
+  # (Key names differ per credential group: all inline groups share one
+  # chart-managed Secret, so their keys must not collide.)
+  existingSecret: ""
+  passwordKey: warehouse-password
+
+# ---------------------------------------------------------------------------
+# Airflow — webserver and scheduler as separate workloads over the same
+# external metadata database (required at install).
+# ---------------------------------------------------------------------------
+airflow:
+  # AIRFLOW__CORE__EXECUTOR — LocalExecutor is the shipped topology (design
+  # D9); KubernetesExecutor is a separate future capability, not a value flip.
+  executor: LocalExecutor
+  # AIRFLOW__CORE__LOAD_EXAMPLES — stock examples stay off (compose parity).
+  loadExamples: "false"
+  # AIRFLOW_BASE_URL — the server-to-server REST client base (ui-api and the
+  # airflow pods both call the API over the cluster network; fixed Service
+  # name `airflow` — see airflow-service.yaml).
+  internalBaseUrl: http://airflow:8080/airflow
+  # AIRFLOW__WEBSERVER__BASE_URL — browser-facing URL. Empty derives it from
+  # the Ingress host when enabled, else the compose default (port-forward).
+  baseUrl: ""
+  api:
+    # REST basic auth for the adapter/API (stock default is session-only) —
+    # keep session for the web UI, same as compose.
+    authBackends: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
+    # OFFTAKE_AIRFLOW_API_PASSWORD — password of the fixed `offtake` API user
+    # created at start (server-side only: ui-api → Airflow proxy credential).
+    # No shipped default (compose's default-credential pattern does not carry).
+    password: ""
+    existingSecret: ""
+    passwordKey: airflow-api-password
+  # Metadata database (postgresql+psycopg2, assembled at start from the
+  # pieces below + the password). Required: inline values, or an
+  # existingSecret whose key holds the DB password — the password only ever
+  # travels as a Secret reference, never inside a connection string in a
+  # workload manifest.
+  database:
+    host: ""
+    port: "5432"
+    name: ""
+    user: ""
+    password: "" # credential → Secret reference
+    existingSecret: ""
+    passwordKey: database-password
+  webserver:
+    replicaCount: 1
+    # Soft pod anti-affinity on webserver/ui-api (design D2): spread replicas
+    # when the scheduler can, never block scheduling.
+    antiAffinity: true
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+  scheduler:
+    # Deliberately NOT a value (design D2/D9): LocalExecutor executes tasks
+    # inside the scheduler — a second scheduler double-executes work. Scale
+    # the pod via resources below; scheduler HA is a future capability.
+    replicaCount: 1
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        cpu: "2"
+        memory: 2Gi
+  # OFFTAKE_JOB_RETRIES — DAG job retry count (airflow and ui-api share it).
+  jobRetries: "1"
+  # OFFTAKE_APPLY_POOL_SLOTS — offtake_prod_apply pool slots (1 = one prod
+  # write at a time).
+  applyPoolSlots: "1"
+
+# ---------------------------------------------------------------------------
+# Control-plane API (ui-api) — the /api/* backend behind the proxy.
+# ---------------------------------------------------------------------------
+uiApi:
+  replicaCount: 1
+  antiAffinity: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 192Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  # OFFTAKE_AUTH_USERS — local accounts as PBKDF2 verifier lines. No default
+  # ships (the compose dev-default verifier is deliberately not carried over);
+  # empty = no local accounts — configure users or OIDC before signing in.
+  auth:
+    users: ""
+    existingSecret: ""
+    usersKey: users
+  # OFFTAKE_BOOTSTRAP_ADMINS — seed as admin on first boot (a username, not a
+  # credential; compose default kept).
+  bootstrapAdmins: offtake
+  # OFFTAKE_USERS_FILE — empty = code default (auth.users is the shipped path).
+  usersFile: ""
+  sessionTtl: "86400" # OFFTAKE_SESSION_TTL
+  # Writable-state paths — the compose mount destinations, now pod-local
+  # scratch (roles/devices/credentials/audit survive restarts of neither the
+  # pod nor the node; see docs/kubernetes.md for what that means).
+  rolesFile: /workspace/state/roles.json
+  devicesFile: /workspace/state/devices.json
+  credentialsFile: /var/lib/offtake/credentials.json
+  auditDb: /workspace/audit/audit.db
+  auditRetentionDays: "" # OFFTAKE_AUDIT_RETENTION_DAYS — empty keeps events
+  dbtVersion: "2.0.15" # OFFTAKE_DBT_VERSION — must match the image's dbt-oss
+
+# OIDC sign-in (add-login D4): empty issuer = method not configured, so the
+# login screen offers only what is set.
+oidc:
+  issuer: ""
+  clientId: ""
+  clientSecret: "" # credential → Secret reference
+  scopes: ""
+  redirectUri: ""
+  existingSecret: ""
+  clientSecretKey: oidc-client-secret
+
+# SMTP (alerting) — shared by airflow (DAG alerts) and ui-api (test send).
+smtp:
+  host: ""
+  port: ""
+  user: ""
+  password: "" # credential → Secret reference
+  mailFrom: ""
+  starttls: "true" # compose passes STARTTLS to ui-api only — same placement
+  existingSecret: ""
+  passwordKey: smtp-password
+
+# Alert channels (offtake.alerts) — shared by airflow and ui-api.
+alerts:
+  slackWebhookUrl: "" # credential → Secret reference
+  alertEmail: ""
+  existingSecret: ""
+  webhookKey: webhook-url
+
+# ---------------------------------------------------------------------------
+# Proxy — single entrypoint: SPA + docs + /api/* + /airflow.
+# ---------------------------------------------------------------------------
+proxy:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  service:
+    # ClusterIP: port-forward locally; NodePort/LoadBalancer otherwise.
+    type: ClusterIP
+    port: 80
+    # Set when type is NodePort; empty = allocate.
+    nodePort: ""
+
+# Ingress (design D8) — optional edge in front of the proxy Service. TLS
+# references an operator-provided secret (the chart issues no certificates).
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # - host: offtake.example.com
+  #   paths:
+  #     - /
+  hosts: []
+  # - secretName: offtake-tls
+  #   hosts:
+  #     - offtake.example.com
+  tls: []
+
+# ---------------------------------------------------------------------------
+# Runner — render-then-create one-shot Job (design D6): absent unless enabled.
+#   helm template charts/offtake --set runner.enabled=true \
+#     --set runner.args="ci run --project /workspace/project --pr 42" \
+#     | kubectl create -f -
+# (Jobs are immutable: re-render and re-create for every invocation.)
+# ---------------------------------------------------------------------------
+runner:
+  enabled: false
+  # Arguments after `offtake` in the Job shell — required when enabled.
+  args: ""
+  # One-shot semantics: a failing dbt build must surface as a failed Job, not
+  # a retry loop.
+  backoffLimit: 0
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  # Its own block (design D2): verified against the image actually used —
+  # default matches the app image's uid; set fsGroup: 0 for a root-based
+  # image override.
+  podSecurityContext:
+    fsGroup: 50000
+    fsGroupChangePolicy: OnRootMismatch

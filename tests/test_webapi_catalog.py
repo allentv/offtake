@@ -149,6 +149,24 @@ def test_catalog_s3_falls_back_to_the_newest_non_prod_catalog(
     assert payload == {"who": "bob"}
 
 
+def test_catalog_s3_bare_bucket_root_serves_without_a_key_prefix(
+    store: Path, monkeypatch, fake_s3
+):
+    """A bare ``s3://store`` root (the documented compose/chart shape) has an
+    empty prefix: the listing prefix must not gain a leading slash, or no
+    key matches and a persisted catalog is never found."""
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store")
+    fake_s3.objects["proj/dev/catalog.json"] = (
+        json.dumps(CATALOG),
+        datetime(2026, 6, 1, tzinfo=UTC),
+    )
+
+    status, payload = _get()
+
+    assert status == 200
+    assert payload == CATALOG
+
+
 def test_catalog_s3_absent_is_404_envelope(store: Path, monkeypatch, fake_s3):
     _set_s3_root(monkeypatch)
 

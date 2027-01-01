@@ -1,0 +1,6 @@
+# Fixture namespace — applied first (kubectl processes a directory in
+# alphabetical order: namespace < object-store < postgres).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: offtake-fixtures

@@ -22,7 +22,7 @@ The engine itself is free and commoditized. Our product is the operational layer
 | D1 | **`dbt-oss` only** (Apache 2.0). Proprietary `dbt` distribution is never packaged, wrapped, or required. | Clean redistribution rights for a commercial product; PLA redistribution conditions (mandatory dbt platform login path, no network blocking) add permanent compliance surface. See dbt Licensing FAQ (2026-06-01 / 2026-09-15 revisions). Trademark/brand guidelines still apply. |
 | D2 | **Airflow is the default orchestrator**, invoked through an orchestrator abstraction so a Dagster adapter can be added later. | Airflow has the broadest existing adoption; self-hosters frequently already run it. |
 | D3 | **CI is pluggable.** The product exposes a CI-agnostic contract (CLI + webhooks); concrete CI integrations ship as thin adapters. | Customers arrive with GitHub Actions, GitLab CI, Buildkite, Jenkins, etc. |
-| D4 | **MVP runs entirely under docker compose** on a single host. | Fastest install story; proves the component graph before k8s/Helm work. |
+| D4 | **MVP runs entirely under docker compose** on a single host. | Fastest install story; proves the component graph before k8s/Helm work. The k8s/Helm packaging it de-risked has since landed as the **production deployment path** (`add-k8s-deployment` → [docs/kubernetes.md](docs/kubernetes.md)); compose stays the MVP/dev story. |
 | D5 | **MVP target warehouse = DuckDB.** | DuckDB is a GA adapter in dbt v2 ([supported data platforms](https://docs.getdbt.com/docs/supported-data-platforms)); zero external credentials; makes the demo and CI deterministic and free. |
 | D6 | **Postgres warehouse delivered, opt-in — no longer deferred** (past-MVP; `warehouse-config`). | `OFFTAKE_WAREHOUSE_TYPE=postgres` + `OFFTAKE_DB_*` select a server warehouse with no profile edits; DuckDB stays the default. Verified in `dbt-oss` 2.0.15: the Postgres adapter ships behind `DBT_ALLOW_EXPERIMENTAL_ADAPTERS` (both images set it) and needs system libpq (runner image installs it) — the pre-delivery premise that v2 lacked the adapter ([dbt-labs/dbt#13123](https://github.com/dbt-labs/dbt/issues/13123)) no longer holds. Live connection proof runs in the `add-k8s-deployment` smoke test; rendering is pinned by hermetic tests. |
 | D7 | Manifest **v12 artifacts are the integration currency** (state comparisons, docs, CI diffing). Artifacts are persisted per environment from day one. | v12 is shared across dbt 1.8+/2.x; artifact specs are Apache-licensed ([schemas.getdbt.com](https://github.com/dbt-labs/schemas.getdbt.com)). |
@@ -49,7 +49,11 @@ The engine itself is free and commoditized. Our product is the operational layer
 - ❌ Concrete GitHub Actions/GitLab/Buildkite integrations — only the CI contract + one reference invocation documented.
 - ❌ On-call paging integrations (PagerDuty) and Elementary.
 - ❌ Semantic Layer, dbt Mesh governance, hosted Explorer-grade UX.
-- ❌ k8s/Helm packaging, HA, remote execution, autoscaling.
+- ❌ HA, remote execution (KubernetesExecutor), autoscaling — the remaining
+  bundle after **k8s/Helm packaging was delivered**
+  (`add-k8s-deployment` → [docs/kubernetes.md](docs/kubernetes.md); stateless
+  components scale today, the scheduler stays a documented singleton —
+  design D9 records why remote execution is its own change, not a value flip).
 - ❌ Migration importers for dbt Cloud environments/jobs (post-MVP — but artifact continuity per D7 keeps the door open).
 - ❌ Web UI beyond what upstream components ship (Airflow UI + dbt docs site).
 - ❌ PR merge jobs and per-environment secret scoping — the remainder of the

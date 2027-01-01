@@ -1,0 +1,63 @@
+# CI + local-cluster fixture values (design D7).
+#
+# Used by the chart CI step (helm lint / template / kubeconform over a fully
+# populated render) and by the documented single-node smoke test — the
+# endpoints point at the out-of-band fixtures in deploy/fixtures/ (Postgres
+# serving BOTH the metadata DB and the `offtake` warehouse database, plus an
+# S3-compatible object store), applied to the same cluster first:
+#   kubectl apply -f deploy/fixtures/
+#
+# The credentials here are fixture values for test infrastructure — inline on
+# purpose: they exercise the values → Secret path (rendered manifests carry
+# Secret references; the values file is not deployed anywhere real).
+
+s3:
+  endpoint: http://object-store.offtake-fixtures.svc:9000
+  artifactsRoot: s3://offtake-artifacts
+  accessKeyId: offtake-fixture
+  secretAccessKey: fixture-s3-secret-key
+
+warehouse:
+  type: postgres
+  db:
+    host: postgres.offtake-fixtures.svc
+    port: "5432"
+    name: offtake
+    user: offtake
+    # One fixture Postgres user serves both databases — same password as
+    # airflow.database below (deploy/fixtures/postgres.yaml).
+    password: fixture-metadata-password
+
+airflow:
+  database:
+    host: postgres.offtake-fixtures.svc
+    port: "5432"
+    name: offtake_airflow
+    user: offtake
+    password: fixture-metadata-password
+  api:
+    password: fixture-airflow-api-password
+  # Port-forward smoke: keep browser-facing URLs on localhost (the Ingress
+  # below still exercises the rendered edge config).
+  baseUrl: http://localhost:8080/airflow
+
+uiApi:
+  auth:
+    # Dev-default account line (same verifier the compose stack ships) so the
+    # smoke test can sign in; fixture-only, never a chart default.
+    users: "offtake:pbkdf2_sha256$600000$6f666674616b652d6465762d64656661756c74$b89afa01f953bcea1154e20924025e06dd9eba06c98b10fab07eff550dba4cf9"
+
+# Render coverage for the Ingress path (spec: edge exposure with TLS). The
+# local cluster has no ingress controller by default; the smoke test reaches
+# the entrypoint through the proxy Service.
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: offtake.local
+      paths:
+        - /
+  tls:
+    - secretName: offtake-fixture-tls
+      hosts:
+        - offtake.local

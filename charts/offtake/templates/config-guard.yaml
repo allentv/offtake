@@ -1,0 +1,73 @@
+{{- /*
+Install-time configuration guard (spec k8s-deployment: "Install without
+required connection configuration SHALL fail with an actionable message
+naming what is missing").
+
+Why this shape: helm renders identically for `helm template`, `helm lint` and
+`helm install`, so `required` alone cannot fail an install while leaving
+offline renders inspectable (CI lints and templates with no credentials).
+`lookup` is the one call that distinguishes the two worlds: it returns live
+cluster data during a real install/upgrade and an empty map for template and
+lint. So the required-connection checks below run only against a live cluster
+— an install with a missing value fails naming it, while offline renders stay
+deterministic (the lookup is empty every time).
+
+Cluster-independent invariants (warehouse switch, artifacts root, ingress
+shape, runner args) validate on every render below.
+
+This file intentionally renders no manifest.
+*/ -}}
+{{- $onCluster := lookup "v1" "Namespace" "" "kube-system" -}}
+
+{{- if not (has .Values.warehouse.type (list "" "duckdb" "postgres")) -}}
+{{- fail (printf "warehouse.type=%q is unknown: expected \"duckdb\" or \"postgres\" (OFFTAKE_WAREHOUSE_TYPE)" .Values.warehouse.type) -}}
+{{- end -}}
+
+{{- if .Values.s3.artifactsRoot -}}
+{{- if not (hasPrefix "s3://" .Values.s3.artifactsRoot) -}}
+{{- fail (printf "s3.artifactsRoot=%q must be an s3:// bucket[/prefix] — this chart provisions no shared volume, so a filesystem root would silently lose state on restart" .Values.s3.artifactsRoot) -}}
+{{- end -}}
+{{- end -}}
+
+{{- if .Values.ingress.enabled -}}
+{{- if not .Values.ingress.hosts -}}
+{{- fail "ingress.enabled=true requires at least one entry in ingress.hosts" -}}
+{{- end -}}
+{{- end -}}
+
+{{- if and .Values.runner.enabled (not .Values.runner.args) -}}
+{{- fail "runner.enabled=true requires runner.args (e.g. \"ci run --project /workspace/project --pr 42\") — the Job is a one-shot invocation of the offtake CLI" -}}
+{{- end -}}
+
+{{- if $onCluster -}}
+{{/* Connection endpoints (non-secret, required). */}}
+{{- $ep := required "s3.endpoint is missing — the object-store S3 endpoint (values: s3.endpoint, e.g. http://minio.storage.svc:9000)" .Values.s3.endpoint -}}
+{{- $root := required "s3.artifactsRoot is missing — the artifact store root (values: s3.artifactsRoot, e.g. s3://offtake-artifacts)" .Values.s3.artifactsRoot -}}
+{{- if not .Values.s3.existingSecret -}}
+{{- $ak := required (printf "s3.accessKeyId is missing — object-store access key (values: s3.accessKeyId, or point s3.existingSecret at a secret with key '%s')" .Values.s3.accessKeyKey) .Values.s3.accessKeyId -}}
+{{- $sk := required (printf "s3.secretAccessKey is missing — object-store secret key (values: s3.secretAccessKey, or point s3.existingSecret at a secret with key '%s')" .Values.s3.secretKeyKey) .Values.s3.secretAccessKey -}}
+{{- end -}}
+
+ {{/* Airflow metadata database (existingSecret holds the DB password key). */}}
+{{- if not .Values.airflow.database.existingSecret -}}
+{{- $dbh := required "airflow.database.host is missing — metadata DB host (values: airflow.database.host)" .Values.airflow.database.host -}}
+{{- $dbn := required "airflow.database.name is missing — metadata DB name (values: airflow.database.name)" .Values.airflow.database.name -}}
+{{- $dbu := required "airflow.database.user is missing — metadata DB user (values: airflow.database.user)" .Values.airflow.database.user -}}
+{{- $dbp := required "airflow.database.password is missing — metadata DB password (values: airflow.database.password, or point airflow.database.existingSecret at a key)" .Values.airflow.database.password -}}
+{{- end -}}
+
+{{/* Fixed Airflow API user (server-side proxy credential; no shipped default). */}}
+{{- if not .Values.airflow.api.existingSecret -}}
+{{- $ap := required (printf "airflow.api.password is missing — password of the fixed offtake API user (values: airflow.api.password, or point airflow.api.existingSecret at a secret with key '%s')" .Values.airflow.api.passwordKey) .Values.airflow.api.password -}}
+{{- end -}}
+
+{{/* Server warehouse: only under OFFTAKE_WAREHOUSE_TYPE=postgres (profiles.py contract). */}}
+{{- if eq .Values.warehouse.type "postgres" -}}
+{{- if not .Values.warehouse.existingSecret -}}
+{{- $wh := required "warehouse.db.host is missing — required when warehouse.type=postgres (values: warehouse.db.host)" .Values.warehouse.db.host -}}
+{{- $wn := required "warehouse.db.name is missing — required when warehouse.type=postgres (values: warehouse.db.name)" .Values.warehouse.db.name -}}
+{{- $wu := required "warehouse.db.user is missing — required when warehouse.type=postgres (values: warehouse.db.user)" .Values.warehouse.db.user -}}
+{{- $wp := required (printf "warehouse.db.password is missing — required when warehouse.type=postgres (values: warehouse.db.password, or point warehouse.existingSecret at a secret with key '%s')" .Values.warehouse.passwordKey) .Values.warehouse.db.password -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

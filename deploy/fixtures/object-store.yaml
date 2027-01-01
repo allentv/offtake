@@ -1,0 +1,96 @@
+# S3-compatible object-store fixture (RustFS — the same image compose ships;
+# the chart only speaks the S3 API, so any implementation works). The bucket
+# is created by the ensure Job after the server is ready, equivalent to
+# compose's rustfs-init.
+#
+#   kubectl apply -f deploy/fixtures/
+#
+# Credentials match charts/offtake/ci/fixture-values.yaml (fixture-only).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: object-store
+  namespace: offtake-fixtures
+  labels:
+    app: object-store
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: object-store
+  template:
+    metadata:
+      labels:
+        app: object-store
+    spec:
+      containers:
+        - name: rustfs
+          image: rustfs/rustfs:latest
+          env:
+            - name: RUSTFS_ACCESS_KEY
+              value: offtake-fixture
+            - name: RUSTFS_SECRET_KEY
+              value: fixture-s3-secret-key
+            - name: RUSTFS_VOLUMES
+              value: /data
+          ports:
+            - containerPort: 9000
+          readinessProbe:
+            tcpSocket:
+              port: 9000
+            initialDelaySeconds: 3
+            periodSeconds: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: object-store
+  namespace: offtake-fixtures
+  labels:
+    app: object-store
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9000
+      targetPort: 9000
+  selector:
+    app: object-store
+---
+# Bucket bootstrap: `offtake artifacts ensure` (the compose rustfs-init
+# command) against the fixture store — idempotent, retried while the store
+# starts. Uses the chart's app image (same CLI).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: object-store-ensure
+  namespace: offtake-fixtures
+  labels:
+    app: object-store-ensure
+spec:
+  backoffLimit: 6
+  template:
+    metadata:
+      labels:
+        app: object-store-ensure
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: ensure
+          image: offtake/airflow-app:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["offtake", "artifacts", "ensure"]
+          env:
+            - name: AWS_ENDPOINT_URL
+              value: http://object-store.offtake-fixtures.svc:9000
+            - name: AWS_ACCESS_KEY_ID
+              value: offtake-fixture
+            - name: AWS_SECRET_ACCESS_KEY
+              value: fixture-s3-secret-key
+            - name: OFFTAKE_ARTIFACTS_ROOT
+              value: s3://offtake-artifacts

@@ -1,0 +1,87 @@
+{{- /*
+One-shot runner Job (design D6): rendered only when runner.enabled — this
+file is never part of a plain install. The documented invocation is
+render-then-create, because Jobs are immutable:
+
+  helm template charts/offtake --set runner.enabled=true \
+    --set runner.args="ci run --project /workspace/project --pr 42" \
+    | kubectl create -f -
+
+generateName (not a fixed name) lets a pipeline re-invoke without deleting a
+previous Job first. The image is the app image: project content, the offtake
+CLI and dbt ship there (design D4) — one image, one contract.
+*/ -}}
+{{- if .Values.runner.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: {{ include "offtake.fullname" . }}-runner-
+  labels:
+    {{- include "offtake.labels" . | nindent 4 }}
+    app.kubernetes.io/component: runner
+spec:
+  backoffLimit: {{ .Values.runner.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        {{- include "offtake.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: runner
+    spec:
+      restartPolicy: Never
+      {{- include "offtake.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- toYaml .Values.runner.podSecurityContext | nindent 8 }}
+      containers:
+        - name: runner
+          image: "{{ .Values.image.app.repository }}:{{ .Values.image.app.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.app.pullPolicy }}
+          command:
+            - bash
+            - -c
+            - |
+              # Shell-interpreted on purpose: the documented invocation
+              # composes the CI contract with its publish step —
+              #   ci run … && offtake artifacts push …
+              # (push stays a publish-time concern: cli_ci.py keeps it out
+              # of `ci run`, the way the DAG does it after its tasks). A
+              # failed first command short-circuits the push and its exit
+              # code fails the Job (backoffLimit: 0 — no retry loop).
+              offtake {{ .Values.runner.args }}
+          securityContext:
+            allowPrivilegeEscalation: false
+          env:
+            {{- include "offtake.env.s3" . | nindent 12 }}
+            {{- include "offtake.env.warehouse" . | nindent 12 }}
+            # The baked project is the default for every offtake invocation in
+            # the Job — `artifacts push` resolves target/ from it when no
+            # --project is passed (compose's runner carries it on each flag;
+            # ui-api carries it as env).
+            - name: OFFTAKE_PROJECT_DIR
+              value: /workspace/project
+            - name: OFFTAKE_DUCKDB_PATH
+              value: {{ .Values.warehouse.duckdbPath | quote }}
+            # Stack-held dbt profiles (compose parity): the worker passes
+            # --profiles-dir here so an uploaded project's profiles.yml never
+            # authenticates to the warehouse.
+            - name: OFFTAKE_PROFILES_DIR
+              value: /workspace/project
+            # Per-run workspaces: pod-local and ephemeral by design (D1).
+            - name: OFFTAKE_CI_WORKSPACE_ROOT
+              value: /workspace/ci-workspaces
+          resources:
+            {{- toYaml .Values.runner.resources | nindent 12 }}
+          volumeMounts:
+            - name: ci-workspaces
+              mountPath: /workspace/ci-workspaces
+            - name: artifacts
+              mountPath: /workspace/artifacts
+            - name: warehouse
+              mountPath: /workspace/warehouse
+      volumes:
+        - name: ci-workspaces
+          emptyDir: {}
+        - name: artifacts
+          emptyDir: {}
+        - name: warehouse
+          emptyDir: {}
+{{- end }}

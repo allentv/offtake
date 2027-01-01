@@ -1,0 +1,39 @@
+{{- /*
+Optional edge (design D8): an Ingress to the proxy Service — the same
+application entrypoint, one host. TLS references an operator-provided secret;
+the chart issues no certificates.
+*/ -}}
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "offtake.fullname" . }}
+  labels:
+    {{- include "offtake.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "offtake.fullname" $ }}-proxy
+                port:
+                  number: {{ $.Values.proxy.service.port }}
+    {{- end }}
+{{- end }}

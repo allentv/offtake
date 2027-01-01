@@ -1,0 +1,94 @@
+{{- /*
+Scheduler singleton (design D2/D9): replicas is fixed at 1, deliberately not
+a value — LocalExecutor executes DAG tasks inside the scheduler process, so a
+second scheduler would double-execute work. Scale this pod via its resources
+value; scheduler HA / KubernetesExecutor are separate future capabilities.
+The bootstrap below is the same idempotent start command as the webserver.
+*/}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "offtake.fullname" . }}-scheduler
+  labels:
+    {{- include "offtake.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scheduler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "offtake.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: scheduler
+  template:
+    metadata:
+      labels:
+        {{- include "offtake.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: scheduler
+      annotations:
+        # subPath mounts do not update live — roll the pod when the DAG copy
+        # changes (design D4: dags/ ships as a ConfigMap).
+        checksum/dags: {{ .Files.Get "files/dags/offtake_jobs.py" | sha256sum }}
+    spec:
+      {{- include "offtake.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: scheduler
+          image: "{{ .Values.image.app.repository }}:{{ .Values.image.app.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.app.pullPolicy }}
+          command:
+            - bash
+            - -c
+            - |
+              set -euo pipefail
+              # Same bootstrap as the webserver (idempotent re-runs, design D2).
+              export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@${AIRFLOW_DB_HOST}:${AIRFLOW_DB_PORT}/${AIRFLOW_DB_NAME}"
+              airflow db migrate
+              airflow users create --username offtake --password "$OFFTAKE_AIRFLOW_API_PASSWORD" --role Admin --email offtake@example.com --firstname Offtake --lastname Api || true
+              airflow users list | grep -qw offtake
+              exec airflow scheduler
+          readinessProbe:
+            exec:
+              # `airflow jobs check` queries the job table, and the metadata
+              # URL is assembled at runtime from pieces + the Secret-held
+              # password (never a manifest literal) — the probe shell does
+              # not inherit the start command's export, so rebuild it here.
+              command:
+                - bash
+                - -c
+                - |
+                  export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@${AIRFLOW_DB_HOST}:${AIRFLOW_DB_PORT}/${AIRFLOW_DB_NAME}"
+                  exec airflow jobs check --job-type SchedulerJob
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 15
+            failureThreshold: 4
+          securityContext:
+            allowPrivilegeEscalation: false
+          env:
+            {{- include "offtake.airflowEnv" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.airflow.scheduler.resources | nindent 12 }}
+          volumeMounts:
+            # subPath file mount — see webserver-deployment.yaml: a ConfigMap
+            # volume's ..data symlink cycle trips airflow's DAG-directory
+            # loop detector.
+            - name: dags
+              mountPath: /opt/airflow/dags/offtake_jobs.py
+              subPath: offtake_jobs.py
+              readOnly: true
+            - name: logs
+              mountPath: /opt/airflow/logs
+            - name: artifacts
+              mountPath: /workspace/artifacts
+            - name: warehouse
+              mountPath: /workspace/warehouse
+      volumes:
+        - name: dags
+          configMap:
+            name: {{ include "offtake.fullname" . }}-dags
+        - name: logs
+          emptyDir: {}
+        - name: artifacts
+          emptyDir: {}
+        - name: warehouse
+          emptyDir: {}

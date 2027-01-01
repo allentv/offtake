@@ -1,0 +1,14 @@
+# Offtake proxy image (add-k8s-deployment, design D3): a small derived image
+# so the Helm deployment carries exactly what compose bind-mounts — Caddyfile,
+# built SPA, docs — without ConfigMaps (`web/dist` crowds the 1MiB ConfigMap
+# limit). Compose keeps its bind mounts; both paths consume the same repo
+# files, so the Caddyfile's hostnames (`ui-api:8081`, `airflow:8080`) match
+# the chart's fixed Service names.
+#
+# Build (after `pnpm build` in web/ so web/dist exists):
+#   docker build -f Dockerfile.proxy -t offtake/proxy:0.1.0 .
+FROM caddy:2-alpine
+
+COPY config/caddy/Caddyfile /etc/caddy/Caddyfile
+COPY volumes/docs /srv/docs
+COPY web/dist /srv/dist

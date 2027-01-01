@@ -1,0 +1,24 @@
+Offtake {{ .Chart.Version }} installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+Single entrypoint (proxy Service):
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+  {{ ternary "https" "http" (gt (len $.Values.ingress.tls) 0) }}://{{ .host }}  (UI, /api/*, /docs, /airflow)
+{{- end }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "offtake.fullname" . }}-proxy 8080:80
+  → http://localhost:8080  (UI, /api/health, /docs, /airflow)
+{{- end }}
+
+ Runner (render-then-create; Jobs are immutable, re-render per invocation).
+ The release name keeps the Job's Secret references pointed at this release,
+ --show-only renders the Job instead of re-creating the stack:
+
+  helm template {{ .Release.Name }} charts/offtake \
+    --set runner.enabled=true \
+    --set runner.args="ci run --project /workspace/project --pr 42 --skip-lint && offtake artifacts push --env dev" \
+    --show-only templates/runner-job.yaml \
+    | kubectl -n {{ .Release.Namespace }} create -f -
+
+docs/kubernetes.md: values ↔ compose mapping, Ingress/TLS, scaling notes,
+and the persistence boundary (external services are yours to back up).

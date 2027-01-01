@@ -187,7 +187,11 @@ def _find_catalog(root: str, project: str) -> Path | str | None:
     """
     if artifacts.is_s3_uri(root):
         bucket, prefix = artifacts.s3_split(root)
-        base_prefix = f"{prefix.rstrip('/')}/{project}/"
+        # Empty-prefix guard, same as every other key join (artifacts,
+        # lineage, snapshot): a bare ``s3://bucket`` root — the shape both
+        # compose and the chart document — otherwise lists ``/project/`` and
+        # matches nothing (keys carry no leading slash).
+        base_prefix = f"{prefix.rstrip('/')}/{project}/" if prefix else f"{project}/"
         contents, _ = artifacts.list_objects(f"s3://{bucket}/{base_prefix}")
         # Depth parity with the filesystem glob ``<root>/<project>/<env>/catalog.json``.
         candidates = [

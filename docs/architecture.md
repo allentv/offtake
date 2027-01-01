@@ -6,6 +6,14 @@ This document describes the components, the three data flows, and the
 extension contracts. Scope decisions and rationale live in
 [MVP-SCOPE.md](../MVP-SCOPE.md).
 
+**Packaging:** compose is the MVP/dev path above; the production path is the
+Helm chart (`charts/offtake/`) — the same component graph deployed
+statelessly behind one entrypoint, with Postgres/object store/warehouse as
+operator-provided services, credentials as secrets, and no
+PersistentVolumeClaims ([kubernetes.md](kubernetes.md)). The chart's values
+map 1:1 onto the env contract in the table below, so both paths stay thin
+over one contract.
+
 ## Components
 
 ```mermaid
