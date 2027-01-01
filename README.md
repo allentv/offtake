@@ -103,7 +103,7 @@ examples/sample_project/  working dbt project + offtake.jobs.yml
 pipelines/reference-ci.sh CI-agnostic reference pipeline
 .githooks/             pre-commit hook — runs lint + tests + type check before each commit
 .woodpecker.yml         Woodpecker CI: lint + tests + type check + compose/Caddy validation + image build
-mkdocs.yml             docs site (MkDocs + Material): `uv run mkdocs serve`, built by .github/workflows/docs.yml
+docs/www/              docs site (VitePress): `mise run docs`, built by .github/workflows/docs.yml
 docs/                   install · architecture · alerting · authentication · job-spec · ui
 openspec/               spec-driven change workflow (specs + changes)
 .agents/skills/         AgentSkills for AI coding agents (incl. OpenSpec workflows)

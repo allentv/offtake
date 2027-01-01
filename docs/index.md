@@ -6,12 +6,13 @@ Keep your dbt project, artifacts, and data inside your own infrastructure —
 Airflow-orchestrated dbt jobs, a pluggable CI contract, generated docs and
 lineage, and persisted state artifacts, packaged as a single `docker compose up`.
 
-!!! info "Pre-alpha"
-    Contracts and interfaces are defined and **M0 is validated**; M1–M4 are
-    implemented but have not been accepted end to end. Do not use in
-    production. Milestones and scope live in
-    [MVP-SCOPE.md](https://github.com/allentv/offtake/blob/main/MVP-SCOPE.md)
-    on GitHub.
+::: info Pre-alpha
+Contracts and interfaces are defined and **M0 is validated**; M1–M4 are
+implemented but have not been accepted end to end. Do not use in
+production. Milestones and scope live in
+[MVP-SCOPE.md](https://github.com/allentv/offtake/blob/main/MVP-SCOPE.md)
+on GitHub.
+:::
 
 ## Where to start
 

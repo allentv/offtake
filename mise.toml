@@ -16,10 +16,16 @@ run = "uv sync --group dev && git config core.hooksPath .githooks"
 description = "Full local gate: lint + tests + static types"
 run = "uv run ruff check && uv run pytest -q && uv run pyrefly check"
 
+[tasks.docs-install]
+description = "Install the docs-site Node deps (VitePress project in docs/www)"
+run = "pnpm -C docs/www install"
+
 [tasks.docs]
 description = "Serve the docs site locally with live reload"
-run = "uv run mkdocs serve"
+depends = ["docs-install"]
+run = "pnpm -C docs/www dev"
 
 [tasks.docs-build]
-description = "Build the static docs site into site/ (strict — the CI docs gate)"
-run = "uv run mkdocs build --strict"
+description = "Build the static docs site (the CI docs gate)"
+depends = ["docs-install"]
+run = "pnpm -C docs/www build"

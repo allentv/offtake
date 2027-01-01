@@ -1,8 +1,8 @@
-# Docs site build + GitHub Pages deploy for Offtake (mkdocs-material).
+# Docs site build + GitHub Pages deploy (VitePress project in docs/www).
 #
 # The strict build is the docs gate: it runs on every PR and push, failing on
-# broken links or pages missing from the nav. Pushes to main are published to
-# GitHub Pages (source: GitHub Actions — enable once in repo settings).
+# dead links. Pushes to main are published to GitHub Pages (source:
+# GitHub Actions — enable once in repo settings).
 
 name: docs
 
@@ -26,18 +26,26 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs/www
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
-      - run: uv sync --group dev
-      - run: uv run mkdocs build --strict
+      # Node major must match docs/www/package.json engines (node 26, pnpm 12),
+      # same majors as mise.toml / the Woodpecker web step.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm install -g pnpm@12
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       # Publishing steps only on non-PR events; PRs run the build as their gate.
       - uses: actions/configure-pages@v6
         if: github.event_name != 'pull_request'
       - uses: actions/upload-pages-artifact@v5
         if: github.event_name != 'pull_request'
         with:
-          path: site
+          path: docs/www/.vitepress/dist
 
   deploy:
     if: github.event_name != 'pull_request'

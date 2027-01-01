@@ -1,0 +1,4 @@
+# pnpm settings for the docs/www project — pnpm 11+ reads build-script
+# approvals from pnpm-workspace.yaml (`allowBuilds`), not package.json.
+allowBuilds:
+  esbuild: true
