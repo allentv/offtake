@@ -90,8 +90,9 @@ Every stack-backed CLI call resolves its endpoint (table below); a
 over the socket, and the proxy copies it upstream unchanged. Affected:
 `offtake dev login`, `offtake doctor`, `offtake ci run` / `ci build` (the
 topology probe, delegated execution, `--via api` state fetch),
-`offtake ci report --run`, `offtake artifacts push --via api`, and
-`offtake artifacts seed-state --via api`.
+`offtake ci report --run`, `offtake artifacts push --via api`,
+`offtake artifacts seed-state --via api`, and `offtake develop compile` /
+`develop preview` ([develop.md](develop.md)).
 
 The proxy is a transport, not an identity: it signs nothing and holds no
 credentials. Signatures are made by the CLI and verified by the stack,
@@ -101,10 +102,10 @@ end to end (below).
 
 | Tier | Source | Notes |
 |---|---|---|
-| 1 | `--endpoint` flag | wins outright on the subcommands that take it (`ci run`, `ci build`, `ci report`, `artifacts push`, `artifacts seed-state`, `dev login`, `doctor`) |
+| 1 | `--endpoint` flag | wins outright on the subcommands that take it (`ci run`, `ci build`, `ci report`, `artifacts push`, `artifacts seed-state`, `dev login`, `doctor`, `develop compile`, `develop preview`) |
 | 2 | `OFFTAKE_ENDPOINT` env | no flag given |
 | 3 | a running `offtake dev up` | flag and env unset, and a connect to `<dev state dir>/proxy.sock` (itself `OFFTAKE_DEV_STATE_DIR`, default `~/.local/state/offtake/dev`, or the `OFFTAKE_PROXY_SOCKET` override) succeeds → endpoint becomes `unix://<percent-encoded socket path>` |
-| 4 | none | the subcommand behaves exactly as local-only — no behavior or exit code changes |
+| 4 | none | the subcommand behaves exactly as local-only — no behavior or exit code changes (the `develop` subcommands are the exception: with no endpoint they report the configuration problem on stderr and exit 2 — [develop.md](develop.md)) |
 
 Two rules sit beside the table:
 

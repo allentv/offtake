@@ -54,6 +54,12 @@ The engine itself is free and commoditized. Our product is the operational layer
   (`add-k8s-deployment` → [docs/kubernetes.md](docs/kubernetes.md); stateless
   components scale today, the scheduler stays a documented singleton —
   design D9 records why remote execution is its own change, not a value flip).
+- ❌ Remote dbt execution outside the bounded develop loop —
+  `POST /api/develop/compile|preview|freshness` is the sole ratified
+  exception (one manifest-allowlisted node per request, `limit` ≤ 1000,
+  1 MiB response cap, 60/120/120 s timeouts, one execution per identity —
+  [docs/develop.md](docs/develop.md)); full builds, runs, and arbitrary
+  commands over the API remain non-goals.
 - ❌ Migration importers for dbt Cloud environments/jobs (post-MVP — but artifact continuity per D7 keeps the door open).
 - ❌ Web UI beyond what upstream components ship (Airflow UI + dbt docs site).
 - ❌ PR merge jobs and per-environment secret scoping — the remainder of the

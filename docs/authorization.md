@@ -13,7 +13,7 @@ identity. Single-tenant: no tenant scoping exists anywhere.
 | Role | Permissions |
 |---|---|
 | `viewer` | `read` — every read endpoint (jobs, runs, lineage, catalog, freshness, artifacts) |
-| `developer` | viewer + `run-dev` — trigger/rerun non-apply runs, develop previews |
+| `developer` | viewer + `run-dev` — trigger/rerun non-apply runs, [develop previews](develop.md) |
 | `admin` | developer + `prod-apply`, `credentials`, `settings`, `event-ingress`, `roles` |
 
 Roles are cumulative (`admin` ⊇ `developer` ⊇ `viewer`), so a subject holds
@@ -97,7 +97,7 @@ job spec's `apply` flag refines it to `prod-apply` before any orchestrator
 call). Once `add-prod-apply-approval` lands, every endpoint it adds on that
 path demands admin as well — this change pins only the role, not the
 request/approve workflow. The develop-preview routes
-(`POST /api/develop/*`, `add-develop-preview`) map to `run-dev`;
+(`POST /api/develop/*` — [develop.md](develop.md)) map to `run-dev`;
 credential issue/revoke to `credentials`, settings to `settings`, and CI
 event-ingress management to `event-ingress` — all admin-held.
 

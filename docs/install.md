@@ -133,6 +133,7 @@ pipelines/reference-ci.sh
 | `AIRFLOW_BASE_URL` | `http://localhost:8080/airflow` | Airflow REST API base URL used by the orchestrator adapter |
 | `OFFTAKE_DBT_VERSION` | `2.0.15` (compose) | dbt version pin served by `GET /api/version` — what `offtake doctor` compares local dbt against (runner/airflow images pin `dbt-oss==2.0.15`) |
 | `OFFTAKE_ENDPOINT` | — | stack endpoint for stack-backed subcommands: `--endpoint` > this > a running `offtake dev up` proxy > none ([dev-proxy.md](dev-proxy.md)) |
+| `OFFTAKE_DEVELOP_SLOTS` | `2` | concurrent develop-loop executions across all identities — same-identity requests always serialize, whatever this is ([develop.md](develop.md)) |
 | `OFFTAKE_UPSTREAM` | `http://localhost:8080` | upstream base URL the `offtake dev up` proxy forwards to |
 | `OFFTAKE_PROXY_SOCKET` | `<dev state dir>/proxy.sock` | proxy socket location — an absolute path wins, relative values are ignored ([dev-proxy.md](dev-proxy.md)) |
 | `OFFTAKE_DEV_STATE_DIR` | `~/.local/state/offtake/dev` | local device state (0700): keypair `device.json` + `identity.json` — identity only, never tokens or roles ([dev-proxy.md](dev-proxy.md)) |

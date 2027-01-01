@@ -307,6 +307,7 @@ the server runs against the same bytes it writes.
 | `OFFTAKE_DEV_PATH` / `OFFTAKE_DEV_SCHEMA` | — | derived from `OFFTAKE_DEV_USER` by the CLI before dbt runs; read by the sample `profiles.yml` (`env_var` chain) |
 | `OFFTAKE_JOB_RETRIES` | `1` | DAG task retries (alert fires on the final attempt only) |
 | `OFFTAKE_APPLY_POOL_SLOTS` | `1` | slots for the `offtake_prod_apply` pool (compose sets it on the `airflow` service; `1` = one prod write at a time) |
+| `OFFTAKE_DEVELOP_SLOTS` | `2` | concurrent develop-loop executions across all identities in `ui-api` — same-identity requests always serialize regardless of this value ([develop.md](develop.md)) |
 | `OFFTAKE_SLACK_WEBHOOK_URL` | — | Slack alert webhook — [alerting.md](alerting.md); also read by `ui-api` for channel status and test sends |
 | `OFFTAKE_ALERT_EMAIL` | — | alert email recipient (Airflow native SMTP; `ui-api` also uses it as the test send's recipient) |
 | `AIRFLOW__SMTP__SMTP_HOST` / `AIRFLOW__SMTP__SMTP_PORT` / `AIRFLOW__SMTP__SMTP_USER` / `AIRFLOW__SMTP__SMTP_PASSWORD` / `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | Airflow's native SMTP, used for alert email and by `ui-api`'s notification test send |
