@@ -40,6 +40,14 @@ export default withMermaid({
   // resolve them. Everything else stays dead-link-checked.
   ignoreDeadLinks: [/^https?:\/\/(localhost|127\.0\.0\.1)/],
   vite: {
+    // VitePress derives its vite root from srcDir ("..") — moving it would
+    // unhook .md page-module resolution — so the dep optimizer's include
+    // entries also resolve from docs/, where no node_modules exists.
+    // Pre-bundle mermaid's whole import graph (fastdom, dagre, d3, …:
+    // CJS/UMD transitive deps that crash the client when served raw) by
+    // aliasing its bare name to this project's copy below. withMermaid
+    // appends its own include entries to this array.
+    optimizeDeps: { include: ["mermaid"] },
     publicDir: "www/public",
     resolve: {
       // docs/*.md live outside the project root (srcDir: ".."), so Vite's
@@ -47,9 +55,33 @@ export default withMermaid({
       // docs/www/node_modules — alias Vue (client + vue/server-renderer in
       // the SSR build) to the copy installed here. All other page imports
       // are vitepress virtual modules or absolute paths.
-      alias: {
-        vue: fileURLToPath(new URL("../node_modules/vue", import.meta.url)),
-      },
+      alias: [
+        { find: "vue", replacement: fileURLToPath(new URL("../node_modules/vue", import.meta.url)) },
+        // dayjs "main" is a UMD bundle with no ESM entry, and the dep
+        // optimizer's include entries resolve from the vite root (srcDir
+        // ".."), where dayjs is not installed — dev serves dayjs.min.js
+        // raw and the client dies on the default import. Exact-match bare
+        // `dayjs` (regex, so the plugin's dayjs/plugin/* aliases still
+        // apply) to the real ESM build, which resolves against the copy
+        // in docs/www/node_modules.
+        { find: /^dayjs$/, replacement: fileURLToPath(new URL("../node_modules/dayjs/esm/index.js", import.meta.url)) },
+        // sanitize-url ships CJS only and hits the same include-resolution
+        // gap; alias it so the optimizer pre-bundles (CJS → ESM) instead
+        // of serving dist/index.js raw. Exact-match to avoid pinching the
+        // mindmap plugin's own instance.
+        {
+          find: /^@braintree\/sanitize-url$/,
+          replacement: fileURLToPath(new URL("../node_modules/@braintree/sanitize-url/dist/index.js", import.meta.url)),
+        },
+        // withMermaid also pre-bundles cytoscape layouts for mermaid's
+        // diagram types; resolve those includes from this project too.
+        { find: /^mermaid$/, replacement: fileURLToPath(new URL("../node_modules/mermaid", import.meta.url)) },
+        { find: /^cytoscape$/, replacement: fileURLToPath(new URL("../node_modules/cytoscape", import.meta.url)) },
+        {
+          find: /^cytoscape-cose-bilkent$/,
+          replacement: fileURLToPath(new URL("../node_modules/cytoscape-cose-bilkent", import.meta.url)),
+        },
+      ],
     },
   },
   themeConfig: {

@@ -1,4 +1,8 @@
-# pnpm settings for the docs/www project — pnpm 11+ reads build-script
-# approvals from pnpm-workspace.yaml (`allowBuilds`), not package.json.
+# pnpm 12 reads overrides from this file, not package.json.
+# No vite override is needed: vitepress@2.0.0-alpha.21 ships vite ^8.3.4,
+# outside the vulnerable ranges (GHSA-p4f5-76q4-ffq7 critical RCE
+# < 6.4.6; the launch-editor chain <= 6.4.3).
+
+# esbuild ships a postinstall check; pnpm 12 blocks it without an allowlist.
 allowBuilds:
   esbuild: true
