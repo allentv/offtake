@@ -21,6 +21,15 @@ The system SHALL reject an invalid job spec before changing any orchestrator sta
 - **WHEN** a well-formed job spec is validated for deployment
 - **THEN** validation succeeds with no errors
 
+#### Scenario: Every violation is reported together
+
+- **GIVEN** a job spec that breaks more than one validation rule across
+  different jobs
+- **WHEN** the spec is validated for deployment
+- **THEN** validation reports every violation, ordered by the field path
+  that produced each one
+- AND each reported problem names its own offending field path
+
 ### Requirement: Deploying job specs is idempotent
 
 The system SHALL make the orchestrator's schedules match the deployed job specs, and repeated or incremental deployments SHALL NOT create duplicate schedules.
@@ -136,9 +145,29 @@ writes, no orchestrator changes.
 - **GIVEN** a submitted YAML string that is well-formed but breaks a
   validation rule (for example a job targeting `prod` without `apply: true`)
 - **WHEN** it is posted to `POST /api/jobs/validate`
-- **THEN** the response is 400 with error code `invalid_job_spec`, a message
-  naming the problem, and the path of the offending field (for example
+- **THEN** the response is 400 with error code `invalid_job_spec` with a
+  message naming one of the problems and its field path (for example
   `jobs[0].target`)
+- AND the envelope carries every problem found as an ordered list whose
+  entries each give a human-readable message and the path of the offending
+  field
+
+#### Scenario: Several violations are reported in one response
+
+- **GIVEN** a submitted YAML string that is well-formed but breaks several
+  validation rules across different jobs (for example one job targeting
+  `prod` without `apply: true` and another with an unknown key)
+- **WHEN** it is posted to `POST /api/jobs/validate`
+- **THEN** the response is 400 with error code `invalid_job_spec`
+- AND the problem list contains every violation, ordered by field path
+  (for example `jobs[0].target` then `jobs[1]`)
+
+#### Scenario: Single violation still identifies its field
+
+- **GIVEN** a submitted YAML string that breaks exactly one validation rule
+- **WHEN** it is posted to `POST /api/jobs/validate`
+- **THEN** the response is 400 with error code `invalid_job_spec` and a
+  problem list of exactly one entry naming that field
 
 #### Scenario: Malformed YAML reports its position
 
@@ -179,11 +208,18 @@ configuration errors). YAML syntax failures SHALL additionally carry the
 - **THEN** the process exits with code 2 and prints the human-readable
   message naming the offending job or field
 
-#### Scenario: Fail-fast reporting is preserved
+#### Scenario: All violations are reported, not only the first
 
 - **WHEN** a job spec violates more than one validation rule
-- **THEN** validation reports only the first violation in field order,
-  exactly as deploy-time validation does today
+- **THEN** validation reports every violation in field order, each with its
+  own message and field path — matching what deploy-time validation reports
+
+#### Scenario: Fail-fast reporting is preserved
+
+- **WHEN** a job spec is not a mapping, declares an unsupported `version`,
+  or has an absent or non-list `jobs` key
+- **THEN** validation reports only that structural error and stops, because
+  no per-job problems can be evaluated
 
 #### Scenario: YAML syntax errors include position
 
