@@ -170,9 +170,11 @@ already owns this screen.
   `/api/metrics` series could notify twice for one condition. Built-in
   delivery is the default path that works with zero extra infrastructure;
   the grafana sibling owns scrape/dashboards and does not claim delivery.
-  Mitigation: docs note that Alertmanager routing should *replace*, not
-  complement, built-in delivery for a given signal. Surface this to that
-  change at apply time — its artifacts are owned by it, not this change.
+  Mitigation (reconciled): the grafana sibling now pins the *replace, not
+  complement* rule in its own artifacts — design D7, the docs-requirement
+  scenario "Routing guidance prevents double-notify", and its
+  `docs/grafana.md` task — so applying either change ships the
+  de-duplication guidance without a deferred follow-up.
 - [**Dependency on `add-control-plane-observability`**] → The evaluator
   reads that change's metric names, gauges, and readiness cache; if its
   implementation diverges from its spec, delivery breaks with it. Stated
@@ -188,11 +190,13 @@ already owns this screen.
   once per replica. Defer: a single-elected evaluator or an env kill-switch
   (`OFFTAKE_ALERTS_ENABLED`, default on) is enough for now; coordinate with
   the HA change at apply time.
-- [**Overlap with `add-notification-history-muting`**] → Its history
-  records job/run/test notifications; whether control-plane alert sends
-  appear in that history is its contract to extend (it scopes itself to
-  run-originated notifications). Muting control-plane alerts is out of
-  scope in both changes — noted so neither silently claims it.
+- [**Overlap with `add-notification-history-muting`**] → Reconciled: its
+  history records run-originated and test notifications only (its delta's
+  opening sentence now says so); control-plane alert sends stay out — send
+  failures are logged as warnings per this change's own requirement, and
+  FIRED/recovery state lives in its evaluator. Reusing the record shape
+  later is muting's contract to extend, not an open overlap. Muting
+  control-plane alerts is out of scope in both changes.
 - [No repeating reminders while FIRED] → A long outage pages once and goes
   quiet until recovery. Accepted: repeats without a retention concept
   re-create the spam the window exists to prevent; history (sibling) will

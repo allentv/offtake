@@ -17,12 +17,16 @@ implements.
 
 Two constraints shape the approach:
 
-1. **`add-durable-control-plane-state` lands first.** After it, one root
-   (`$OFFTAKE_ARTIFACTS_ROOT`, filesystem or `s3://`) holds *all*
-   control-plane operational state under `control-plane/` and `approvals/`
-   (its D1), audit is one object per event with `seq` + previous hash
-   (its D4), and unreachable ≠ empty (its D6). This change backs up that
-   root; it never moves state or touches the zero-PVC chart rule.
+1. **`add-durable-control-plane-state` has landed** (archived
+   2027-01-02). One root (`$OFFTAKE_ARTIFACTS_ROOT`, filesystem or
+   `s3://`) holds *all* control-plane operational state under
+   `control-plane/` and `approvals/` (its D1), and unreachable ≠ empty
+   (its D6). Audit is one object per event carrying `seq` and
+   `prev_hash` — keyed by position as refined by
+   `add-ha-control-plane` D4: zero-padded `<seq>.json` plus the
+   `head.json` high-water mark, with the predecessor `<seq>-<uuid>.json`
+   layout still readable. This change backs up that root; it never moves
+   state or touches the zero-PVC chart rule.
 2. **No new dependencies.** `pyproject.toml` carries no Postgres driver, so
    the product cannot and will not dump the metadata database or warehouse
    itself — those halves of the runbook use the operator's own tooling.
@@ -95,10 +99,15 @@ checks a live (restored) store root against the same manifest. Two layers:
 1. **Completeness**: every manifest key present, sha256 equal → missing or
    mismatched keys are each named on stderr (exit 1).
 2. **Consistency**: when audit objects are present, walk the hash chain in
-   key order (`seq` + previous hash, per add-durable-control-plane-state
-   D4) → a break is named (exit 1). This catches what checksums cannot: a
-   byte-faithful backup of an *already-broken* trail (disaster mid-append,
-   partial manual copy before backup).
+   ascending parsed-`seq` order — the current position-keyed zero-padded
+   keys sort lexicographically the same as numerically, legacy
+   `<seq>-<uuid>.json` keys are parsed numerically, and `head.json` is a
+   mark rather than an event: excluded from the walk, still required for
+   completeness (per add-ha-control-plane D4, which refined
+   add-durable-control-plane-state's key format) → a break is named
+   (exit 1). This catches what checksums cannot: a byte-faithful backup
+   of an *already-broken* trail (disaster mid-append, partial manual copy
+   before backup).
 
 The chain walk is extracted from `audit.verify()` to accept an explicit
 event location and reused by both commands — `offtake audit verify` keeps
@@ -149,8 +158,8 @@ operator drill section mirroring the CI rehearsal. Docs gate:
 
 ## Migration Plan
 
-1. Land after `add-durable-control-plane-state` (its store root is this
-   change's unit of backup).
+1. `add-durable-control-plane-state` has landed (archived 2027-01-02);
+   its store root is this change's unit of backup.
 2. Ship the command group + tests; docs runbook and boundary link ship in
    the same change (the check exists because the runbook references it).
 3. Rollback: the CLI group is additive — revert the commit; no data it

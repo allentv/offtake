@@ -174,11 +174,13 @@ sends skip the mute check but record history like any other attempt.
   ever objects, a short-TTL in-process cache is the escalation — not added
   speculatively (same stance as `add-durable-control-plane-state` D6).
 - [`add-control-plane-alert-delivery` (sibling) may also want a delivery
-  history] → boundary stated in both proposals: this change owns
-  run-originated notifications and defines the history *record shape*;
-  control-plane signals either reuse these records as a consumer or keep
-  their own stream — a conflict to reconcile at review, surfaced here rather
-  than edited across changes.
+  history] → reconciled: this change owns run-originated notifications and
+  test sends and defines the history *record shape* (the proposal's
+  boundary, now pinned in the delta's opening sentence). Control-plane
+  alert sends are deliberately not recorded here — that change logs its
+  own send failures as warnings and tracks FIRED/recovery in its own
+  evaluator state. Reusing this record shape later would be a future
+  extension of this change's contract, not an overlap left open.
 - [`add-durable-control-plane-state` owns the `control-plane/` prefix] →
   keys follow its D1 convention; if its layout shifts during this batch, the
   key constants are the only touch point.

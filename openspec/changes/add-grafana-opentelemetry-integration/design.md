@@ -185,9 +185,14 @@ only.** The dashboards mark panels per the alert-worthy classification
 (their spec), but this change ships no alert rules and delivers nothing —
 delivery of control-plane alerts to channels is that sibling's scope;
 Grafana-side alerting is operator-side configuration built on the same
-classification. The classification itself stays single-sourced in
-`add-control-plane-observability`'s spec. (Intersection tracked under
-Risks.)
+classification. Where an operator routes an alert-worthy signal through
+Alertmanager or Grafana-side alerting, that routing **replaces** the
+sibling's built-in delivery for the signal rather than complementing it —
+pinned by the docs requirement's "Routing guidance prevents double-notify"
+scenario and the `docs/grafana.md` task (reconciled from the sibling's
+risk note, which deferred this wording here). The classification itself
+stays single-sourced in `add-control-plane-observability`'s spec.
+(Intersection tracked under Risks.)
 
 ## Risks / Trade-offs
 

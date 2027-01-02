@@ -8,7 +8,7 @@ operator's object store, Airflow metadata database, and (for durable builds)
 Postgres warehouse — while everything else is explicitly pod-local scratch.
 Grepping `backup|restore|disaster` across `docs/` finds no runbook, no restore
 procedure, and no way to prove a restore worked. Meanwhile
-`add-durable-control-plane-state` (in flight, 4 artifacts complete) moves ALL
+`add-durable-control-plane-state` (archived 2027-01-02) moves ALL
 control-plane operational state — approvals, roles, device grants, machine
 credentials, audit events — under the single store root
 `$OFFTAKE_ARTIFACTS_ROOT`, which makes "back up the object store" the single
@@ -54,7 +54,7 @@ lines 304–305, plus `./volumes/*` bind mounts) and k8s-deployment's purpose is
 scoped to declaring the stack via Helm; (2) the new verifiable behavior is CLI
 command behavior (`offtake backup …`), which none of k8s-deployment's six
 requirements (lint/template/install semantics) can own; (3)
-`add-durable-control-plane-state` is already modifying `k8s-deployment`'s
+`add-durable-control-plane-state` already modified `k8s-deployment`'s
 "The deployment persists no state" requirement — layering a second change onto
 the same requirement invites scenario-name collisions for no gain; (4) the
 project's spec inventory is capability-granular (`audit`, `ci`, `migration`,
@@ -71,9 +71,10 @@ fail-closed on unreachable) and does not contradict it.
 
 ## Impact
 
-- **Depends on** `add-durable-control-plane-state` landing first — the backup
-  contract covers "the store root", which only holds *all* control-plane state
-  after that change; nothing here moves state or touches the chart's zero-PVC
+- **Depends on** `add-durable-control-plane-state` (satisfied: archived
+  2027-01-02) — the backup contract covers "the store root", which holds
+  *all* control-plane state since that change; nothing here moves state or
+  touches the chart's zero-PVC
   rule.
 - **Code**: new `backup` command group (registration in
   `src/offtake/cli_parser.py`, implementation beside `cli_commands.py`),

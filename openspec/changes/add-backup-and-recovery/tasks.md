@@ -43,8 +43,7 @@
 
 ## 4. Rehearsal
 
-- [ ] 4.1 Add the end-to-end drill test (after
-  `add-durable-control-plane-state` lands): populate roles, a machine
+- [ ] 4.1 Add the end-to-end drill test: populate roles, a machine
   credential, an approval decision, and audit events at a store root; back
   up; destroy the root; restore; verify — and assert exit 0, the same roles
   resolve, the credential authenticates, the approval reads as its recorded

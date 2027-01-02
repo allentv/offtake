@@ -81,7 +81,7 @@ While a mute is active — globally or for one job — the system SHALL NOT tran
 
 ### Requirement: Notification history is durable and queryable
 
-Every notification attempt SHALL be recorded durably — timestamp, level, job, run identifier or test origin, channel, and delivery outcome including send-failure reasons and suppression, never secrets — in the artifact store root, and SHALL be queryable through an API filtered by job, run, channel, level, and outcome with bounded retention. A history write failure SHALL be logged and SHALL NOT block or alter delivery.
+Every run-originated notification attempt — failed-run and freshness notifications plus test sends — SHALL be recorded durably: timestamp, level, job, run identifier or test origin, channel, and delivery outcome including send-failure reasons and suppression, never secrets, in the artifact store root, queryable through an API filtered by job, run, channel, level, and outcome with bounded retention. A history write failure SHALL be logged and SHALL NOT block or alter delivery.
 
 #### Scenario: Delivered notification recorded
 
@@ -123,6 +123,15 @@ Every notification attempt SHALL be recorded durably — timestamp, level, job, 
 - **WHEN** the history store cannot be written at notification time
 - **THEN** the notification is still delivered
 - **AND** the write failure is logged as a warning
+
+### Requirement: Control-plane alert deliveries stay out of the run-notification history
+
+The run-notification history SHALL NOT record control-plane health alerts: `add-control-plane-alert-delivery` delivers, logs, and tracks those alerts itself.
+
+#### Scenario: A control-plane alert leaves no history record
+
+- **WHEN** a control-plane health alert is delivered through a configured channel
+- **THEN** the run-notification history gains no record for it, while run-originated and test records continue to be written
 
 ### Requirement: Notification operations are visible in the UI
 

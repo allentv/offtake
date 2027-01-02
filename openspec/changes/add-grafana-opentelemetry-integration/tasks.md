@@ -31,10 +31,13 @@ assumptions (design D2).
       available, else a YAML/schema test) accepts the scrape job.
 - [ ] 2.2 Add `docs/grafana.md` (nav-linked from
       `docs/www/.vitepress/config.ts`) documenting provisioning, the scrape
-      job, the stability contract (renames are breaking), and the
-      alert-worthy panel mapping, linking to the sibling's metric table
-      instead of restating it — verify with `mise run docs-build` (dead-link
-      gate) and by following the documented steps against a running stack.
+      job, the stability contract (renames are breaking), the alert-worthy
+      panel mapping, and the alert-routing note that
+      Alertmanager/Grafana-side routing for a signal replaces — never
+      complements — built-in control-plane delivery (design D7), linking to
+      the sibling's metric table instead of restating it — verify with
+      `mise run docs-build` (dead-link gate) and by following the
+      documented steps against a running stack.
 
 ## 3. Dependency amendment (design D3)
 

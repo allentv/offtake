@@ -56,7 +56,17 @@ documented provisioning without editing the JSON by hand.
 Documentation SHALL provide a complete Prometheus scrape configuration for
 the metrics endpoint — job name, admin bearer-token authentication, and
 scrape interval — plus the Grafana datasource wiring the shipped dashboards
-consume, so panels populate from a running stack.
+consume, so panels populate from a running stack. It SHALL also state that
+routing an alert-worthy signal through Alertmanager or Grafana-side
+alerting **replaces** — never complements — the built-in control-plane
+delivery for that signal.
+
+#### Scenario: Routing guidance prevents double-notify
+
+- **WHEN** an operator follows the documented alert-routing guidance for a
+  signal that built-in control-plane delivery already notifies on
+- **THEN** the guidance directs them to disable built-in delivery for that
+  signal rather than run both paths
 
 #### Scenario: Documented scrape feeds the dashboards
 
