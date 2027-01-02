@@ -65,24 +65,6 @@ of the Airflow API at `AIRFLOW_BASE_URL`. The overall status SHALL be `ok`
 - **THEN** readiness responds 200 with overall status `degraded` and the
   Airflow check reporting the failure
 
-### Requirement: Readiness and metrics require authentication
-
-`GET /api/health/ready` and `GET /api/metrics` SHALL NOT be public paths:
-unauthenticated requests are rejected by the API guard before any
-dependency or operational detail is disclosed.
-
-#### Scenario: Unauthenticated readiness probe rejected
-
-- **WHEN** a client requests `GET /api/health/ready` without credentials
-- **THEN** the request is rejected by the auth guard and the response
-  contains no dependency status detail
-
-#### Scenario: Unauthenticated metrics scrape rejected
-
-- **WHEN** a client requests `GET /api/metrics` without credentials
-- **THEN** the request is rejected by the auth guard and no metric data is
-  returned
-
 ### Requirement: The metrics endpoint serves Prometheus exposition
 
 The system SHALL serve `GET /api/metrics` returning the Prometheus text
@@ -175,3 +157,37 @@ execution timeouts. All other exposed metrics are informational.
 - **WHEN** an operator reads the `# HELP` lines for request counts, develop
   in-flight usage, and login throttle trips
 - **THEN** none of them carries the alert-worthy marker
+
+### Requirement: Readiness admits an unauthenticated orchestrator probe
+
+An unauthenticated `GET /api/health/ready` SHALL be admitted by the API
+guard and answered with the probe status codes — 200 for overall `ok` or
+`degraded`, 503 for `unavailable` — carrying the overall status only, never
+per-dependency detail. Any credential presented on that path still
+authenticates and authorizes as a guarded route, and an authenticated
+caller receives the full body with every dependency check.
+
+#### Scenario: Unauthenticated readiness probe answered with status codes
+
+- **WHEN** a client requests `GET /api/health/ready` without credentials
+- **THEN** the response carries the overall status with the probe status
+  code (200 for `ok` or `degraded`, 503 for `unavailable`) and contains no
+  per-dependency check detail
+
+#### Scenario: Authenticated readiness keeps full dependency detail
+
+- **WHEN** an authenticated client holding the required permission requests
+  `GET /api/health/ready`
+- **THEN** the response carries the overall status plus each dependency
+  check with its ok or error result
+
+### Requirement: Metrics require authentication
+
+`GET /api/metrics` SHALL NOT be a public path: unauthenticated requests are
+rejected by the API guard before any metric data is disclosed.
+
+#### Scenario: Unauthenticated metrics scrape rejected
+
+- **WHEN** a client requests `GET /api/metrics` without credentials
+- **THEN** the request is rejected by the auth guard and no metric data is
+  returned
