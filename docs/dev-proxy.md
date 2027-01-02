@@ -10,7 +10,7 @@ sign-in methods: [authentication.md](authentication.md).
 
 ## The workflow
 
-Prerequisites: a running stack ([install.md](install.md)), Python ≥ 3.11 +
+Prerequisites: a running stack ([install.md](install.md)), Python ≥ 3.15 +
 [uv](https://docs.astral.sh/uv/), `dbt-oss` on your PATH (for the local
 checks below), and a browser for the approval step.
 

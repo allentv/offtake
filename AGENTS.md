@@ -109,7 +109,7 @@ openspec/                specs (current behavior) and changes (planned work)
 
 ## Conventions
 
-- Python ≥ 3.11 with a **closed approved runtime-dependency list** —
+- Python ≥ 3.15 with a **closed approved runtime-dependency list** —
   stdlib-first was retired by `adopt-fastapi-stack` (2026-12-31); a
   package outside the list needs a flagged amendment in the change that
   needs it, the way every earlier addition was. The list: PyYAML,

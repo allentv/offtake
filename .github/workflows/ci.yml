@@ -2,8 +2,9 @@
 # (add-verification-reports, spec verification-reporting).
 #
 # This mirrors .woodpecker.yml's `test` + `compose-config` steps
-# command-for-command; Woodpecker stays the primary gate (AGENTS.md: it is
-# byte-identical to the pre-commit hook). If a gate command changes in one
+# command-for-command; Woodpecker stays the primary gate (AGENTS.md:
+# byte-identical to `mise run check` — the pre-commit hook runs pytest
+# scoped to related tests). If a gate command changes in one
 # file, change it in the other — both files carry this cross-reference.
 name: ci
 
@@ -28,6 +29,7 @@ jobs:
           enable-cache: true
 
       # Gate command list — sync with .woodpecker.yml `test`.
+      - run: uv python install 3.15
       - run: uv sync --group dev
       - run: uv run ruff check
       # Coverage is measured here only (design D2): report-only, no

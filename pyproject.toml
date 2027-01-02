@@ -4,7 +4,7 @@ version = "0.0.1"
 description = "Self-hosted, open-source alternative to dbt Cloud"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.11"
+requires-python = ">=3.15"
 dependencies = [
     "pyyaml>=6.0",
     "boto3>=1.34",
@@ -30,7 +30,7 @@ dev = [
     # dev-only, report-only; the approved runtime dependency list is untouched.
     "pytest-cov>=5.0",
     "pyrefly>=1.5.3",
-    "pytest>=8.0",
+    "pytest>=9.2.0",
     # parallelize-gate-checks: distributed test stage (`-n 4 --dist loadfile`) —
     # dev-only, like pytest-cov; the approved runtime dependency list is untouched.
     "pytest-xdist>=3.6",
@@ -61,7 +61,7 @@ search-path = ["tests"]
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py315"
 
 [tool.ruff.lint]
 # Keep the default rules (E4, E7, E9, F) explicit and add the pytest

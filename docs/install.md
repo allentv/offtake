@@ -8,7 +8,7 @@
 ## Prerequisites
 
 - Docker + Docker Compose v2
-- For local CLI/development: Python ≥ 3.11 and [uv](https://docs.astral.sh/uv/)
+- For local CLI/development: Python ≥ 3.15 and [uv](https://docs.astral.sh/uv/)
   (or any Python package manager), plus `dbt-oss` on your PATH for `offtake ci *`
   outside the container
 - For the local CLI proxy and `offtake doctor`: a running stack and a
