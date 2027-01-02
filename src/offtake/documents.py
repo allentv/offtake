@@ -225,7 +225,11 @@ def list_keys(root: Path | str, key_prefix: str = "") -> list[str]:
     if is_s3_uri(str(root)):
         bucket, prefix = s3_split(str(root))
         base = prefix.rstrip("/")
-        full = f"{base}/{key_prefix.strip('/')}" if key_prefix.strip("/") else base
+        # Join without introducing a leading slash: a bucket-root store
+        # (base "") plus a key prefix must list Prefix="approvals/", never
+        # "/approvals/" — which matches nothing while get/put succeed.
+        tail = key_prefix.strip("/")
+        full = "/".join(part for part in (base, tail) if part)
         listing_prefix = f"{full}/" if full else ""
         uri = f"s3://{bucket}/{listing_prefix}" if listing_prefix else f"s3://{bucket}/"
         contents, _ = artifacts.list_objects(uri)

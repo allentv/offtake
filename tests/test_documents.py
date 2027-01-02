@@ -56,6 +56,18 @@ def test_list_keys_covers_nested_keys_sorted_and_relative(root) -> None:
     assert documents.list_keys(root, "approvals") == ["approvals/run-1.json"]
 
 
+def test_bucket_root_s3_prefix_still_finds_records(fake_s3) -> None:
+    # Acceptance finding (add-ha-phase2-deployment): a bucket-root s3://
+    # store (no path prefix) plus a key prefix used to build a leading-slash
+    # Prefix ("/approvals/") that matches nothing — listings read empty
+    # while get/put on the same keys succeeded, so every list endpoint
+    # (apply-requests, roles, audit chain) was silently empty on such roots.
+    root = "s3://store"
+    documents.put(root, "approvals/run-1.json", {"status": "pending"})
+    assert documents.list_keys(root, "approvals") == ["approvals/run-1.json"]
+    assert documents.list_keys(root) == ["approvals/run-1.json"]
+
+
 def test_bytes_round_trip_preserves_binary_payloads(root) -> None:
     # CI staging uploads a gzip tar: non-UTF-8 bytes must survive verbatim.
     payload = b"\x1f\x8b\x08\x00\xff\xfe\xfd"
