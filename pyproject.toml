@@ -31,6 +31,9 @@ dev = [
     "pytest-cov>=5.0",
     "pyrefly>=1.5.3",
     "pytest>=8.0",
+    # parallelize-gate-checks: distributed test stage (`-n 4 --dist loadfile`) —
+    # dev-only, like pytest-cov; the approved runtime dependency list is untouched.
+    "pytest-xdist>=3.6",
     "ruff>=0.17.8",
     "types-jsonschema>=4.26.0",
     "types-pyyaml>=6.0.12.20261226",

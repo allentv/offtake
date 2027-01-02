@@ -18,11 +18,11 @@ work that are only scaffolded.
 ```bash
 mise install                 # provision pinned python/uv/node (optional — uv-only still works)
 mise run setup               # = uv sync --group dev && git config core.hooksPath .githooks (enables the hook)
-mise run check               # THE full gate: uv run ruff check && uv run pytest -q && uv run pyrefly check
+mise run check               # THE full gate: uv run ruff check && uv run pytest -q -n 4 --dist loadfile && uv run pyrefly check
 git config core.hooksPath .githooks   # enable the pre-commit gate hook (manual one-liner; setup does it)
 uv sync --group dev          # set up venv (pytest, pyyaml, pyrefly, hypothesis, ruff)
 uv run ruff check            # lint — ruff is THE linter (line-length 120); 0 errors, per-site `# noqa` only
-uv run pytest                # the whole test suite (example + property tests) — must pass, runs in seconds
+uv run pytest -q -n 4 --dist loadfile   # the whole test suite (example + property tests) — must pass, runs in seconds
 uv run pyrefly check         # static type check — pyrefly is THE type checker; 0 errors, no mypy/pyright
 uv run offtake --help        # CLI smoke check
 uv run offtake ci prepare --project examples/sample_project   # needs dbt-oss installed
@@ -32,10 +32,13 @@ mise run docs-build          # docs gate — dead links fail the build
 openspec list --json         # OpenSpec status — run this first for any OpenSpec work
 ```
 
-The gate is `uv run ruff check`, then `uv run pytest -q`, then
-`uv run pyrefly check` — what `mise run check` runs and what the tracked
-`.githooks/pre-commit` hook runs on every local commit, byte-identical to
-the CI `test` step in `.woodpecker.yml`. The hook is enabled per clone by
+The gate is `uv run ruff check`, then `uv run pytest -q -n 4 --dist
+loadfile`, then `uv run pyrefly check` — what `mise run check` runs and
+what the CI `test` step in `.woodpecker.yml` runs (as separate steps);
+the tracked `.githooks/pre-commit` hook runs the same three commands on
+every local commit, with pytest and pyrefly concurrent there
+(sequential on the other surfaces — see
+openspec/changes/parallelize-gate-checks design D2). The hook is enabled per clone by
 `git config core.hooksPath .githooks` (`mise run setup` does it);
 `git commit --no-verify` is the only documented bypass — CI runs the gate
 on push regardless. Suppressions are inline and per-site only:

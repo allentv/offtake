@@ -23,7 +23,7 @@ steps:
       - pip install --no-cache-dir uv
       - uv sync --group dev
       - uv run ruff check
-      - uv run pytest -q
+      - uv run pytest -q -n 4 --dist loadfile
       - uv run pyrefly check
 
   # Control-plane web UI gate (add-control-plane-ui). The Node major must

@@ -14,7 +14,10 @@ run = "uv sync --group dev && git config core.hooksPath .githooks"
 
 [tasks.check]
 description = "Full local gate: lint + tests + static types"
-run = "uv run ruff check && uv run pytest -q && uv run pyrefly check"
+# Sequential on purpose: the concurrent pytest/pyrefly shape is hook-only —
+# every mise context failed 6/6 with concurrency during validation
+# (parallelize-gate-checks design D2); same three commands, same order as CI.
+run = "uv run ruff check && uv run pytest -q -n 4 --dist loadfile && uv run pyrefly check"
 
 [tasks.docs-install]
 description = "Install the docs-site Node deps (VitePress project in docs/www)"
