@@ -200,9 +200,10 @@ these commands — no CI-specific logic in Offtake itself.
 ### Warehouse targets — `src/offtake/profiles.py`
 
 Targets are named output dicts rendered into `profiles.yml`, keyed by target
-name. DuckDB is the default; `postgres` and `databricks` are env-selected
-server warehouses through this seam (`OFFTAKE_WAREHOUSE_TYPE`), each verified
-by parse inside the built runner image before shipping.
+name. DuckDB is the default; `postgres`, `redshift`, `databricks`,
+`bigquery`, and `snowflake` are env-selected server warehouses through this
+seam (`OFFTAKE_WAREHOUSE_TYPE`), each verified by parse inside the built
+runner image before shipping.
 
 The dev target renders through this seam from `OFFTAKE_DEV_USER`: a
 sanitized identifier → schema `dbt_<user>` and file
@@ -320,10 +321,12 @@ the server runs against the same bytes it writes.
 | `AWS_ENDPOINT_URL` | — | boto3 endpoint (compose sets `http://rustfs:9000`) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | store credentials (compose defaults: `offtake` / `offtake-secret`) |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile (its parent dir is the warehouse root for dev files) |
-| `OFFTAKE_WAREHOUSE_TYPE` | `duckdb` | warehouse switch consumed by the sample profile **and** `profiles.py` (`warehouse-config`): `duckdb` keeps the file target; `postgres` targets a server database via `OFFTAKE_DB_*`; `databricks` targets a Databricks SQL warehouse (`host`/`catalog`/`token`/`http_path`); any other value fails before a build. The runner/airflow images set `DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true` — dbt-oss gates its Postgres adapter behind that flag (databricks needs no gate) |
-| `OFFTAKE_DB_HOST` / `OFFTAKE_DB_NAME` / `OFFTAKE_DB_USER` / `OFFTAKE_DB_PASSWORD` | — (required when the type is `postgres`; `HOST`/`NAME` also when it is `databricks`) | server-warehouse connection; a missing required one fails the render naming it (config error, exit 2) |
+| `OFFTAKE_WAREHOUSE_TYPE` | `duckdb` | warehouse switch consumed by the sample profile **and** `profiles.py` (`warehouse-config`): `duckdb` keeps the file target; `postgres`/`redshift` target a server database via `OFFTAKE_DB_*` (redshift reuses the postgres connection contract); `databricks` targets a Databricks SQL warehouse (`host`/`catalog`/`token`/`http_path`); `bigquery` targets a BigQuery dataset (`method` fixed to `service-account`, `project`/`dataset`/`keyfile`); `snowflake` targets a Snowflake warehouse (`account`/`warehouse`/`database`/`user`/`password`/`role`); any other value fails before a build. The runner/airflow images set `DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true` — dbt-oss gates its Postgres adapter behind that flag (databricks needs no gate) |
+| `OFFTAKE_DB_HOST` / `OFFTAKE_DB_NAME` / `OFFTAKE_DB_USER` / `OFFTAKE_DB_PASSWORD` | — (required when the type is `postgres` or `redshift`; `HOST`/`NAME` also when it is `databricks`) | server-warehouse connection; a missing required one fails the render naming it (config error, exit 2) |
 | `OFFTAKE_DB_TOKEN` / `OFFTAKE_DB_HTTP_PATH` | — (required only when the type is `databricks`) | Databricks PAT token + SQL warehouse path (`NAME` maps to the profile's `catalog`) |
-| `OFFTAKE_DB_PORT` / `OFFTAKE_DB_SSLMODE` | `5432` / `prefer` | postgres connection defaults |
+| `OFFTAKE_DB_PROJECT` / `OFFTAKE_DB_DATASET` / `OFFTAKE_DB_KEYFILE` | — (all three required when the type is `bigquery`) | BigQuery GCP project, dataset, and service-account key path — the JSON is a mount, not a value: compose serves `./volumes/secrets` at `/workspace/secrets`, so point `OFFTAKE_DB_KEYFILE` inside the container |
+| `OFFTAKE_DB_ACCOUNT` / `OFFTAKE_DB_WAREHOUSE` / `OFFTAKE_DB_ROLE` | — / — / — (`ACCOUNT` and `WAREHOUSE` required when the type is `snowflake`; `ROLE` optional) | Snowflake account + warehouse (`OFFTAKE_DB_NAME` is the database); `role` renders only when set |
+| `OFFTAKE_DB_PORT` / `OFFTAKE_DB_SSLMODE` | `5432` / `prefer` | postgres/redshift connection defaults |
 | `OFFTAKE_DEV_USER` | — | explicit developer identity: dev builds use schema `dbt_<user>` + file `<warehouse root>/dev/<user>.duckdb`; artifacts key as `dev-<user>`; also blocks `--target prod` for that run |
 | `OFFTAKE_DEV_PATH` / `OFFTAKE_DEV_SCHEMA` | — | derived from `OFFTAKE_DEV_USER` by the CLI before dbt runs; read by the sample `profiles.yml` (`env_var` chain) |
 | `OFFTAKE_JOB_RETRIES` | `1` | DAG task retries (alert fires on the final attempt only) |

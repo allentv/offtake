@@ -54,9 +54,13 @@ The chart provisions **no state**. Three services must exist before
    task instances. `CREATE DATABASE …` before install; the chart connects
    only.
 3. **Warehouse** — where dbt builds. DuckDB (default) runs as a pod-local
-   file under scratch; `warehouse.type: postgres` targets a server database
-   (`OFFTAKE_DB_*`, see [warehouse-config](https://github.com/allentv/offtake/blob/main/openspec/specs/warehouse-config/spec.md)).
-   For production, postgres is the point: the file target dies with the pod.
+   file under scratch; `warehouse.type` also accepts `postgres`, `redshift`,
+   `bigquery`, and `snowflake` (`warehouse.db.*` carries their connection
+   values, see
+   [warehouse-config](https://github.com/allentv/offtake/blob/main/openspec/specs/warehouse-config/spec.md)).
+   For production, a server warehouse is the point: the file target dies
+   with the pod. BigQuery's key file mounts from `warehouse.keyfileSecret`
+   (below).
 
 ### Connection values and secrets
 
@@ -69,7 +73,8 @@ Required at install (the install fails naming anything missing —
 | Object store credentials | `s3.accessKeyId`, `s3.secretAccessKey` | `s3.existingSecret` + `s3.accessKeyKey` / `s3.secretKeyKey` |
 | Metadata DB | `airflow.database.host/name/user/password` | `airflow.database.existingSecret` + `passwordKey` |
 | Airflow API user | `airflow.api.password` | `airflow.api.existingSecret` + `passwordKey` |
-| Warehouse (postgres only) | `warehouse.db.host/name/user/password` | `warehouse.existingSecret` + `passwordKey` |
+| Warehouse (postgres, redshift, snowflake) | `warehouse.db.host/name/user/password` | `warehouse.existingSecret` + `passwordKey` |
+| BigQuery keyfile | `warehouse.keyfileSecret` + `warehouse.keyfileKey` — mounted at `warehouse.keyfilePath`, which is the `OFFTAKE_DB_KEYFILE` value (runner Job) | a Secret whose key holds the GCP service-account JSON |
 
 Inline credentials render into one chart-managed Secret
 (`<release>-credentials`) and reach workloads only as `secretKeyRef` —
@@ -203,6 +208,7 @@ instead: `airflow-db` → `airflow.database.*`, `rustfs` → `s3.*`,
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | `s3.accessKeyId` / `s3.secretAccessKey` (or `s3.existingSecret`) | required |
 | `OFFTAKE_DUCKDB_PATH` (airflow, runner) | `warehouse.duckdbPath` | `/workspace/warehouse/offtake.duckdb` |
 | `OFFTAKE_WAREHOUSE_TYPE`, `OFFTAKE_DB_*` | `warehouse.type`, `warehouse.db.*` — reaches dbt-executing workloads (webserver, scheduler, runner) | `""` (= duckdb) |
+| `OFFTAKE_DB_KEYFILE` (runner) | `warehouse.keyfileSecret` / `warehouse.keyfileKey` / `warehouse.keyfilePath` — Secret mounted into the runner Job, env set to the mounted path | `""` |
 | `OFFTAKE_SLACK_WEBHOOK_URL` (airflow, ui-api) | `alerts.slackWebhookUrl` / `alerts.existingSecret` | `""` |
 | `OFFTAKE_ALERT_EMAIL` (airflow, ui-api) | `alerts.alertEmail` | `""` |
 | `AIRFLOW__SMTP__SMTP_HOST/PORT/USER/PASSWORD/MAIL_FROM` | `smtp.*` | `""` |
@@ -308,6 +314,7 @@ Pod-local scratch that is *not* yours to back up (lost with the pod):
 | `/opt/airflow/logs` (webserver, scheduler) | task log files; snapshots copy step logs into the object store at finalize |
 | `/workspace/warehouse` | DuckDB file when `warehouse.type` is empty (use postgres for durable builds) |
 | `/workspace/ci-workspaces` | per-run unpacked project sources (rebuildable) |
+| `/var/run/secrets/offtake/warehouse` | BigQuery service-account JSON when `warehouse.keyfileSecret` is set (runner Job; `warehouse.keyfilePath` names the file) |
 
 ## Local smoke test (fixtures)
 

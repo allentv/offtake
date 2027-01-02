@@ -62,7 +62,13 @@ credentials; `postgres` needs `OFFTAKE_DB_HOST`, `OFFTAKE_DB_NAME`,
 `OFFTAKE_DB_SSLMODE`) available to whoever runs dbt; `databricks` needs
 `OFFTAKE_DB_HOST`, `OFFTAKE_DB_NAME` (the catalog), `OFFTAKE_DB_TOKEN`
 (personal access token), and `OFFTAKE_DB_HTTP_PATH` (SQL warehouse) — all
-four, no defaults. An unknown type or a missing connection variable fails
+four, no defaults; `redshift` reuses the postgres connection variables and
+their `PORT`/`SSLMODE` defaults; `bigquery` needs `OFFTAKE_DB_PROJECT`,
+`OFFTAKE_DB_DATASET`, and `OFFTAKE_DB_KEYFILE` (service-account JSON path
+inside the container, `method` fixed to `service-account`); `snowflake`
+needs `OFFTAKE_DB_ACCOUNT`, `OFFTAKE_DB_WAREHOUSE`, `OFFTAKE_DB_NAME`,
+`OFFTAKE_DB_USER`, `OFFTAKE_DB_PASSWORD` (optionally `OFFTAKE_DB_ROLE`).
+An unknown type or a missing connection variable fails
 before the build with the standard configuration error (exit 2; env table:
 [architecture.md](architecture.md#environment-variables)).
 

@@ -107,10 +107,12 @@ pipelines/reference-ci.sh
 | `OFFTAKE_DOCS_DIR` | — (compose `airflow`/`runner`: `/workspace/docs`) | directory `offtake docs build` publishes the freshly generated site to after a successful generate (replacing its contents); unset = generate only |
 | `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` | artifact store root (path or `s3://bucket/prefix`): dbt artifacts, snapshots, and control-plane operational state (`control-plane/` keys) |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | DuckDB file location (sample profile) |
-| `OFFTAKE_WAREHOUSE_TYPE` | `duckdb` | warehouse switch (sample profile + renderer): `duckdb` file target, `postgres` or `databricks` server warehouse; any other value fails before a build ([architecture.md](architecture.md#environment-variables)) |
-| `OFFTAKE_DB_HOST` / `OFFTAKE_DB_NAME` / `OFFTAKE_DB_USER` / `OFFTAKE_DB_PASSWORD` | — (required when the type is `postgres`; `HOST`/`NAME` also when it is `databricks`) | server-warehouse connection; a missing required variable fails the render naming it (config error, exit 2) |
+| `OFFTAKE_WAREHOUSE_TYPE` | `duckdb` | warehouse switch (sample profile + renderer): `duckdb` file target, or a `postgres`/`redshift`/`databricks`/`bigquery`/`snowflake` server warehouse; any other value fails before a build ([architecture.md](architecture.md#environment-variables)) |
+| `OFFTAKE_DB_HOST` / `OFFTAKE_DB_NAME` / `OFFTAKE_DB_USER` / `OFFTAKE_DB_PASSWORD` | — (required when the type is `postgres` or `redshift`; `HOST`/`NAME` also when it is `databricks`) | server-warehouse connection; a missing required variable fails the render naming it (config error, exit 2) |
 | `OFFTAKE_DB_TOKEN` / `OFFTAKE_DB_HTTP_PATH` | — (required only when the type is `databricks`) | Databricks PAT token + SQL warehouse path (`NAME` maps to the profile's `catalog`) |
-| `OFFTAKE_DB_PORT` / `OFFTAKE_DB_SSLMODE` | `5432` / `prefer` | postgres connection defaults |
+| `OFFTAKE_DB_PROJECT` / `OFFTAKE_DB_DATASET` / `OFFTAKE_DB_KEYFILE` | — (all three required when the type is `bigquery`) | BigQuery project, dataset, and service-account key path: drop the JSON at `./volumes/secrets/<name>.json` (compose mounts the directory `:ro` at `/workspace/secrets`) and set `OFFTAKE_DB_KEYFILE=/workspace/secrets/<name>.json` |
+| `OFFTAKE_DB_ACCOUNT` / `OFFTAKE_DB_WAREHOUSE` / `OFFTAKE_DB_ROLE` | — / — / — (`ACCOUNT` + `WAREHOUSE` required when the type is `snowflake`; `ROLE` optional) | Snowflake account + warehouse (`OFFTAKE_DB_NAME` is the database); `role` renders only when set |
+| `OFFTAKE_DB_PORT` / `OFFTAKE_DB_SSLMODE` | `5432` / `prefer` | postgres/redshift connection defaults |
 | `AWS_ENDPOINT_URL` + `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` | — | S3 store endpoint/credentials (set in compose for RustFS) |
 | `OFFTAKE_JOB_RETRIES` | `1` | retries per DAG task; the failure alert fires only on the final attempt |
 | `OFFTAKE_SLACK_WEBHOOK_URL` | — | Slack webhook receiving run failure/warning alerts ([alerting.md](alerting.md)) |
