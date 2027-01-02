@@ -45,7 +45,16 @@ prefer the recorded sequencing.
 
 - `OFFTAKE_WAREHOUSE_TYPE` accepts `bigquery`, `redshift`, and `snowflake`
   in addition to `duckdb`, `postgres`, and `databricks`, each rendered into
-  the profile by the existing chokepoint with no edit to `profiles.yml`.
+  the profile by the existing chokepoint. No *operator* ever edits a
+  profile file: the stack-held `examples/sample_project/profiles.yml` —
+  the one profile every dbt run authenticates with (compose D4) — gains
+  the same per-type inline-if gates it already carries, following the
+  `add-databricks-warehouse` precedent.
+- The stack profile template gates the new types' fields exactly as it
+  gates the existing ones (`redshift` joins the shared connection fields;
+  `bigquery`/`snowflake` add their own), inactive fields rendering
+  inert-empty per the template's documented contract, with mirrored
+  coverage in `tests/test_sample_profile.py`.
 - Each new type is configured purely from environment, following the
   established per-type variable set, and **any missing required variable
   fails before a build starts** with the standard configuration-error
@@ -60,7 +69,9 @@ prefer the recorded sequencing.
   persists `manifest.json` / `run_results.json` / `catalog.json` under the
   same `<root>/<project>/<env>/` path, so state compare, catalog, and lineage
   behave identically regardless of warehouse type.
-- DuckDB, Postgres, and Databricks rendering is byte-identical to today.
+- DuckDB, Postgres, and Databricks rendering keeps every existing field
+  byte-identical to today; the template's new-type fields render inert-empty
+  on them (the same inert contract Databricks introduced).
 
 ## Capabilities
 
@@ -82,7 +93,9 @@ _None._
   builders, `WAREHOUSE_TYPES`/`SERVER_WAREHOUSE_TYPES`, per-type required
   variable validation, and `server_output()` dispatch). Watch the 500-line
   budget: if it crosses, the builders split into a sibling module before it
-  does, per AGENTS.md.
+  does, per AGENTS.md. The stack-held template
+  `examples/sample_project/profiles.yml` gains the new types' gated fields
+  (design D7), and `tests/test_sample_profile.py` mirrors them.
 - **Runner**: **no image change** — adapters verified present. Only the
   `dbt debug`/smoke path is exercised per warehouse.
 - **Configuration plumbing**: `docker-compose.yml` (pass `OFFTAKE_DB_*` to
@@ -92,7 +105,8 @@ _None._
   `docs/kubernetes.md`, `docs/migrate-from-dbcloud.md` — the five files that
   already document `OFFTAKE_WAREHOUSE_TYPE`.
 - **Tests**: `tests/test_profiles.py` (335 lines) gains per-type rendering
-  and fail-early cases; the same 500-line budget applies to it.
+  and fail-early cases, `tests/test_sample_profile.py` mirrors them at the
+  template (D7); the same 500-line budget applies to both.
 - **Out of scope**: OAuth/M2M and workload-identity auth for any of the three
   (explicitly deferred by `add-databricks-warehouse`), key rotation, and any
   warehouse-specific dbt config beyond the connection block (threads,

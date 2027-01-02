@@ -17,7 +17,11 @@ before a build starts with the standard configuration-error behavior.
 - **THEN** the rendered profile targets that BigQuery dataset for the active
   target (dev, CI, or prod)
 - AND the rendered output carries the BigQuery connection fields
-  `method`, `project`, `dataset`, and `keyfile` and no file `path`
+  `method`, `project`, `dataset`, and `keyfile` and no file `path` (the
+  chokepoint's dict; the stack template carries `method`, `project`, and
+  `keyfile` and renders the dataset selector as `schema`, because dbt
+  normalizes `dataset` into `schema` and rejects a profile carrying both
+  keys)
 
 #### Scenario: Incomplete BigQuery configuration fails early
 
@@ -70,7 +74,9 @@ with the standard configuration-error behavior.
   active target (dev, CI, or prod)
 - AND the rendered output carries the Snowflake connection fields `account`,
   `warehouse`, `database`, `user`, `password`, and `role` when set, and no
-  file `path`
+  file `path` (the chokepoint's dict; the stack template renders the
+  database selector as `dbname`, because dbt normalizes `dbname` into
+  `database` and rejects a profile carrying both keys)
 
 #### Scenario: Incomplete Snowflake configuration fails early
 
@@ -81,15 +87,20 @@ with the standard configuration-error behavior.
 
 ### Requirement: Adding a warehouse type leaves the existing ones untouched
 
-Rendering for `duckdb`, `postgres`, and `databricks` SHALL be identical to
-before this change, and a build against any newly supported type SHALL
-persist its state under the same D7 layout every other type uses.
+Rendering for `duckdb`, `postgres`, and `databricks` SHALL keep every
+existing field byte-identical to before this change — fields introduced for
+the new types SHALL render inert-empty on them, per the stack profile
+template's documented contract — and a build against any newly supported
+type SHALL persist its state under the same D7 layout every other type
+uses.
 
 #### Scenario: Existing warehouse selections are unchanged
 
 - **WHEN** a build runs with `OFFTAKE_WAREHOUSE_TYPE` unset, `duckdb`,
   `postgres`, or `databricks`
-- **THEN** the rendered profile is byte-identical to before this change
+- **THEN** every pre-existing field of the rendered profile is
+  byte-identical to before this change, and the new types' fields render
+  present but inert-empty
 - AND an unknown type still fails before a build starts, naming the variable
   and the accepted values
 

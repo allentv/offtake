@@ -92,8 +92,43 @@ AGENTS.md.
 compose and the chart must place the service-account JSON where the runner
 sees it. This is the one new operational surface the change creates — it is
 documented in `docs/install.md`/`docs/kubernetes.md` and wired in the
-compose/chart plumbing tasks, rather than left for an operator to discover as
-a `Configuration Error: Keyfile … does not exist` at 2 a.m.
+compose/chart plumbing tasks, rather than left for an operator to discover as a `Configuration Error: Keyfile … does not exist` at 2 a.m.
+
+### D7: The stack profile template mirrors the chokepoint
+
+`render_target` → `server_output()` is the chokepoint for the CLI/develop
+paths, but every dbt run in the stack authenticates through the mounted
+`examples/sample_project/profiles.yml` (compose D4 — the worker always
+passes `--profiles-dir` there, and `write_profiles()` has no caller), so
+the template's inline-if gates must cover the new types or
+`OFFTAKE_WAREHOUSE_TYPE=bigquery` reaches dbt with `type` set and no
+connection fields, dying at parse. The template grows the same per-type
+gating it already has: `redshift` joins the shared connection fields,
+`bigquery`/`snowflake` add their own, inactive fields rendering
+inert-empty as its header documents — the `add-databricks-warehouse`
+precedent, which edited this file the same way. **Alternative:**
+generating the stack profile from the chokepoint at container start —
+rejected: it replaces the reviewed, static, mount-only profile with
+runtime state and re-opens the uploaded-project credential path compose D4
+closed.
+
+**Field-shape constraints (dbt1005):** dbt-oss 2.0.15 normalizes alternate
+spellings of one profile field and rejects a profile carrying both — even
+`""` — so the template, whose keys are structural YAML, may carry only one
+spelling. Verified against the runner image, target by target:
+
+- `dataset` ⇄ `schema` (bigquery): the template never emits `dataset`;
+  BigQuery's dataset rides `schema` (`env_var('OFFTAKE_DB_DATASET')` when
+  the type is `bigquery`). `dataset` + `schema` → dbt1005;
+  `schema`-only loads (`Debugging adapter type: bigquery`).
+- `database` ⇄ `dbname` (and `catalog`): a separate `database` key breaks
+  *every* type tested — bigquery, redshift, and even postgres/databricks
+  (guard regression caught by the template smoke) — so the template never
+  emits `database`; Snowflake's database rides `dbname`, which dbt accepts
+  for snowflake directly.
+
+The chokepoint's dict still carries `dataset` and `database` as specified
+and is never dbt-parsed (`write_profiles()` has no caller).
 
 ## Risks / Trade-offs
 
@@ -111,7 +146,10 @@ a `Configuration Error: Keyfile … does not exist` at 2 a.m.
 - [Byte-identical regressions on the existing three] → the guard requirement
   pins it, and `tests/test_profiles.py` already asserts byte-identical
   rendering for the unset case — those assertions must keep passing
-  unchanged.
+  unchanged. In the template (D7) that guard reads as *existing fields*
+  byte-identical: the new-type fields join the inert-empty set exactly as
+  databricks' fields did, and `tests/test_sample_profile.py` pins both
+  halves.
 - [Ports/sslmode defaults differ between Postgres and Redshift] → Redshift
   reuses the existing `DEFAULT_DB_PORT`/`DEFAULT_DB_SSLMODE` defaults; if an
   operator needs a non-default, `OFFTAKE_DB_PORT` already exists.
