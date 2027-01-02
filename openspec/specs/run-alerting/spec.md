@@ -78,6 +78,18 @@ and SHALL state which run events notify.
 - **THEN** it states that final-attempt run failures notify and freshness
   breaches notify at warn/error level
 
+#### Scenario: Control-plane alerts stated
+
+- **WHEN** the screen is displayed
+- **THEN** it also states that control-plane health alerts notify through
+  these channels
+
+#### Scenario: Unconfigured setup flags control-plane silence
+
+- **WHEN** the screen is opened with no channel configured
+- **THEN** the unconfigured banner also states that control-plane health
+  alerts will be silent
+
 ### Requirement: Operators can send a test notification
 
 The system SHALL provide a test-notification action that sends a message
