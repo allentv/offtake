@@ -62,7 +62,9 @@ src/offtake/            the CLI + control-plane package
                          calls them (runs: find_run/list_runs/AirflowAdapter, auth: credential
                          store, ci: CI_SOURCE_MAX_BYTES)
   jobspec.py             job spec YAML schema v1 + validation
-  audit.py               append-only audit trail: `emit` seam, SQLite store, `offtake audit verify`
+  audit.py               append-only audit trail: `emit` seam, object-per-event store
+                         (`audit_store.py`, one JSON object per event under the store root),
+                         `offtake audit verify`
   schemas/               committed JSON Schemas (external-wire contracts; audit-event.v1.json)
   artifacts.py           per-environment artifact paths (contract D7)
   auth.py                sessions, password accounts, attempt throttle (login)

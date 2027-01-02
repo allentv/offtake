@@ -375,11 +375,13 @@ store. The `offtake credentials` CLI reads and writes that store file
 directly on any host that has it — no API token needed to get one (design
 D5), so a local operator can bootstrap CI with zero network.
 
-**Where the store lives.** `OFFTAKE_CREDENTIALS_FILE`, defaulting to
-`$OFFTAKE_PROJECT_DIR/.offtake/credentials.json`. In compose the file sits
-on the writable credentials mount (`./volumes/credentials` →
-`/var/lib/offtake`, i.e. `/var/lib/offtake/credentials.json` inside the
-`ui-api` container) because the project dir is read-only there (design D2).
+**Where the store lives.** At `<root>/control-plane/credentials.json`,
+derived from the artifact store root (`$OFFTAKE_ARTIFACTS_ROOT` — a
+filesystem path or an `s3://` prefix), so the CLI works unchanged against
+an object-backed stack. `OFFTAKE_CREDENTIALS_FILE` overrides the location
+with an explicit path or `s3://` URI (the legacy form); a pre-existing
+file at the old default is copied into the store once at boot, only when
+the store key is absent.
 
 ### The four commands
 

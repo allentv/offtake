@@ -44,11 +44,11 @@ volume).
 ## Object store (RustFS)
 
 The stack ships an S3-compatible RustFS instance as the artifact store
-(`s3://offtake-artifacts`). Bootstrap it once per fresh volume:
-
-```bash
-docker compose --profile tools run --rm rustfs-init   # runs `offtake artifacts ensure`
-```
+(`s3://offtake-artifacts`). Bootstrap is automatic: `docker compose up -d`
+runs `offtake artifacts ensure` as a one-shot (`rustfs-init`, retried
+while rustfs comes up) and starts `ui-api` only after the bucket exists —
+re-run it by hand with `docker compose run --rm rustfs-init` if you ever
+point the stack at a fresh volume on its own.
 
 Credentials default to `offtake` / `offtake-secret`; override with
 `OFFTAKE_RUSTFS_ACCESS_KEY` / `OFFTAKE_RUSTFS_SECRET_KEY` before `up`.
@@ -105,7 +105,7 @@ pipelines/reference-ci.sh
 | `OFFTAKE_PROFILES_DIR` | project directory | where `profiles.yml` lives |
 | `OFFTAKE_STATE_DIR` | `<artifacts-root>/<dbt-project-name>/prod` | where the prod `manifest.json` lives |
 | `OFFTAKE_DOCS_DIR` | — (compose `airflow`/`runner`: `/workspace/docs`) | directory `offtake docs build` publishes the freshly generated site to after a successful generate (replacing its contents); unset = generate only |
-| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` | artifact store root: path or `s3://bucket/prefix` |
+| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` | artifact store root (path or `s3://bucket/prefix`): dbt artifacts, snapshots, and control-plane operational state (`control-plane/` keys) |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | DuckDB file location (sample profile) |
 | `OFFTAKE_WAREHOUSE_TYPE` | `duckdb` | warehouse switch (sample profile + renderer): `duckdb` file target, `postgres` or `databricks` server warehouse; any other value fails before a build ([architecture.md](architecture.md#environment-variables)) |
 | `OFFTAKE_DB_HOST` / `OFFTAKE_DB_NAME` / `OFFTAKE_DB_USER` / `OFFTAKE_DB_PASSWORD` | — (required when the type is `postgres`; `HOST`/`NAME` also when it is `databricks`) | server-warehouse connection; a missing required variable fails the render naming it (config error, exit 2) |
@@ -122,7 +122,7 @@ pipelines/reference-ci.sh
 | `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | From address for Airflow-sent email |
 | `AIRFLOW__SMTP__SMTP_STARTTLS` | `true` | set `false` to skip STARTTLS on the notification test send's SMTP connection ([alerting.md](alerting.md)) |
 | `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` Airflow REST API user (created at container start) — **server-side only**: the ui-api → Airflow proxy credential; never a client credential |
-| `OFFTAKE_CREDENTIALS_FILE` | `$OFFTAKE_PROJECT_DIR/.offtake/credentials.json` (compose `ui-api`: `/var/lib/offtake/credentials.json`) | machine-credential store file; compose points it at the writable `./volumes/credentials` mount (the project dir is read-only in the container) |
+| `OFFTAKE_CREDENTIALS_FILE` | `<root>/control-plane/credentials.json` | machine-credential store — derived from the store root (path or `s3://` prefix); set the variable to an explicit path or `s3://` URI to override |
 | `OFFTAKE_AUTH_USERS` | — (compose defaults to the `offtake`/`offtake` dev verifier) | verifier lines for local password accounts, `user:pbkdf2_sha256$…` — never plaintext ([authentication.md](authentication.md)) |
 | `OFFTAKE_USERS_FILE` | — | file of the same verifier lines, merged with `OFFTAKE_AUTH_USERS` |
 | `OFFTAKE_SESSION_TTL` | `86400` | session lifetime in seconds |
@@ -137,7 +137,7 @@ pipelines/reference-ci.sh
 | `OFFTAKE_UPSTREAM` | `http://localhost:8080` | upstream base URL the `offtake dev up` proxy forwards to |
 | `OFFTAKE_PROXY_SOCKET` | `<dev state dir>/proxy.sock` | proxy socket location — an absolute path wins, relative values are ignored ([dev-proxy.md](dev-proxy.md)) |
 | `OFFTAKE_DEV_STATE_DIR` | `~/.local/state/offtake/dev` | local device state (0700): keypair `device.json` + `identity.json` — identity only, never tokens or roles ([dev-proxy.md](dev-proxy.md)) |
-| `OFFTAKE_DEVICES_FILE` | `.offtake/devices.json` (compose `ui-api`: `/workspace/state/devices.json`) | server-side device grant store (compose points it at the `./volumes/state` mount) |
+| `OFFTAKE_DEVICES_FILE` | `<root>/control-plane/devices.json` | server-side device grant store — derived from the store root; an explicit path or `s3://` URI overrides |
 
 Alert channels and their behavior (including the unset case) are described in
 [alerting.md](alerting.md); login methods, the dev default and session

@@ -43,10 +43,12 @@ The chart provisions **no state**. Three services must exist before
 `helm install`; each is entirely yours to run, back up, and upgrade.
 
 1. **Object store (S3 API)** — artifact state (D7 layout), run snapshots,
-   lineage/freshness/catalog, CI records. Any implementation works: MinIO,
-   RustFS, Garage, cloud buckets. Create the bucket first (the compose stack
-   does this with `offtake artifacts ensure`; the local fixtures run the same
-   command as a Job).
+   lineage/freshness/catalog, CI records, and control-plane operational
+   state (roles, device grants, credentials, audit, approvals — the
+   `control-plane/` keys, [architecture.md](architecture.md)). Any
+   implementation works: MinIO, RustFS, Garage, cloud buckets. Create the
+   bucket first (the compose stack does this with `offtake artifacts
+   ensure`; the local fixtures run the same command as a Job).
 2. **Metadata database (Postgres)** — Airflow's history: DAGs, DAG runs,
    task instances. `CREATE DATABASE …` before install; the chart connects
    only.
@@ -208,9 +210,9 @@ instead: `airflow-db` → `airflow.database.*`, `rustfs` → `s3.*`,
 | `OFFTAKE_BOOTSTRAP_ADMINS` (ui-api) | `uiApi.bootstrapAdmins` | `offtake` |
 | `OFFTAKE_USERS_FILE` / `OFFTAKE_SESSION_TTL` (ui-api) | `uiApi.usersFile` / `uiApi.sessionTtl` | `""` / `"86400"` |
 | `OFFTAKE_OIDC_ISSUER/CLIENT_ID/CLIENT_SECRET/SCOPES/REDIRECT_URI` (ui-api) | `oidc.*` (secret via `oidc.existingSecret`) | `""` (method not configured) |
-| `OFFTAKE_ROLES_FILE` / `OFFTAKE_DEVICES_FILE` (ui-api) | `uiApi.rolesFile` / `uiApi.devicesFile` | compose paths |
-| `OFFTAKE_CREDENTIALS_FILE` (ui-api) | `uiApi.credentialsFile` | `/var/lib/offtake/credentials.json` |
-| `OFFTAKE_AUDIT_DB` / `OFFTAKE_AUDIT_RETENTION_DAYS` (ui-api) | `uiApi.auditDb` / `uiApi.auditRetentionDays` | `/workspace/audit/audit.db` / `""` |
+| `OFFTAKE_ROLES_FILE` / `OFFTAKE_DEVICES_FILE` (ui-api, optional overrides) | `uiApi.rolesFile` / `uiApi.devicesFile` | `""` — derived from `s3.artifactsRoot` (`control-plane/roles.json`, `devices.json`); set only for an explicit filesystem path or `s3://` URI |
+| `OFFTAKE_CREDENTIALS_FILE` (ui-api, optional override) | `uiApi.credentialsFile` | `""` — derived: `control-plane/credentials.json` |
+| `OFFTAKE_AUDIT_DB` / `OFFTAKE_AUDIT_RETENTION_DAYS` (ui-api) | `uiApi.auditDb` / `uiApi.auditRetentionDays` | `""` / `""` — audit trail derived: `control-plane/audit/`; unset retention keeps events indefinitely |
 | `OFFTAKE_DBT_VERSION` (ui-api) | `uiApi.dbtVersion` | `2.0.15` (the image's dbt-oss) |
 | `OFFTAKE_PROFILES_DIR` / `OFFTAKE_CI_WORKSPACE_ROOT` (runner) | fixed — image/mount layout, not a knob | `/workspace/project`, `/workspace/ci-workspaces` |
 
@@ -264,10 +266,15 @@ helm template offtake charts/offtake -f my-values.yaml \
 
 **The chart owns no volumes** — no PersistentVolumeClaim is rendered, only
 pod-local `emptyDir` scratch. Restarting or rescheduling control-plane pods
-loses none of: run history, run snapshots, lineage, freshness, catalog, or
-D7 environment state — those are served from your object store, and Airflow
-history from your metadata database. **Those three services are yours to
-back up**; `helm uninstall` never touches them.
+loses none of: run history, run snapshots, lineage, freshness, catalog, D7
+environment state, or operational state — role assignments, device grants,
+machine credentials, audit events, and approval records all serve from
+your object store, and Airflow history from your metadata database.
+**Those three services are yours to back up**; `helm uninstall` never
+touches them. Coordination needs no shared volume either: the API and the
+scheduler's approval gate read the same `approvals/<run_id>.json` key off
+the store root, so a decision made in one process is observed by the
+other.
 
 Pod-local scratch that is *not* yours to back up (lost with the pod):
 
@@ -275,22 +282,7 @@ Pod-local scratch that is *not* yours to back up (lost with the pod):
 |---|---|
 | `/opt/airflow/logs` (webserver, scheduler) | task log files; snapshots copy step logs into the object store at finalize |
 | `/workspace/warehouse` | DuckDB file when `warehouse.type` is empty (use postgres for durable builds) |
-| `/workspace/artifacts` | coordination records (approvals, CI staging) — see below |
-| `/workspace/state`, `/var/lib/offtake`, `/workspace/audit` (ui-api) | role store, device grants, machine-credential store, audit SQLite |
 | `/workspace/ci-workspaces` | per-run unpacked project sources (rebuildable) |
-
-**Known k8s difference from compose** (both recorded as follow-ups, not
-chart defects): compose shares one bind mount between `ui-api` and
-`airflow`, and three flows use it — approval records
-(`ui-api` ↔ the DAG's approval sensor), pull-based CI staging, and one
-artifact transport. The chart deliberately has no shared volume, so those
-records are pod-local here: the prod-apply approval screen and the
-scheduler's sensor do not see each other's files, and the pull-based
-`ci worker` loop is not the k8s model (invoke the runner Job instead,
-above). Migrating those flows to the object store is the same pending
-follow-up the compose comments already point at. Likewise the ui-api
-role/device/credential/audit stores reset on reschedule until they move
-off local files.
 
 ## Local smoke test (fixtures)
 

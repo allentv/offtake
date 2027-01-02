@@ -63,13 +63,22 @@ When the store is non-empty the variable confers nothing, so a role revoked
 through the API cannot silently return on restart. There is no implicit
 admin: any other subject starts with no role.
 
-The store itself is `OFFTAKE_ROLES_FILE` (default `.offtake/roles.json`
-under the working directory; compose points it at the writable
-`/workspace/state` mount). It is plain JSON `{subject: role}` — hand edits
-take effect on restart. An unreadable or corrupt file reads as an empty
-store (fail closed, logged). Lockout recovery (a non-empty store with no
-admin) = edit the file, or clear it and restart with the bootstrap var; the
-day-to-day path is blocked by the last-admin guard below.
+The store itself derives from the artifact store root: it lives at
+`<root>/control-plane/roles.json`, a filesystem path or an `s3://` prefix
+exactly like the artifacts ([architecture.md](architecture.md)), so a
+restarted or rescheduled control plane resolves the same assignments and
+every request reads the store fresh. `OFFTAKE_ROLES_FILE` overrides the
+location explicitly — a path or an `s3://` URI, the legacy form kept for
+operators who need it; a pre-existing file at the old default is copied
+into the store once at boot, only when the store key is absent. The store
+is plain JSON `{subject: role}` — hand edits take effect on the next
+request. An unreadable or corrupt store reads as an empty store (fail
+closed, logged); an *unreachable* store fails closed differently — the
+request is rejected with the `503 store_unavailable` envelope and nothing
+is authorized on the strength of a read that did not succeed. Lockout
+recovery (a non-empty store with no admin) = fix the store, or clear it
+and restart with the bootstrap var; the day-to-day path is blocked by the
+last-admin guard below.
 
 ## Machine credentials
 

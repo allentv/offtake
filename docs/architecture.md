@@ -54,12 +54,12 @@ flowchart TB
 | Component | Tech | Role | Port |
 |---|---|---|---|
 | `proxy` | caddy:2-alpine | Single entrypoint: `/` (control-plane UI), `/api/`, `/airflow/`, `/docs/` (Caddyfile; see [ui.md](ui.md)) | 8080 → 80 |
-| `ui-api` | built from `runner/Dockerfile` (`python -m offtake.webapi`: FastAPI app + uvicorn, one worker) | Control-plane JSON API for the UI: declarative routers behind one ordered auth guard, job specs, run-history proxy to Airflow, run snapshots/lineage/freshness/catalog from the artifact store (`$OFFTAKE_ARTIFACTS_ROOT`); coordination files (approvals, CI staging, D7 transport) on the shared `volumes/artifacts` mount; generated OpenAPI contract at `/api/openapi.json` + `/api/docs` | internal 8081 |
+| `ui-api` | built from `runner/Dockerfile` (`python -m offtake.webapi`: FastAPI app + uvicorn, one worker) | Control-plane JSON API for the UI: declarative routers behind one ordered auth guard, job specs, run-history proxy to Airflow, run snapshots/lineage/freshness/catalog from the artifact store (`$OFFTAKE_ARTIFACTS_ROOT`); coordination state (approvals, CI staging, D7 transport) and the operational stores (roles, devices, credentials, audit) through the same store root (`control-plane/` keys) — no shared mount; generated OpenAPI contract at `/api/openapi.json` + `/api/docs` | internal 8081 |
 | `airflow` | derived image (`airflow/Dockerfile`): `apache/airflow:2.10.5` + `dbt-oss` + offtake, LocalExecutor | Scheduling, manual triggers, run history; DAG tasks run dbt in-container; a fixed `offtake` REST API user (env-configured password, `OFFTAKE_AIRFLOW_API_PASSWORD`) is created at startup | internal |
 | `airflow-db` | postgres:16-alpine | Airflow metadata **only** — unrelated to dbt warehouse targets | internal |
-| `runner` | built from `runner/` (`dbt-oss` + offtake) | CI execution worker: default command `offtake ci worker` runs the worker loop for delegated runs — a pull-based claim of queued CI runs off the shared artifacts mount, then `ci run`/`ci build` in a per-run workspace; manual one-offs still run dbt via `docker compose run runner <args>`. DAG tasks do not use it (they run in `airflow`, D2) | — |
+| `runner` | built from `runner/` (`dbt-oss` + offtake) | CI execution worker: default command `offtake ci worker` runs the worker loop for delegated runs — a pull-based claim of queued CI runs off the store root, then `ci run`/`ci build` in a per-run workspace; manual one-offs still run dbt via `docker compose run runner <args>`. DAG tasks do not use it (they run in `airflow`, D2) | — |
 | `rustfs` | rustfs/rustfs | S3-compatible object store: artifact state (D7), bucket `offtake-artifacts` | 9000 API, 9001 console |
-| `rustfs-init` | runner image (`offtake artifacts ensure`) | Idempotent bucket bootstrap (`--profile tools`) | — |
+| `rustfs-init` | runner image (`offtake artifacts ensure`) | Idempotent bucket bootstrap — a default one-shot `up -d` runs it and ui-api waits for its success (the control plane reads the store at boot) | — |
 | warehouse | bind mount `volumes/warehouse` | DuckDB file (D5) | — |
 
 Notes:
@@ -210,7 +210,7 @@ sanitized identifier → schema `dbt_<user>` and file
 chokepoint — with a dev identity present it can only produce the dev
 workspace, so the prod path is unreachable for dev-identified runs.
 
-### Artifact store — `src/offtake/artifacts.py`
+ ### Artifact store — `src/offtake/artifacts.py`
 
 ```
 <root>/<project>/<env>/manifest.json     # state comparisons, docs (D7)
@@ -218,7 +218,25 @@ workspace, so the prod path is unreachable for dev-identified runs.
 <root>/runs/<dag_id>/<run_id>/…          # run snapshots: manifest.json,
                                          # run_results.json, freshness.json,
                                          # selection.json, logs/<task>/attempt=N.log
+<root>/runs/ci/<run_id>/…                # CI staging: run.json + source.tar.gz
+<root>/_ci/worker.json                   # CI worker heartbeat
+<root>/approvals/<run_id>.json           # prod-apply approval records
+<root>/control-plane/roles.json          # role assignments
+<root>/control-plane/devices.json        # device grants
+<root>/control-plane/credentials.json    # machine credentials (hashes only)
+<root>/control-plane/audit/<seq>-<id>.json  # audit events (one object each)
 ```
+
+The root also serves **control-plane operational state** — approval
+records, CI staging, role assignments, device grants, machine credentials,
+and audit events — read and written through `src/offtake/documents.py`, a
+single scheme-dispatching helper (atomic temp-file + `os.replace` on a
+filesystem root, one `put_object` on an `s3://` prefix). Two processes
+configured with the same root observe each other's records with no shared
+volume between them, restarted processes find their own state, and an
+unreachable store fails **closed**: reads raise instead of reporting empty
+state, and the API answers the standard `503 store_unavailable` envelope
+rather than granting anything on a failed read.
 
 `root` = `$OFFTAKE_ARTIFACTS_ROOT`: a filesystem path (bind-mount mode) **or**
 an `s3://bucket/prefix` URI — the compose stack ships **RustFS** as the object
@@ -276,9 +294,12 @@ One append-only, tamper-evident event stream behind `audit.emit()`
 dropped — an audit outage never masks a business outcome). Events validate
 against the committed schema `src/offtake/schemas/audit-event.v1.json`
 (closed shape, `v: 1`, catalog `action` enum) and chain sha256 hashes
-(`prev_hash + "\n" + canonical JSON`) in a local SQLite store. The store is
-INSERT-only: no API, query parameter, or command updates or deletes an
-individual event; retention prunes by age only.
+(`prev_hash + "\n" + canonical JSON`) as **one JSON object per event**
+under `control-plane/audit/` in the store root — the chain travels as data
+(each event keeps its `seq` and `prev_hash`), so it survives a restart and
+verifies identically on either backend. The trail is append-only: no API,
+query parameter, or command updates or deletes an individual event;
+retention prunes by age only.
 
 Commands: `offtake audit verify` walks the chain read-only — exit `0`
 intact, `1` tampered or truncated (each problem named on stderr), `2` when
@@ -295,7 +316,7 @@ the server runs against the same bytes it writes.
 | `OFFTAKE_PROFILES_DIR` | project dir | CLI `--profiles-dir` default |
 | `OFFTAKE_STATE_DIR` | `<artifacts>/<dbt-project-name>/prod` | CLI `--state-dir` default |
 | `OFFTAKE_DOCS_DIR` | — (compose `airflow`/`runner`: `/workspace/docs`) | directory `offtake docs build` publishes the freshly generated site to after a successful generate, replacing its contents; unset = generate only. Compose points it at the `./volumes/docs` mount the proxy serves at `/docs/` |
-| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` (compose: `s3://offtake-artifacts` on `airflow`/`runner`/`ui-api`) | artifact store root — the store, a filesystem path **or** `s3://bucket/prefix`; snapshots (`runs/…`) and D7 state (`<project>/<env>/…`) both live under it, and ui-api's snapshot/lineage/freshness/catalog reads resolve from it |
+| `OFFTAKE_ARTIFACTS_ROOT` | `volumes/artifacts` (compose: `s3://offtake-artifacts` on `airflow`/`runner`/`ui-api`) | artifact store root — the store, a filesystem path **or** `s3://bucket/prefix`; snapshots (`runs/…`), D7 state (`<project>/<env>/…`), and control-plane operational state (`approvals/…`, `runs/ci/…`, `control-plane/…`) all live under it, and ui-api's snapshot/lineage/freshness/catalog reads resolve from it |
 | `AWS_ENDPOINT_URL` | — | boto3 endpoint (compose sets `http://rustfs:9000`) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | store credentials (compose defaults: `offtake` / `offtake-secret`) |
 | `OFFTAKE_DUCKDB_PATH` | `offtake.duckdb` | sample project profile (its parent dir is the warehouse root for dev files) |
@@ -313,8 +334,8 @@ the server runs against the same bytes it writes.
 | `AIRFLOW__SMTP__SMTP_HOST` / `AIRFLOW__SMTP__SMTP_PORT` / `AIRFLOW__SMTP__SMTP_USER` / `AIRFLOW__SMTP__SMTP_PASSWORD` / `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | Airflow's native SMTP, used for alert email and by `ui-api`'s notification test send |
 | `AIRFLOW__SMTP__SMTP_STARTTLS` | `true` | `false` disables STARTTLS on `ui-api`'s notification test send (compose passes it to `ui-api` only) |
 | `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` API user, created at container start — **server-side only**: the ui-api → Airflow proxy credential over the compose network, never a client credential |
-| `OFFTAKE_CREDENTIALS_FILE` | `$OFFTAKE_PROJECT_DIR/.offtake/credentials.json` (compose `ui-api`: `/var/lib/offtake/credentials.json`) | machine-credential store file (hashed `otk_…` entries); compose puts it on the writable `./volumes/credentials` mount because the project dir is read-only in the container |
-| `OFFTAKE_AUDIT_DB` | `volumes/audit/offtake-audit.db` (compose `ui-api`: `/workspace/audit/audit.db`) | append-only audit store (SQLite, `add-audit-log`); parent dir created on first write — compose keeps it on the writable `./volumes/audit` mount because the artifacts mount is read-only |
+| `OFFTAKE_CREDENTIALS_FILE` | `<root>/control-plane/credentials.json` | machine-credential store (hashed `otk_…` entries) — an explicit path or `s3://` URI overrides the root-derived location; a pre-existing legacy file at the old default is copied into the store once at boot, only when the store key is absent |
+| `OFFTAKE_AUDIT_DB` | `<root>/control-plane/audit/` | append-only audit store, one JSON object per event; an explicit path or `s3://` URI overrides the root-derived location, and an existing legacy SQLite file is migrated into the store once at boot (only while the store holds no events) |
 | `OFFTAKE_AUDIT_RETENTION_DAYS` | unset (`0` = keep events indefinitely) | age-only audit retention: events older than N days are swept at server startup and every 24h and filtered from `GET /api/audit` reads; no parameter ever removes a specific event. An unparseable value keeps everything (fails safe) |
 | `AIRFLOW_BASE_URL` | `http://localhost:8080/airflow` | orchestrator adapter's REST API base URL |
 

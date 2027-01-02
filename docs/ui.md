@@ -231,10 +231,10 @@ Two pieces in `docker-compose.yml`:
   `offtake.jobs.yml` from the mounted project, serves run snapshots,
   lineage, freshness, and catalog from the artifact store
   (`$OFFTAKE_ARTIFACTS_ROOT` — `s3://offtake-artifacts` in compose),
-  and keeps the role store on the writable `/workspace/state` mount.
-  The `volumes/artifacts` mount it still carries is coordination only
-  (approval records, CI staging, the D7 artifact transport) — see
-  [architecture.md](architecture.md) for the planned retirement.
+  and serves operational state — approval records, CI staging, the D7
+  artifact transport, and the role/device/credential/audit stores — from
+  the same store root (`control-plane/` keys); it carries no coordination
+  or state mount ([architecture.md](architecture.md)).
 
 Environment as compose sets it on `ui-api`:
 
@@ -250,8 +250,7 @@ Environment as compose sets it on `ui-api`:
 | `OFFTAKE_USERS_FILE` / `OFFTAKE_SESSION_TTL` | `${…:-}` / `${…:-86400}` | verifier-line file (merged with the env lines); session TTL in seconds |
 | `OFFTAKE_OIDC_ISSUER` / `OFFTAKE_OIDC_CLIENT_ID` / `OFFTAKE_OIDC_CLIENT_SECRET` / `OFFTAKE_OIDC_SCOPES` / `OFFTAKE_OIDC_REDIRECT_URI` | `${…:-}` passthrough | OIDC single sign-on; empty = method not offered ([authentication.md](authentication.md)) |
 | `OFFTAKE_BOOTSTRAP_ADMINS` | `${OFFTAKE_BOOTSTRAP_ADMINS:-offtake}` | comma-separated subjects seeded `admin` on first boot only — only while the role store is empty, so revocations stick across restarts ([authorization.md](authorization.md)) |
-| `OFFTAKE_ROLES_FILE` | `${OFFTAKE_ROLES_FILE:-/workspace/state/roles.json}` | durable role store (JSON `{subject: role}`) on the writable state mount — the code default `.offtake/roles.json` lands under the read-only project dir in the container ([authorization.md](authorization.md)) |
-| `OFFTAKE_CREDENTIALS_FILE` | `${OFFTAKE_CREDENTIALS_FILE:-/var/lib/offtake/credentials.json}` | machine-credential store on the writable `./volumes/credentials` mount — the code default `.offtake/credentials.json` lands under the read-only project dir in the container |
+| `OFFTAKE_ROLES_FILE` / `OFFTAKE_DEVICES_FILE` / `OFFTAKE_CREDENTIALS_FILE` | not set — derived from `OFFTAKE_ARTIFACTS_ROOT` above (`control-plane/roles.json`, `devices.json`, `credentials.json`) | operational-state stores take their locations from the store root; set any of them only to override with an explicit path or `s3://` URI ([authorization.md](authorization.md)) |
 
 ## Local development
 

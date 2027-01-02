@@ -69,6 +69,18 @@ the provider's callback URL. The ID token is validated with an RS256
 signature plus `iss`, `aud`, `exp` and the `nonce` bound to the
 authorization request.
 
+## Machine credentials (bearer tokens)
+
+Programmatic clients (CI, scripts) authenticate with `Bearer otk_…`
+tokens backed by the machine-credential store — one-way hashes only,
+revealed exactly once at issuance ([ci.md](ci.md)). That store derives
+from the artifact store root at `<root>/control-plane/credentials.json`
+(a filesystem path or `s3://` prefix, [architecture.md](architecture.md));
+`OFFTAKE_CREDENTIALS_FILE` overrides the location with an explicit path
+or `s3://` URI. The store survives restarts with the root, and one that
+cannot be reached rejects the request with `503 store_unavailable` —
+never a silent pass.
+
 ## Sessions
 
 - Server-side token in an **`HttpOnly`** cookie (`SameSite=Lax`), default

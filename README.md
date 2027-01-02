@@ -50,8 +50,7 @@ state-comparison build.
 ```bash
 git clone https://github.com/allentv/offtake.git && cd offtake
 mise install && (cd web && pnpm install && pnpm build)  # control-plane UI bundle
-docker compose up -d
-docker compose --profile tools run --rm rustfs-init   # one-time: artifact bucket
+docker compose up -d                                # includes the one-shot bucket bootstrap
 # Control UI:  http://localhost:8080/          (docs/ui.md)
 # Airflow UI:  http://localhost:8080/airflow
 # Docs site:   http://localhost:8080/docs/
