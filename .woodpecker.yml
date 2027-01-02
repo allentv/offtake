@@ -96,3 +96,25 @@ steps:
       DOCKER_HOST: tcp://docker:2375
     commands:
       - docker compose build runner
+  # Two-replica acceptance (add-ha-phase2-deployment D6): the kind-based
+  # end-to-end run in deploy/ha-acceptance.sh — readiness gate, cross-replica
+  # state sharing, drain contract, PodDisruptionBudget behaviour. Manual or
+  # scheduled only: it creates a disposable cluster and takes minutes. Last
+  # step on purpose — Dockerfile.proxy copies web/dist, which the `web` step
+  # above produces into the shared workspace. The tools are pinned to the
+  # local equivalents documented in docs/kubernetes.md (kind v0.30.0,
+  # kubectl v1.38.0, helm v3.16.4 matching the chart CI image).
+  ha-acceptance:
+    image: docker:cli
+    environment:
+      DOCKER_HOST: tcp://docker:2375
+    when:
+      event: [manual, cron]
+    commands:
+      - apk add --no-cache bash curl jq
+      - curl -fsSL https://kind.sigs.k8s.io/dl/v0.30.0/kind-linux-amd64 -o /usr/local/bin/kind && chmod +x /usr/local/bin/kind
+      - curl -fsSL https://dl.k8s.io/release/v1.38.0/bin/linux/amd64/kubectl -o /usr/local/bin/kubectl && chmod +x /usr/local/bin/kubectl
+      - curl -fsSL https://get.helm.sh/helm-v3.16.4-linux-amd64.tar.gz | tar -xz -C /tmp && mv /tmp/linux-amd64/helm /usr/local/bin/helm
+      - docker build -f Dockerfile.proxy -t offtake/proxy:0.1.0 .
+      - docker compose build airflow && docker build -f Dockerfile.app -t offtake/airflow-app:0.1.0 .
+      - ./deploy/ha-acceptance.sh

@@ -336,6 +336,42 @@ curl http://localhost:8080/airflow/health           # metadatabase + scheduler h
 The same fixture values file is what CI lints and renders
 (`charts/offtake/ci/fixture-values.yaml`).
 
+## Two-replica acceptance (kind)
+
+The HA contract — two replicas serving one state store, the dependency
+readiness gate, the drain contract, the disruption budget — is proven
+end-to-end by `deploy/ha-acceptance.sh` against a disposable cluster.
+Prerequisites are the smoke test's: the two images built (the proxy
+image needs `web/dist` first), `kind`, `kubectl`, `helm`, `docker`,
+`curl`, and `jq` on PATH, everything run from the repository root:
+
+```bash
+cd web && pnpm build && cd ..    # Dockerfile.proxy copies web/dist
+docker build -f Dockerfile.proxy -t offtake/proxy:0.1.0 .
+docker compose build airflow && docker build -f Dockerfile.app -t offtake/airflow-app:0.1.0 .
+
+./deploy/ha-acceptance.sh
+```
+
+The run asserts, in order: the render assertions; two Ready ui-api pods
+with the PDB present; the unauthenticated readiness contract (200 with
+a status-only body when healthy, 503 when the object store stops while
+liveness keeps the pod alive, recovery after the store returns);
+cross-replica state sharing (a session established against replica A
+authorizes against B, an approval decided through A is read through B,
+audit events appended on both replicas pass `offtake audit verify`); the
+drain contract (a compile in flight when SIGTERM lands completes and
+its audit event is durable before the replacement pod is Ready, while
+the surviving replica serves every request throughout); and the
+disruption budget (one eviction allowed at two replicas, the second
+eviction and `kubectl drain` blocked, both released after scaling to
+one replica — where no budget renders).
+
+The cluster is torn down on exit; keep it for inspection with
+`HA_KEEP=1 ./deploy/ha-acceptance.sh`. CI runs the same script as the
+manual/scheduled `ha-acceptance` job (`.woodpecker.yml`), while the
+render assertions run on every chart change.
+
 ## Upgrade and uninstall
 
 ```bash
