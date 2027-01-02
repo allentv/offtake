@@ -179,13 +179,15 @@ uiApi:
   # OFFTAKE_USERS_FILE — empty = code default (auth.users is the shipped path).
   usersFile: ""
   sessionTtl: "86400" # OFFTAKE_SESSION_TTL
-  # Writable-state paths — the compose mount destinations, now pod-local
-  # scratch (roles/devices/credentials/audit survive restarts of neither the
-  # pod nor the node; see docs/kubernetes.md for what that means).
-  rolesFile: /workspace/state/roles.json
-  devicesFile: /workspace/state/devices.json
-  credentialsFile: /var/lib/offtake/credentials.json
-  auditDb: /workspace/audit/audit.db
+  # Operational-state store overrides — empty derives each location from
+  # s3.artifactsRoot (control-plane/roles.json, devices.json, credentials.json
+  # and audit/), so every store survives rescheduling with the object store
+  # (add-durable-control-plane-state). Set only for an explicit filesystem
+  # path or s3:// URI; see docs/kubernetes.md for the persistence boundary.
+  rolesFile: ""
+  devicesFile: ""
+  credentialsFile: ""
+  auditDb: ""
   auditRetentionDays: "" # OFFTAKE_AUDIT_RETENTION_DAYS — empty keeps events
   dbtVersion: "2.0.15" # OFFTAKE_DBT_VERSION — must match the image's dbt-oss
 

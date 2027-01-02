@@ -22,7 +22,6 @@ __all__ = [
     "client_of",
     "default_jobs_file",
     "identity_of",
-    "mount_of",
     "principal",
     "raw_body",
     "seam",
@@ -44,12 +43,6 @@ def seam(request: Request, name: str) -> Any:
     if state is not None and name in state:
         return state[name]
     return getattr(request.app.state, name, None)
-
-
-def mount_of(request: Request) -> Any:
-    """The snapshot/lineage mount (an injected mount IS the store root)."""
-    mount = seam(request, "mount")
-    return ARTIFACTS_MOUNT if mount is None else mount
 
 
 def store_root_of(request: Request) -> str:

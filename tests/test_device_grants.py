@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -99,9 +100,99 @@ def test_replace_failure_raises_and_leaves_the_original_intact(
 
     assert path.read_text(encoding="utf-8") == original  # original untouched
     assert grants.load() == {"dev-1": record()}  # and dev-2 never landed
-    # the failed write's temp file was cleaned up (roles.json is the
-    # conftest role store sharing this tmp dir)
-    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".devices.json")]
+    # the failed write's temp file was cleaned up (the document helper's
+    # mkstemp file shares this dir with the conftest roles.json)
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith((".devices.json", ".tmp-"))]
+
+
+# --- 3.3: restart survival, both backends -----------------------------------
+
+
+@pytest.mark.parametrize("backend", ["fs", "s3"])
+def test_grants_survive_process_replacement(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, fake_s3, backend: str
+) -> None:
+    if backend == "fs":
+        monkeypatch.setenv(grants.DEVICES_FILE_ENV, str(tmp_path / "devices.json"))
+    else:
+        monkeypatch.setenv(grants.DEVICES_FILE_ENV, "s3://state/control-plane/devices.json")
+    grants.put(record())
+    grants.put(record("dev-2", subject="bob", revoked=True))
+
+    # Replacement process: only the same store root carries over.
+    assert grants.load() == {"dev-1": record(), "dev-2": record("dev-2", subject="bob", revoked=True)}
+    assert grants.active("dev-1") == record()
+    assert grants.active("dev-2") is None  # a revoked grant still reads, still inactive
+
+
+# --- 5.1: legacy copy-up (D5) -----------------------------------------------
+
+
+def _write_legacy(tmp_path, monkeypatch: pytest.MonkeyPatch, payload: str) -> Path:
+    """Legacy grant store on its old code-default path (cwd-relative ``.offtake/``)."""
+    monkeypatch.chdir(tmp_path)
+    legacy = grants.LEGACY_DEVICES_FILE
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(payload)
+    return legacy
+
+
+def test_import_legacy_copies_preexisting_local_data_into_an_empty_store(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"dev-1": record()}))
+
+    assert grants.import_legacy() is True
+
+    assert grants.load() == {"dev-1": record()}
+
+
+def test_import_legacy_never_overwrites_an_existing_store_key(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grants.put(record("dev-live"))
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"dev-1": record()}))
+
+    assert grants.import_legacy() is False
+
+    assert grants.load() == {"dev-live": record("dev-live")}
+
+
+def test_import_legacy_second_start_changes_nothing(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"dev-1": record()}))
+
+    assert grants.import_legacy() is True
+    assert grants.import_legacy() is False  # second boot: the key is present now
+
+    assert grants.load() == {"dev-1": record()}
+
+
+def test_import_legacy_warns_and_skips_a_corrupt_legacy_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_legacy(tmp_path, monkeypatch, "{not json at all")
+    assert grants.import_legacy() is False  # never crash boot, never import garbage
+
+    _write_legacy(tmp_path, monkeypatch, json.dumps(["not", "an", "object"]))
+    assert grants.import_legacy() is False
+
+    assert not (tmp_path / "devices.json").exists()  # no garbage landed in the store
+    assert grants.load() == {}
+
+
+def test_import_legacy_propagates_store_write_failures(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"dev-1": record()}))
+
+    def boom(src, dst) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError, match="replace failed"):
+        grants.import_legacy()
 
 
 # --- pending registrations: create → poll → decide, or lapse ----------------

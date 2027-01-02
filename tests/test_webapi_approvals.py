@@ -66,7 +66,7 @@ def test_gated_apply_trigger_pends_with_a_requester_record(
     assert payload["approval"] == "pending"
     run_id = payload["run_id"]
     assert calls == [{"job": "ship", "run_id": run_id}]  # id allocated before trigger
-    record = approvals.read(run_id, mount=tmp_path)
+    record = approvals.read(run_id, root=tmp_path)
     assert record is not None
     assert record["status"] == "pending"
     assert record["job"] == "ship"
@@ -84,7 +84,7 @@ def test_non_apply_trigger_returns_the_unchanged_shape_and_no_record(
     assert status == 200
     assert payload == {"run_id": "nightly__20261231T120000000000"}
     assert calls[0]["run_id"] is None  # adapter allocated its own id
-    assert approvals.list_records(mount=tmp_path) == []
+    assert approvals.list_records(root=tmp_path) == []
 
 
 def test_approval_exempt_trigger_runs_ungated(
@@ -98,7 +98,7 @@ def test_approval_exempt_trigger_runs_ungated(
     assert status == 200
     assert payload == {"run_id": "free-for-all__20261231T120000000000"}
     assert calls[0]["run_id"] is None
-    assert approvals.list_records(mount=tmp_path) == []
+    assert approvals.list_records(root=tmp_path) == []
 
 
 def test_rerun_of_gated_apply_requests_fresh_approval(
@@ -113,7 +113,7 @@ def test_rerun_of_gated_apply_requests_fresh_approval(
 
     assert status == 200
     assert payload["approval"] == "pending"
-    record = approvals.read(payload["run_id"], mount=tmp_path)
+    record = approvals.read(payload["run_id"], root=tmp_path)
     assert record is not None
     assert record["requester"] == "test"
     assert payload["run_id"] != "ship__old"
@@ -131,14 +131,14 @@ def test_rerun_of_non_apply_run_returns_the_unchanged_shape(
 
     assert status == 200
     assert payload == {"run_id": "nightly__20261231T120000000000"}
-    assert approvals.list_records(mount=tmp_path) == []
+    assert approvals.list_records(root=tmp_path) == []
 
 
 # --- tasks 4.1–4.4: the decision API ---------------------------------------
 
 
 def _record(mount: Path, run_id: str = "ship__r1", requester: str = "alice") -> dict:
-    return approvals.create(run_id, "ship", requester, mount=mount)
+    return approvals.create(run_id, "ship", requester, root=mount)
 
 
 def _stub_run(monkeypatch: pytest.MonkeyPatch, state: str = "running") -> None:
@@ -175,7 +175,7 @@ def test_list_filters_by_status_and_defaults_to_pending(
 ) -> None:
     _record(tmp_path, "ship__r1")
     _record(tmp_path, "ship__r2")
-    approvals.decide("ship__r2", "approved", "admin", mount=tmp_path)
+    approvals.decide("ship__r2", "approved", "admin", root=tmp_path)
     _stub_history(monkeypatch, ["ship__r1", "ship__r2"])
 
     status, payload = route_request("GET", "/api/apply-requests", mount=tmp_path)
@@ -232,7 +232,7 @@ def test_deciding_an_already_decided_request_is_409(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _record(tmp_path)
-    approvals.decide("ship__r1", "approved", "admin", mount=tmp_path)
+    approvals.decide("ship__r1", "approved", "admin", root=tmp_path)
     _stub_run(monkeypatch)
 
     status, payload = route_request(
@@ -241,7 +241,7 @@ def test_deciding_an_already_decided_request_is_409(
 
     assert status == 409
     assert payload["error"]["code"] == "already_decided"
-    record = approvals.read("ship__r1", mount=tmp_path)
+    record = approvals.read("ship__r1", root=tmp_path)
     assert record is not None and record["status"] == "approved"  # unchanged
 
 
@@ -261,7 +261,7 @@ def test_non_admin_decision_is_403_forbidden(
 
     assert status == 403
     assert payload["error"]["code"] == "forbidden"
-    record = approvals.read("ship__r1", mount=tmp_path)
+    record = approvals.read("ship__r1", root=tmp_path)
     assert record is not None and record["status"] == "pending"  # unchanged
 
 
@@ -277,7 +277,7 @@ def test_self_approval_is_refused_and_record_stays_pending(
 
     assert status == 403
     assert payload["error"]["code"] == "separation_of_duties"
-    record = approvals.read("ship__r1", mount=tmp_path)
+    record = approvals.read("ship__r1", root=tmp_path)
     assert record is not None and record["status"] == "pending"
 
 
@@ -358,7 +358,7 @@ def test_approve_on_a_terminal_run_is_409_and_reject_closes_it(
     )
     assert status == 409
     assert payload["error"]["code"] == "run_not_awaiting"
-    record = approvals.read("ship__r1", mount=tmp_path)
+    record = approvals.read("ship__r1", root=tmp_path)
     assert record is not None and record["status"] == "pending"  # stays pending until rejected
 
     status, payload = route_request(
@@ -368,7 +368,7 @@ def test_approve_on_a_terminal_run_is_409_and_reject_closes_it(
         mount=tmp_path,
     )
     assert status == 200
-    record = approvals.read("ship__r1", mount=tmp_path)
+    record = approvals.read("ship__r1", root=tmp_path)
     assert record is not None and record["status"] == "rejected"  # closed
 
 
@@ -383,7 +383,7 @@ def test_decide_on_a_vanished_run_is_404(
     )
     assert status == 404
     assert payload["error"]["code"] == "not_found"
-    record = approvals.read("ship__r1", mount=tmp_path)
+    record = approvals.read("ship__r1", root=tmp_path)
     assert record is not None and record["status"] == "pending"
 
 

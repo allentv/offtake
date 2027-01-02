@@ -19,17 +19,17 @@ from .auth import _audit_actor, _require_permission
 from .payloads import ApiError, Json, _json_body, _steps_payload, default_jobs_file, run_payload
 
 
-def _approval_by_run(mount: Path) -> dict[str, str]:
-    """One directory read per list call: run id → approval status (D2)."""
+def _approval_by_run(root: Path | str) -> dict[str, str]:
+    """One store listing per list call: run id → approval status (D2)."""
     return {
         str(record.get("run_id")): str(record.get("status"))
-        for record in approvals.list_records(mount=mount)
+        for record in approvals.list_records(root=root)
         if record.get("run_id") is not None and record.get("status") is not None
     }
 
 
 def _trigger_job(
-    name: str, jobs_file: Path | None, identity: rbac.Identity | None, mount: Path
+    name: str, jobs_file: Path | None, identity: rbac.Identity | None, root: Path | str
 ) -> tuple[int, Json]:
     """``POST /api/jobs/{name}/run`` — start a run, return its id (D3).
 
@@ -68,7 +68,7 @@ def _trigger_job(
     gated = job.apply and not job.approval_exempt
     if gated:
         allocated = new_run_id(name)
-        approvals.create(allocated, name, subject, mount=mount)
+        approvals.create(allocated, name, subject, root=root)
         run_id = AirflowAdapter().trigger(name, run_id=allocated)
     else:
         run_id = AirflowAdapter().trigger(name)
@@ -87,7 +87,7 @@ def _trigger_job(
 
 
 def _rerun(
-    run_id: str, jobs_file: Path | None, identity: rbac.Identity | None, mount: Path
+    run_id: str, jobs_file: Path | None, identity: rbac.Identity | None, root: Path | str
 ) -> tuple[int, Json]:
     """``POST /api/runs/{run_id}/rerun`` — re-trigger the run's own job."""
     subject, actor_type = _audit_actor(identity)
@@ -128,7 +128,7 @@ def _rerun(
     gated = entry is not None and entry.apply and not entry.approval_exempt
     if gated:
         allocated = new_run_id(job)
-        approvals.create(allocated, job, subject, mount=mount)
+        approvals.create(allocated, job, subject, root=root)
         triggered = AirflowAdapter().trigger(job, run_id=allocated)
     else:
         triggered = AirflowAdapter().trigger(job)
@@ -146,13 +146,13 @@ def _rerun(
     return 200, payload
 
 
-def _runs_list(query: dict[str, list[str]], jobs_file: Path | None, mount: Path) -> tuple[int, Json]:
+def _runs_list(query: dict[str, list[str]], jobs_file: Path | None, root: Path | str) -> tuple[int, Json]:
     job = query.get("job", [None])[0]
     if job is not None:
         spec = load_job_spec(jobs_file or default_jobs_file())
         if all(candidate.name != job for candidate in spec.jobs):
             raise ApiError(404, "not_found", f"unknown job: {job!r}")
-    approvals_by_run = _approval_by_run(mount)
+    approvals_by_run = _approval_by_run(root)
     return 200, {
         "runs": [
             run_payload(run, approvals_by_run.get(str(run.get("dag_run_id"))))
@@ -167,7 +167,7 @@ def _runs_list(query: dict[str, list[str]], jobs_file: Path | None, mount: Path)
 TERMINAL_RUN_STATES = frozenset({"success", "failed"})
 
 
-def _apply_requests(query: dict[str, list[str]], mount: Path) -> tuple[int, Json]:
+def _apply_requests(query: dict[str, list[str]], root: Path | str) -> tuple[int, Json]:
     """``GET /api/apply-requests[?status=...]`` — approval records (spec).
 
     Undecided by default. Records whose runs no longer exist are dropped:
@@ -178,7 +178,7 @@ def _apply_requests(query: dict[str, list[str]], mount: Path) -> tuple[int, Json
     allowed = ("pending", "approved", "rejected", "all")
     if status not in allowed:
         raise ApiError(400, "invalid_request", f"status must be one of {', '.join(allowed)}")
-    records = approvals.list_records(mount=mount)
+    records = approvals.list_records(root=root)
     if status != "all":
         records = [record for record in records if record.get("status") == status]
     if not records:
@@ -191,7 +191,7 @@ def _apply_decision(
     run_id: str,
     decision: str,
     body: bytes | None,
-    mount: Path,
+    root: Path | str,
     identity: rbac.Identity | None,
 ) -> tuple[int, Json]:
     """``POST /api/apply-requests/{run_id}/approve|reject`` — one admin decision.
@@ -208,7 +208,7 @@ def _apply_decision(
     reason = data.get("reason")
     if reason is not None and not isinstance(reason, str):
         raise ApiError(400, "invalid_request", "reason must be a string")
-    record = approvals.read(run_id, mount=mount)
+    record = approvals.read(run_id, root=root)
     if record is None:
         raise ApiError(404, "not_found", f"no approval request for run: {run_id!r}")
     if record.get("status") != "pending":
@@ -235,7 +235,7 @@ def _apply_decision(
             f"run {run_id!r} already finished ({run.get('state')}); only a live run can be approved",
         )
     try:
-        decided = approvals.decide(run_id, decision, approver=subject, reason=reason, mount=mount)
+        decided = approvals.decide(run_id, decision, approver=subject, reason=reason, root=root)
     except approvals.NotFound:
         raise ApiError(404, "not_found", f"no approval request for run: {run_id!r}") from None
     except approvals.AlreadyDecided:
@@ -263,13 +263,13 @@ def _apply_decision(
     return 200, decided
 
 
-def _run_detail(run_id: str, mount: Path) -> tuple[int, Json]:
+def _run_detail(run_id: str, root: Path | str) -> tuple[int, Json]:
     """``GET /api/runs/{run_id}`` — the run payload with approval overlay and ordered steps."""
     run = find_run(run_id)
     if run is None:
         raise ApiError(404, "not_found", f"unknown run: {run_id!r}")
     steps = list_run_steps(str(run["dag_id"]), run_id)
-    record = approvals.read(run_id, mount=mount)
+    record = approvals.read(run_id, root=root)
     approval = str(record.get("status")) if record is not None else None
     return 200, {"run": run_payload(run, approval), "steps": _steps_payload(steps)}
 

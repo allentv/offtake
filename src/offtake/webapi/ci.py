@@ -1,22 +1,27 @@
-"""CI runner endpoints: run create/status/topology and artifact transport (D2/D3/D6)."""
+"""CI runner endpoints: run create/status/topology and artifact transport (D2/D3/D6).
+
+Every read/write goes through :mod:`offtake.documents` at the store root
+(durable state D3/D7), so the worker drains what this module stages on
+either backend — no shared volume implied.
+"""
 
 from __future__ import annotations
 
 import base64
 import hashlib
-import json
 import logging
 import secrets
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .. import documents
 from .auth import _one_segment
 from .payloads import ApiError, ArtifactPayload, Json, _json_body
 
 log = logging.getLogger(__name__)
 
-# add-ci-runner-topology: CI runs are staged under the shared artifacts mount
-# (D2) and the worker's liveness file backs the auto probe (D1/D5).
+# add-ci-runner-topology: CI runs are staged under the store root (D2) and
+# the worker's liveness file backs the auto probe (D1/D5).
 CI_STATUSES = frozenset({"queued", "running", "passed", "failed", "error"})
 # D3: bound on the decoded source archive — 50 MiB, monkeypatched down in tests.
 CI_SOURCE_MAX_BYTES = 50 * 1024 * 1024
@@ -27,7 +32,7 @@ CI_HEARTBEAT_FRESH_S = 3 * CI_HEARTBEAT_INTERVAL_S
 API_ARTIFACT_NAMES = frozenset({"manifest.json", "run_results.json", "catalog.json"})
 
 
-def _ci_create(body: bytes | None, mount: Path) -> tuple[int, Json]:
+def _ci_create(body: bytes | None, root: Path | str) -> tuple[int, Json]:
     """``POST /api/ci/runs`` — validate, then stage run.json + source for the worker (D2/D3).
 
     Every validation failure raises before anything is written, so an
@@ -69,12 +74,10 @@ def _ci_create(body: bytes | None, mount: Path) -> tuple[int, Json]:
         not isinstance(digest, str) or digest.lower() != hashlib.sha256(raw).hexdigest()
     ):
         raise ApiError(400, "invalid_request", "source.sha256 does not match the decoded source")
-    # All validation passed — stage the run (D2): source first, then run.json,
-    # whose appearance is what the worker polls for.
+    # All validation passed — stage the run (D2): source first (binary), then
+    # run.json, whose appearance is what the worker polls for.
     run_id = f"ci_{secrets.token_hex(12)}"
-    run_dir = mount / "runs" / "ci" / run_id
-    run_dir.mkdir(parents=True)
-    (run_dir / "source.tar.gz").write_bytes(raw)
+    documents.write_bytes(root, f"runs/ci/{run_id}/source.tar.gz", raw)
     schema = f"offtake_ci_{pr}"
     record: Json = {
         "v": 1,
@@ -91,23 +94,23 @@ def _ci_create(body: bytes | None, mount: Path) -> tuple[int, Json]:
         "started_at": None,
         "finished_at": None,
     }
-    (run_dir / "run.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    documents.put(root, f"runs/ci/{run_id}/run.json", record)
     return 201, {"v": 1, "run_id": run_id, "pr": pr, "schema": schema, "status": "queued"}
 
 
-def _ci_status(run_id: str, mount: Path) -> tuple[int, Json]:
+def _ci_status(run_id: str, root: Path | str) -> tuple[int, Json]:
     """``GET /api/ci/runs/{run_id}`` — the run record the worker updates in place (D2)."""
     if not _one_segment(run_id):
         raise ApiError(404, "not_found", f"unknown ci run: {run_id!r}")
-    path = mount / "runs" / "ci" / run_id / "run.json"
-    if not path.is_file():
-        raise ApiError(404, "not_found", f"unknown ci run: {run_id!r}")
+    key = f"runs/ci/{run_id}/run.json"
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        log.warning("ci run record unreadable at %s: %s", path, exc)
+        record = documents.get(root, key)
+    except documents.CorruptDocument as exc:
+        log.warning("ci run record unreadable at %s: %s", key, exc)
         raise ApiError(404, "not_found", f"unreadable ci run: {run_id!r}") from None
-    status = record.get("status") if isinstance(record, dict) else None
+    if record is None:
+        raise ApiError(404, "not_found", f"unknown ci run: {run_id!r}")
+    status = record.get("status")
     if status not in CI_STATUSES:
         raise ApiError(404, "not_found", f"unreadable ci run: {run_id!r}")
     return 200, {
@@ -123,22 +126,20 @@ def _ci_status(run_id: str, mount: Path) -> tuple[int, Json]:
     }
 
 
-def _ci_topology(mount: Path) -> tuple[int, Json]:
+def _ci_topology(root: Path | str) -> tuple[int, Json]:
     """``GET /api/ci/topology`` — worker liveness + last warehouse probe (D1/D5).
 
-    Absent or unreadable heartbeat files read as not-ready — the auto rule
-    falls back to local, never to a guessed readiness.
+    An absent or unreadable heartbeat reads as not-ready — the auto rule
+    falls back to local, never to a guessed readiness. Store failures
+    raise (D6), never this fallback.
     """
     unavailable: Json = {"runner_available": False, "warehouse_reachable": False, "heartbeat_at": None}
-    path = mount / "_ci" / "worker.json"
-    if not path.is_file():
-        return 200, unavailable
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        log.warning("worker heartbeat unreadable at %s: %s", path, exc)
+        record = documents.get(root, "_ci/worker.json")
+    except documents.CorruptDocument as exc:
+        log.warning("worker heartbeat unreadable at %s: %s", "_ci/worker.json", exc)
         return 200, unavailable
-    if not isinstance(record, dict):
+    if record is None:
         return 200, unavailable
     heartbeat_at = record.get("heartbeat_at")
     fresh = False
@@ -157,31 +158,31 @@ def _ci_topology(mount: Path) -> tuple[int, Json]:
     }
 
 
-def _artifact_path(project: str, env: str, name: str, mount: Path) -> Path:
-    """D7 layout under the injected mount; unknown names and unsafe segments are 404s (D6)."""
+def _artifact_key(project: str, env: str, name: str) -> str:
+    """D7 key ``<project>/<env>/<name>``; unknown names and unsafe segments are 404s (D6)."""
     if name not in API_ARTIFACT_NAMES:
         raise ApiError(404, "not_found", f"unknown artifact: {name!r}")
     if not _one_segment(project) or not _one_segment(env):
         raise ApiError(404, "not_found", f"unknown artifact path: {project!r}/{env!r}")
-    return mount / project / env / name
+    return f"{project}/{env}/{name}"
 
 
-def _artifact_get(project: str, env: str, name: str, mount: Path) -> tuple[int, Json]:
+def _artifact_get(project: str, env: str, name: str, root: Path | str) -> tuple[int, Json]:
     """``GET /api/artifacts/{project}/{env}/{name}`` — serve the stored JSON, 404 envelope when absent (D6)."""
-    path = _artifact_path(project, env, name, mount)
-    if not path.is_file():
-        raise ApiError(404, "not_found", f"artifact not found: {name!r}")
+    key = _artifact_key(project, env, name)
     try:
-        content = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        log.warning("artifact unreadable at %s: %s", path, exc)
+        content = documents.get(root, key)
+    except documents.CorruptDocument as exc:
+        log.warning("artifact unreadable at %s: %s", key, exc)
         raise ApiError(404, "not_found", f"artifact unreadable: {name!r}") from None
-    if not isinstance(content, dict):
-        raise ApiError(404, "not_found", f"artifact unreadable: {name!r}")
+    if content is None:
+        raise ApiError(404, "not_found", f"artifact not found: {name!r}")
     return 200, ArtifactPayload(content, name)
 
 
-def _artifact_post(project: str, env: str, name: str, body: bytes | None, mount: Path) -> tuple[int, Json]:
+def _artifact_post(
+    project: str, env: str, name: str, body: bytes | None, root: Path | str
+) -> tuple[int, Json]:
     """``POST /api/artifacts/{project}/{env}/{name}`` — persist a JSON object under D7 (D6).
 
     Validation completes before anything is written: a manifest whose
@@ -189,7 +190,7 @@ def _artifact_post(project: str, env: str, name: str, body: bytes | None, mount:
     the envelope and the store stays untouched (the CLI's seed rule
     relies on that).
     """
-    path = _artifact_path(project, env, name, mount)
+    key = _artifact_key(project, env, name)
     if not body:
         raise ApiError(400, "invalid_request", "request body must be a JSON object")
     data = _json_body(body)  # 400 envelope for any non-object JSON
@@ -202,6 +203,5 @@ def _artifact_post(project: str, env: str, name: str, body: bytes | None, mount:
                 "invalid_request",
                 f"manifest metadata.project_name {project_name!r} does not match {project!r}",
             )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    documents.put(root, key, data)
     return 200, {"project": project, "env": env, "name": name, "written": True}

@@ -238,7 +238,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--mount",
         type=Path,
         default=None,
-        help="artifacts mount root (env: OFFTAKE_CI_MOUNT; default: the stack mount /workspace/artifacts)",
+        help="CI staging root (env: OFFTAKE_CI_MOUNT; default: the store root $OFFTAKE_ARTIFACTS_ROOT)",
     )
     ci_worker.add_argument(
         "--workspace-root",

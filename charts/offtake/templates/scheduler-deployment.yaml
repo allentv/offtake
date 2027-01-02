@@ -78,8 +78,6 @@ spec:
               readOnly: true
             - name: logs
               mountPath: /opt/airflow/logs
-            - name: artifacts
-              mountPath: /workspace/artifacts
             - name: warehouse
               mountPath: /workspace/warehouse
       volumes:
@@ -87,8 +85,6 @@ spec:
           configMap:
             name: {{ include "offtake.fullname" . }}-dags
         - name: logs
-          emptyDir: {}
-        - name: artifacts
           emptyDir: {}
         - name: warehouse
           emptyDir: {}

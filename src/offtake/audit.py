@@ -5,19 +5,24 @@ keyword-only, validates against the committed schema
 ``schemas/audit-event.v1.json`` — an invalid event is logged and dropped, a
 contract bug caught by tests, never a business failure — normalizes ``ts``
 to fixed-precision UTC, chains the event (sha256 over ``prev_hash`` +
-canonical JSON) and appends it to a local SQLite store behind
-``OFFTAKE_AUDIT_DB``. It never raises: an audit outage must never mask or
-reverse an outcome such as a triggered run or an established login (spec).
+canonical JSON) and persists it as one JSON object in the audit store
+behind ``OFFTAKE_AUDIT_DB`` (see :mod:`offtake.audit_store`: a directory
+path or ``s3://`` URI override, an existing regular file there is the
+legacy SQLite migration source, otherwise ``<root>/control-plane/audit/``).
+It never raises: an audit outage must never mask or reverse an outcome
+such as a triggered run or an established login (spec).
 
 The store is INSERT-only — no code path updates or deletes an individual
-row. Retention prunes by age only (``OFFTAKE_AUDIT_RETENTION_DAYS``, D6):
+event; retention prunes by age only (``OFFTAKE_AUDIT_RETENTION_DAYS``, D6):
 a read-side cutoff on every query plus a sweep at server startup and every
-24h. ``verify`` walks the chain in ``seq`` order for tamper evidence (D7):
-``[]`` = intact, problems = tampered/truncated, :class:`StoreUnavailable`
-= missing or unreadable store — the CLI maps those to exit 0/1/2.
-``query`` serves ``GET /api/audit``: keyset pagination on ``seq`` (newest
-first) so pages stay stable under concurrent appends, AND-ed filters, and
-the retention cutoff applied on every read.
+24h, never lowering the ``head.json`` high-water mark. ``verify`` walks
+the chain in ``seq`` order for tamper evidence (D7): ``[]`` = intact,
+problems = tampered/truncated, :class:`StoreUnavailable` = missing or
+unreadable store — the CLI maps those to exit 0/1/2. ``query`` serves
+``GET /api/audit``: newest-first keyset pagination on ``seq`` (the
+``limit+1`` next-page trick) so pages stay stable under concurrent
+appends, AND-ed filters, and the retention cutoff applied on every read —
+a list-and-scan over the retention-bounded object set (D4).
 """
 
 from __future__ import annotations
@@ -26,7 +31,6 @@ import hashlib
 import json
 import logging
 import os
-import sqlite3
 import threading
 import time
 import uuid
@@ -37,19 +41,29 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from . import artifacts, documents
+from .audit_store import (
+    DB_ENV,
+    GENESIS_HASH,
+    Json,
+    append_event,
+    bootstrap_legacy,  # noqa: F401 — re-export: the boot migration seam is audit.bootstrap_legacy
+    canonical_json,
+    list_events,
+    read_head,
+    store_location,
+)
+
 log = logging.getLogger(__name__)
 
-Json = dict[str, Any]
-
-DB_ENV = "OFFTAKE_AUDIT_DB"
 RETENTION_ENV = "OFFTAKE_AUDIT_RETENTION_DAYS"
-DEFAULT_DB = Path("volumes/audit/offtake-audit.db")
 SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "audit-event.v1.json"
 
 # Fixed-precision UTC: 6-digit microseconds so lexicographic order equals
 # chronological order — what the `since` string comparison relies on (D4).
 TS_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
-GENESIS_HASH = "0" * 64
+
+EVENT_FIELDS = ("v", "id", "ts", "actor", "action", "target", "outcome", "detail")
 
 DEFAULT_LIMIT = 50
 MIN_LIMIT = 1
@@ -57,21 +71,13 @@ MAX_LIMIT = 500
 
 SWEEP_INTERVAL_S = 24 * 60 * 60
 
-# One writer process, threaded server: every append serializes here (D4).
-_WRITE_LOCK = threading.Lock()
 _SWEEP_LOCK = threading.Lock()
 _sweep_thread: threading.Thread | None = None
 _warned_bad_retention = False
 
 
 class StoreUnavailable(Exception):
-    """The audit store is missing or cannot be opened/read (CLI exit 2)."""
-
-
-def store_path() -> Path:
-    """Store location: ``OFFTAKE_AUDIT_DB``, else the code default (D1)."""
-    raw = os.environ.get(DB_ENV, "").strip()
-    return Path(raw) if raw else DEFAULT_DB
+    """The audit store is missing or cannot be read (CLI exit 2)."""
 
 
 def retention_days() -> int:
@@ -99,11 +105,6 @@ def _validator() -> Draft202012Validator:
     return Draft202012Validator(json.loads(SCHEMA_PATH.read_text(encoding="utf-8")))
 
 
-def _canonical(value: Any) -> str:
-    """Canonical JSON — deterministic bytes for both storage and the hash chain."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-
-
 def _now_ts() -> str:
     return datetime.now(UTC).strftime(TS_FORMAT)
 
@@ -121,6 +122,26 @@ def _normalize_ts(raw: str) -> str:
 
 def _cutoff_ts(days: int) -> str:
     return (datetime.now(UTC) - timedelta(days=days)).strftime(TS_FORMAT)
+
+
+def _event_of(document: Any) -> Json | None:
+    """The eight event fields of a stored object; None when the record is
+    not a well-formed audit event (corrupt or out-of-band edited — each
+    caller owns how it reports that)."""
+    if not isinstance(document, dict):
+        return None
+    if any(field not in document for field in EVENT_FIELDS):
+        return None
+    if not isinstance(document.get("seq"), int):
+        return None
+    if not isinstance(document.get("prev_hash"), str) or not isinstance(document.get("hash"), str):
+        return None
+    actor = document.get("actor")
+    if not isinstance(actor, dict) or not isinstance(actor.get("identity"), str):
+        return None
+    if not isinstance(document.get("ts"), str):
+        return None
+    return {field: document[field] for field in EVENT_FIELDS}
 
 
 def emit(
@@ -160,77 +181,9 @@ def emit(
         log.error("invalid audit event dropped (%s -> %s): %s", action, target, error.message)
         return
     try:
-        _append(event)
+        append_event(event)
     except Exception as exc:  # noqa: BLE001 — D3: I/O failure logs, never raises
         log.error("audit event write failed (%s -> %s): %s", action, target, exc)
-
-
-def _append(event: Json) -> None:
-    """Chain and INSERT one event under the process-wide write lock (D4)."""
-    path = store_path()
-    with _WRITE_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(path)
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS audit_events("
-                "seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,"
-                "ts TEXT NOT NULL, actor_identity TEXT NOT NULL, actor_type TEXT NOT NULL,"
-                "action TEXT NOT NULL, target TEXT NOT NULL, outcome TEXT NOT NULL,"
-                "detail TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL)"
-            )
-            row = conn.execute("SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1").fetchone()
-            prev_hash = str(row[0]) if row else GENESIS_HASH
-            hash_ = hashlib.sha256(f"{prev_hash}\n{_canonical(event)}".encode()).hexdigest()
-            conn.execute(
-                "INSERT INTO audit_events (id, ts, actor_identity, actor_type, action,"
-                " target, outcome, detail, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    event["id"],
-                    event["ts"],
-                    event["actor"]["identity"],
-                    event["actor"]["type"],
-                    event["action"],
-                    event["target"],
-                    event["outcome"],
-                    _canonical(event["detail"]),
-                    prev_hash,
-                    hash_,
-                ),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def _open_read(path: Path) -> sqlite3.Connection:
-    """Read-only open for readers: WAL needs a writable dir for -shm, so the
-    read-only posture is enforced by ``PRAGMA query_only`` (no statement can
-    write) rather than a ``mode=ro`` URI."""
-    conn = sqlite3.connect(path)
-    conn.execute("PRAGMA query_only=ON")
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def _event_from_row(row: sqlite3.Row) -> Json:
-    return {
-        "v": 1,
-        "id": row["id"],
-        "ts": row["ts"],
-        "actor": {"identity": row["actor_identity"], "type": row["actor_type"]},
-        "action": row["action"],
-        "target": row["target"],
-        "outcome": row["outcome"],
-        "detail": json.loads(row["detail"]),
-    }
-
-
-_SELECT = (
-    "SELECT seq, id, ts, actor_identity, actor_type, action, target, outcome, detail,"
-    " prev_hash, hash FROM audit_events"
-)
 
 
 def query(
@@ -250,7 +203,9 @@ def query(
     pages never repeat or skip pre-existing events. Returns
     ``(events, next_cursor)`` with ``next_cursor`` null exactly when the
     result is exhausted. Raises ``ValueError`` for a malformed
-    ``since``/``cursor``/``limit`` (the route maps that to 400).
+    ``since``/``cursor``/``limit`` (the route maps that to 400); an
+    unreachable store raises (the app maps that to 503). A corrupt event
+    object is logged and skipped — ``verify`` owns its reporting.
     """
     if limit is None:
         page = DEFAULT_LIMIT
@@ -269,66 +224,76 @@ def query(
             raise ValueError("cursor must be an opaque continuation from next_cursor") from None
         if ceiling < 1:
             raise ValueError("cursor must be an opaque continuation from next_cursor")
-
-    clauses: list[str] = []
-    params: list[Any] = []
+    since_ts = _normalize_ts(since) if since is not None else None
     days = retention_days()
-    if days > 0:
-        clauses.append("ts >= ?")
-        params.append(_cutoff_ts(days))
-    if actor is not None:
-        clauses.append("actor_identity = ?")
-        params.append(actor)
-    if action is not None:
-        clauses.append("action = ?")
-        params.append(action)
-    if since is not None:
-        clauses.append("ts >= ?")
-        params.append(_normalize_ts(since))
-    if ceiling is not None:
-        clauses.append("seq < ?")
-        params.append(ceiling)
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    # limit + 1 rows distinguish "another page exists" from "exhausted".
-    params.append(page + 1)
+    cutoff = _cutoff_ts(days) if days > 0 else None
 
-    path = store_path()
-    if not path.is_file():
-        return [], None
-    conn = _open_read(path)
-    try:
-        rows = conn.execute(f"{_SELECT}{where} ORDER BY seq DESC LIMIT ?", params).fetchall()
-    finally:
-        conn.close()
-    events = [_event_from_row(row) for row in rows[:page]]
-    next_cursor = str(rows[page - 1]["seq"]) if len(rows) > page else None
+    location = store_location()
+    matched: list[Json] = []
+    matched_seqs: list[int] = []
+    # Newest first: the entries are sorted by parsed seq, so walk reversed.
+    for seq, key in reversed(list_events(location)):
+        if ceiling is not None and seq >= ceiling:
+            continue
+        try:
+            document = documents.get(location, key)
+        except documents.CorruptDocument:
+            log.warning("audit: skipping corrupt event object %s", key)
+            continue
+        event = _event_of(document)
+        if event is None:
+            log.warning("audit: skipping malformed event object %s", key)
+            continue
+        if cutoff is not None and event["ts"] < cutoff:
+            continue
+        if actor is not None and event["actor"]["identity"] != actor:
+            continue
+        if action is not None and event["action"] != action:
+            continue
+        if since_ts is not None and event["ts"] < since_ts:
+            continue
+        matched.append(event)
+        matched_seqs.append(seq)
+        if len(matched) > page:
+            break  # limit + 1 matches distinguish "another page" from "exhausted"
+    events = matched[:page]
+    # The cursor is the seq ceiling = the last returned event's seq, so the
+    # continuation (`seq < cursor`) starts exactly after this page.
+    next_cursor = str(matched_seqs[page - 1]) if len(matched) > page else None
     return events, next_cursor
 
 
 def sweep() -> int:
     """Delete events past the retention age — the only DELETE that exists (D6).
 
-    Age predicate only: never by id, actor, or action. Returns the number
-    of events removed (0 when retention is unset or the store is absent);
-    I/O failure is logged, never raised (a sweep is housekeeping).
+    Age predicate only: never by id, actor, or action, and never the
+    ``head.json`` high-water mark (retention must not mask truncation).
+    An event whose age is unknown (corrupt record) is kept. Returns the
+    number of events removed (0 when retention is unset or the store is
+    absent); I/O failure is logged, never raised (a sweep is housekeeping).
     """
     days = retention_days()
     if days <= 0:
         return 0
-    path = store_path()
-    if not path.is_file():
-        return 0
+    location = store_location()
+    cutoff = _cutoff_ts(days)
+    removed = 0
     try:
-        conn = sqlite3.connect(path)
-        try:
-            cursor = conn.execute("DELETE FROM audit_events WHERE ts < ?", (_cutoff_ts(days),))
-            conn.commit()
-            removed = cursor.rowcount or 0
-        finally:
-            conn.close()
-    except (OSError, sqlite3.Error) as exc:
+        for _seq, key in list_events(location):
+            try:
+                document = documents.get(location, key)
+            except documents.CorruptDocument:
+                continue  # age unknown → keep; verify reports the record
+            if not isinstance(document, dict):
+                continue
+            ts = document.get("ts")
+            if not isinstance(ts, str) or ts >= cutoff:
+                continue
+            if documents.delete(location, key):
+                removed += 1
+    except (OSError, artifacts.ArtifactStoreError) as exc:
         log.error("audit retention sweep failed: %s", exc)
-        return 0
+        return removed
     if removed:
         log.info("audit retention swept %d event(s) older than %d day(s)", removed, days)
     return removed
@@ -358,63 +323,92 @@ def verify() -> tuple[int, list[str]]:
     """Walk the chain in ``seq`` order; ``(events_checked, problems)`` (D7).
 
     Checks per event: contiguous sequence positions, ``prev_hash`` linking
-    the previous event's ``hash``, and the recomputed hash matching the
-    stored one (an out-of-band edit changes the bytes). Trailing deletion
-    is caught against ``sqlite_sequence`` (AUTOINCREMENT keeps the high-water
-    mark the sequence ever reached). Once retention has pruned the head the
-    oldest surviving event is the chain anchor — its ``prev_hash`` names the
-    (deleted) predecessor, which is the price of age-based retention.
+    the previous event's ``hash``, and the recomputed hash (over the
+    canonical event as stored) matching the stored one — an out-of-band
+    edit changes the bytes. Trailing deletion is caught against
+    ``head.json`` (the high-water mark of every seq ever allocated;
+    retention never lowers it). Once retention has pruned the head the
+    oldest surviving event is the chain anchor — its ``prev_hash`` names
+    the (deleted) predecessor, which is the price of age-based retention.
 
     Raises :class:`StoreUnavailable` when the store is missing or unreadable
     (CLI exit 2); returns the problem list when tampering is found (exit 1).
     """
-    path = store_path()
-    if not path.is_file():
-        raise StoreUnavailable(f"audit store not found at {path} (set {DB_ENV})")
-    problems: list[str] = []
+    location = store_location()
     try:
-        conn = _open_read(path)
-        try:
-            rows = conn.execute(f"{_SELECT} ORDER BY seq ASC").fetchall()
-            high_water = conn.execute(
-                "SELECT seq FROM sqlite_sequence WHERE name='audit_events'"
-            ).fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        raise StoreUnavailable(f"audit store unreadable at {path}: {exc}") from None
+        entries = list_events(location)
+    except (OSError, artifacts.ArtifactStoreError) as exc:
+        raise StoreUnavailable(f"audit store unreadable at {location}: {exc}") from None
+    head_corrupt = False
+    try:
+        head_record = read_head(location)
+    except documents.CorruptDocument:
+        head_record, head_corrupt = None, True  # present but not JSON: tamper evidence
+    if not entries and head_record is None and not head_corrupt:
+        raise StoreUnavailable(f"audit store not found at {location} (set {DB_ENV})")
 
-    if not rows:
-        if high_water is not None:
-            problems.append(f"every event was deleted (sequence reached {high_water['seq']})")
+    problems: list[str] = []
+    head_seq = head_record.get("seq") if isinstance(head_record, dict) else None
+    if not isinstance(head_seq, int):
+        head_seq = None
+        if head_corrupt or head_record is not None:
+            problems.append("sequence high-water mark unreadable")
+    if not entries:
+        if head_seq is not None:
+            problems.append(f"every event was deleted (sequence reached {head_seq})")
         return 0, problems
 
-    first = rows[0]
-    running = GENESIS_HASH if first["seq"] == 1 else str(first["prev_hash"])
-    if first["seq"] == 1 and first["prev_hash"] != GENESIS_HASH:
-        problems.append("first event does not chain from the genesis hash")
-    expected_seq = int(first["seq"])
-    for row in rows:
-        seq = int(row["seq"])
+    running: str | None = None
+    anchor_done = False
+    expected_seq = entries[0][0]
+    for seq, key in entries:
         if seq != expected_seq:
             problems.append(f"sequence gap: expected seq {expected_seq}, found {seq}")
         expected_seq = seq + 1
-        if row["prev_hash"] != running:
-            problems.append(f"hash chain broken at seq {seq}")
         try:
-            event = _event_from_row(row)
-        except (ValueError, TypeError) as exc:
-            problems.append(f"unreadable detail at seq {seq}: {exc}")
-            running = str(row["hash"])
+            document = documents.get(location, key)
+        except (OSError, artifacts.ArtifactStoreError) as exc:
+            raise StoreUnavailable(f"audit store unreadable at {location}: {exc}") from None
+        except documents.CorruptDocument as exc:
+            problems.append(f"unreadable event at seq {seq}: {exc}")
+            running, anchor_done = None, True
             continue
-        recomputed = hashlib.sha256(f"{row['prev_hash']}\n{_canonical(event)}".encode()).hexdigest()
-        if recomputed != row["hash"]:
-            problems.append(f"hash mismatch at seq {seq} (event {row['id']} was modified)")
-        running = str(row["hash"])
-    last_seq = int(rows[-1]["seq"])
-    if high_water is None:
-        problems.append(f"sequence high-water mark missing (last event is seq {last_seq})")
-    elif last_seq != int(high_water["seq"]):
-        problems.append(f"truncated trail: sequence reached {high_water['seq']}, last event is seq {last_seq}")
-    return len(rows), problems
+        event = _event_of(document)
+        if not isinstance(document, dict):
+            problems.append(f"unreadable event at seq {seq}: missing record")
+            running, anchor_done = None, True
+            continue
+        if event is None:
+            problems.append(f"unreadable event at seq {seq}: malformed record")
+            running, anchor_done = None, True
+            continue
+        if document["seq"] != seq:
+            problems.append(f"sequence position mismatch: key says {seq}, record says {document['seq']}")
+        if seq == 1 and document["prev_hash"] != GENESIS_HASH:
+            problems.append("first event does not chain from the genesis hash")
+        if not anchor_done:
+            anchor_done = True
+            running = GENESIS_HASH if seq == 1 else str(document["prev_hash"])
+        if running is not None and document["prev_hash"] != running:
+            problems.append(f"hash chain broken at seq {seq}")
+        recomputed = hashlib.sha256(
+            f"{document['prev_hash']}\n{canonical_json(event)}".encode()
+        ).hexdigest()
+        if recomputed != document["hash"]:
+            problems.append(f"hash mismatch at seq {seq} (event {document['id']} was modified)")
+        running = str(document["hash"])
 
+    last_seq = entries[-1][0]
+    if head_seq is None:
+        if not head_corrupt and head_record is None:
+            problems.append(f"sequence high-water mark missing (last event is seq {last_seq})")
+        # a present-but-unreadable mark was already reported above
+    elif last_seq < head_seq:
+        problems.append(
+            f"truncated trail: sequence reached {head_seq}, last event is seq {last_seq}"
+        )
+    elif last_seq > head_seq:
+        problems.append(
+            f"high-water mark behind the trail (reached {head_seq}, last event is seq {last_seq})"
+        )
+    return len(entries), problems

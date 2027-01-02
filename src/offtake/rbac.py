@@ -1,11 +1,15 @@
 """Authorization: role store, permissions, identities, audit seam (add-rbac).
 
 Role assignments are server-side state keyed by the authenticated subject
-(design D3): a JSON file is the durable copy, a lock-guarded in-memory dict
-is the authoritative one, read fresh on every request so a role change
-takes effect on the identity's next request. Bootstrap seeds admins exactly
-once — only into an empty store (D4). Authorization decisions and role
-mutations publish in-process audit events (D7); persistence belongs to
+(design D3): one JSON document in the artifact store —
+``control-plane/roles.json`` under the store root, with ``OFFTAKE_ROLES_FILE``
+as a full-location override (path or ``s3://`` URI). Every authorization
+decision reads the store fresh — never a startup-time memory copy — so a
+role change lands on the identity's next request and an unreachable store
+raises into the 503 ``store_unavailable`` envelope instead of answering an
+empty map (add-durable-control-plane-state D6). Bootstrap seeds admins
+exactly once — only into an empty store (D4). Authorization decisions and
+role mutations publish in-process audit events (D7); persistence belongs to
 ``add-audit-log``.
 """
 
@@ -20,11 +24,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import artifacts, documents
+
 log = logging.getLogger(__name__)
 
 ROLES_FILE_ENV = "OFFTAKE_ROLES_FILE"
 BOOTSTRAP_ADMINS_ENV = "OFFTAKE_BOOTSTRAP_ADMINS"
-DEFAULT_ROLES_FILE = Path(".offtake/roles.json")
+ROLES_KEY = "control-plane/roles.json"
+# The pre-store code default (D5): source of the one-shot boot copy-up.
+LEGACY_ROLES_FILE = Path(".offtake/roles.json")
 
 # The permission vocabulary (design D5): machine scopes are drawn from
 # exactly this set, and a scope value outside it grants nothing.
@@ -65,32 +73,43 @@ class Identity:
     scopes: tuple[str, ...] = ()
 
 
-def roles_file() -> Path:
-    """The durable store path (`OFFTAKE_ROLES_FILE`, else the code default)."""
+def _split_location(location: Path | str) -> tuple[Path | str, str]:
+    """Full document location → (store root, root-relative key) for ``documents.*``."""
+    text = str(location)
+    if artifacts.is_s3_uri(text):
+        bucket, prefix = artifacts.s3_split(text)
+        return f"s3://{bucket}", prefix
+    path = Path(location)
+    return path.parent, path.name
+
+
+def roles_location() -> Path | str:
+    """Full store location: ``OFFTAKE_ROLES_FILE`` (a path or an ``s3://`` URI)
+    wins outright; otherwise ``control-plane/roles.json`` under the store root (D1)."""
     env = os.environ.get(ROLES_FILE_ENV, "")
-    return Path(env) if env else DEFAULT_ROLES_FILE
+    if not env:
+        return documents.location(artifacts.artifacts_root(), ROLES_KEY)
+    return env if artifacts.is_s3_uri(env) else Path(env)
 
 
-def _read_disk() -> dict[str, str]:
-    """File → mapping. Absent, unreadable, or corrupt reads as empty (fail closed)."""
-    path = roles_file()
+def _read() -> dict[str, str]:
+    """Fresh store → mapping. Absent or corrupt reads as empty (the corrupt
+    policy: warn → empty → the next mutation repairs it); an unreachable
+    store raises and callers let it propagate (D6 — never read as empty)."""
+    root, key = _split_location(roles_location())
     try:
-        raw = json.loads(path.read_text())
-    except FileNotFoundError:
+        document = documents.get(root, key)
+    except documents.CorruptDocument as exc:
+        log.warning("role store corrupt at %s — starting from an empty store: %s", key, exc)
         return {}
-    except (OSError, ValueError) as exc:
-        log.warning("roles file unreadable at %s — starting from an empty store: %s", path, exc)
+    if document is None:
         return {}
-    if not isinstance(raw, dict):
-        log.warning("roles file malformed at %s — starting from an empty store", path)
-        return {}
-    return {str(subject): role for subject, role in raw.items() if role in ROLE_NAMES}
+    return {subject: role for subject, role in document.items() if role in ROLE_NAMES}
 
 
-def _write_disk(roles: dict[str, str]) -> None:
-    path = roles_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dict(sorted(roles.items())), indent=2) + "\n")
+def _write(roles: dict[str, str]) -> None:
+    root, key = _split_location(roles_location())
+    documents.put(root, key, dict(sorted(roles.items())))
 
 
 def _bootstrap_subjects() -> list[str]:
@@ -99,42 +118,63 @@ def _bootstrap_subjects() -> list[str]:
 
 
 def load() -> dict[str, str]:
-    """(Re)load from disk; seed `OFFTAKE_BOOTSTRAP_ADMINS` only when empty (D4).
+    """(Re)load from the store; seed `OFFTAKE_BOOTSTRAP_ADMINS` only when empty (D4).
 
     A non-empty store ignores the variable, so a revoked admin cannot
     reappear on restart. Called at server startup and by tests to simulate one.
     """
     with _lock:
-        roles = _read_disk()
+        roles = _read()
         if not roles:
             seeded = {subject: "admin" for subject in _bootstrap_subjects()}
             if seeded:
                 roles.update(seeded)
-                _write_disk(roles)
+                _write(roles)
                 log.info("seeded bootstrap admin(s) into empty role store: %s", sorted(seeded))
-        _roles.clear()
-        _roles.update(roles)
         return dict(roles)
 
 
+def import_legacy() -> bool:
+    """One-shot boot copy-up (D5): the legacy local document into the store,
+    only when the store key is absent — never overwriting, idempotent on a
+    second call, and skipping (with a warning) a corrupt or unreadable
+    legacy file so a bad volume can never crash boot or import garbage.
+    Store failures propagate. Returns True when a copy-up happened.
+    """
+    root, key = _split_location(roles_location())
+    if documents.get(root, key) is not None:
+        return False  # the store already speaks for itself
+    try:
+        document = json.loads(LEGACY_ROLES_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as exc:
+        log.warning("legacy role store unreadable at %s — skipping copy-up: %s", LEGACY_ROLES_FILE, exc)
+        return False
+    if not isinstance(document, dict):
+        log.warning("legacy role store malformed at %s — skipping copy-up", LEGACY_ROLES_FILE)
+        return False
+    documents.put(root, key, document)
+    return True
+
+
 _lock = threading.RLock()
-_roles: dict[str, str] = {}  # authoritative copy (D3); empty until load()
 
 
 def role_of(subject: str) -> str | None:
-    """Current role of a subject, resolved fresh (never cached per session)."""
+    """Current role of a subject, read fresh from the store (never cached)."""
     with _lock:
-        return _roles.get(subject)
+        return _read().get(subject)
 
 
 def assignments() -> list[tuple[str, str]]:
     """Every (subject, role) pair, sorted by subject."""
     with _lock:
-        return sorted(_roles.items())
+        return sorted(_read().items())
 
 
-def _admin_count() -> int:
-    return sum(1 for role in _roles.values() if role == "admin")
+def _admin_count(roles: dict[str, str]) -> int:
+    return sum(1 for role in roles.values() if role == "admin")
 
 
 def set_role(subject: str, role: str) -> str | None:
@@ -146,11 +186,12 @@ def set_role(subject: str, role: str) -> str | None:
     if role not in ROLE_NAMES:
         raise UnknownRole(role)
     with _lock:
-        old = _roles.get(subject)
-        if old == "admin" and role != "admin" and _admin_count() <= 1:
+        roles = _read()
+        old = roles.get(subject)
+        if old == "admin" and role != "admin" and _admin_count(roles) <= 1:
             raise LastAdminConflict(subject)
-        _roles[subject] = role
-        _write_disk(_roles)
+        roles[subject] = role
+        _write(roles)
         return old
 
 
@@ -159,13 +200,14 @@ def revoke_role(subject: str) -> str | None:
     the subject held none (no write). LastAdminConflict guards the last admin.
     """
     with _lock:
-        old = _roles.get(subject)
+        roles = _read()
+        old = roles.get(subject)
         if old is None:
             return None
-        if old == "admin" and _admin_count() <= 1:
+        if old == "admin" and _admin_count(roles) <= 1:
             raise LastAdminConflict(subject)
-        del _roles[subject]
-        _write_disk(_roles)
+        del roles[subject]
+        _write(roles)
         return old
 
 
@@ -179,7 +221,7 @@ def effective_permissions(identity: Identity | None) -> frozenset[str]:
     if identity is None:
         return frozenset()
     with _lock:
-        base = ROLE_PERMISSIONS.get(_roles.get(identity.subject, ""), frozenset())
+        base = ROLE_PERMISSIONS.get(_read().get(identity.subject, ""), frozenset())
     if identity.kind != "machine":
         return base
     granted = frozenset(scope for scope in identity.scopes if scope in PERMISSIONS)

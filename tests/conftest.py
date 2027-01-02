@@ -63,12 +63,13 @@ def _rbac_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 @pytest.fixture(autouse=True)
 def _isolated_audit_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Every test gets its own audit store (add-audit-log): route tests emit
-    real events, and none of them may write the repo's default
-    ``volumes/audit`` path. Audit tests that need a specific path re-set the
-    variable themselves."""
+    real events, and none of them may write the store-root-derived
+    ``volumes/`` paths. ``OFFTAKE_AUDIT_DB`` names the object directory
+    (a tmp directory here), so no test writes outside its own tmp dir;
+    audit tests that need a specific location re-set the variable."""
     from offtake import audit
 
-    monkeypatch.setenv(audit.DB_ENV, str(tmp_path / "audit.db"))
+    monkeypatch.setenv(audit.DB_ENV, str(tmp_path / "audit"))
 
 
 @pytest.fixture(autouse=True)
@@ -87,7 +88,7 @@ class FakeS3Store:
     """
 
     def __init__(self) -> None:
-        self.objects: dict[str, tuple[str, object]] = {}
+        self.objects: dict[str, tuple[str | bytes, object]] = {}
         self.exc: Exception | None = None
 
     def _check(self) -> None:
@@ -113,7 +114,8 @@ class FakeS3Store:
                 {"Error": {"Code": "NoSuchKey", "Message": "NoSuchKey"}}, "GetObject"
             )
         text, _stamp = self.objects[Key]
-        return {"Body": io.BytesIO(text.encode())}
+        data = text.encode() if isinstance(text, str) else text
+        return {"Body": io.BytesIO(data)}
 
     def head_object(self, Bucket, Key):
         from botocore.exceptions import ClientError
@@ -125,8 +127,19 @@ class FakeS3Store:
 
     def put_object(self, Bucket, Key, Body):
         self._check()
-        text = Body.decode("utf-8") if isinstance(Body, bytes) else Body
-        self.objects[Key] = (text, "1970-01-01T00:00:00Z")
+        if isinstance(Body, bytes):
+            try:
+                stored = Body.decode("utf-8")  # text seeds stay text (existing assertions)
+            except UnicodeDecodeError:
+                stored = Body  # binary payloads (CI source archives) stay bytes
+        else:
+            stored = Body
+        self.objects[Key] = (stored, "1970-01-01T00:00:00Z")
+        return {}
+
+    def delete_object(self, Bucket, Key):
+        self._check()
+        self.objects.pop(Key, None)  # S3 deletion is idempotent (a miss succeeds)
         return {}
 
 

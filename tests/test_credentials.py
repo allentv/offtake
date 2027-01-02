@@ -1,10 +1,10 @@
-"""add-machine-credentials 1.1/1.2: credential store and scope registry (D2/D4).
+"""add-machine-credentials 1.1/1.2: the credential store (D2/D6).
 
 Store tests cover issue→validate, hash-only storage, immediate revocation,
-rotation, expiry via an injected clock, and cross-process (mtime) reload;
-registry tests pin the initial route→scope mapping and assert that every
-route in ``webapi._route`` is either exempt or mapped, so a new route
-without a registry entry fails loudly (D4's fail-closed rule).
+rotation, expiry via an injected clock, cross-process reload, both-backend
+restart survival, and the D5 legacy copy-up. The fail-closed route→scope
+registry (D4) lives in ``tests/test_credentials_registry.py`` — split to
+stay under the test-file length budget.
 """
 
 from __future__ import annotations
@@ -12,19 +12,20 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from pathlib import Path
 
 import pytest
 
-from offtake import webapi
+from offtake import artifacts
 from offtake.credentials import (
-    SCOPE_NAMES,
+    PROJECT_DIR_ENV,
     STORE_ENV,
     CredentialStore,
     UnknownCredential,
     UnknownScope,
-    acceptable_scopes,
     default_store,
-    default_store_path,
+    import_legacy,
+    store_location,
 )
 
 
@@ -181,208 +182,153 @@ def test_list_returns_metadata_only(store: CredentialStore) -> None:
 # --- 1.1: cross-process reload ----------------------------------------------
 
 
-def test_mtime_reload_sees_writes_from_another_store(tmp_path, clock) -> None:
+def test_fresh_sync_sees_writes_from_another_store(tmp_path, clock) -> None:
     path = tmp_path / "credentials.json"
     reader = CredentialStore(path, clock=clock)
-    assert reader.list() == []  # warms the cache on the absent file
+    assert reader.list() == []  # absent store reads as empty
 
     writer = CredentialStore(path, clock=clock)
     _, first = writer.issue("seed", ["ci:run"])
-    assert reader.validate(first) is not None  # file appeared: re-read, never told
+    assert reader.validate(first) is not None  # re-read every operation, never told
 
     _, second = writer.issue("ci", ["artifacts:read"])
-    bumped = path.stat().st_mtime_ns + 1_000_000_000  # stand-in for the CLI's later write
-    os.utime(path, ns=(bumped, bumped))
-    assert reader.validate(second) is not None  # mtime moved: re-read, never told
+    assert reader.validate(second) is not None
     assert reader.validate(first) is not None  # seed entry survives the reload
 
 
-# --- store path wiring -------------------------------------------------------
+# --- store location wiring ---------------------------------------------------
 
 
-def test_default_store_path_follows_the_documented_env(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_store_location_derives_from_the_store_root_and_honors_the_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Behavior change (add-durable-control-plane-state D1): the default is
+    root-derived ``control-plane/credentials.json`` (``OFFTAKE_PROJECT_DIR``
+    no longer shifts it); the env override still wins as a full location."""
     monkeypatch.delenv(STORE_ENV, raising=False)
-    monkeypatch.setenv("OFFTAKE_PROJECT_DIR", str(tmp_path))
-    assert default_store_path() == tmp_path / ".offtake" / "credentials.json"
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path))
+    assert store_location() == tmp_path / "control-plane" / "credentials.json"
 
     monkeypatch.setenv(STORE_ENV, str(tmp_path / "custom.json"))
-    assert default_store_path() == tmp_path / "custom.json"
+    assert store_location() == tmp_path / "custom.json"
     assert default_store().path == tmp_path / "custom.json"
 
-
-# --- 1.2: scope registry -----------------------------------------------------
-
-_READ_SAMPLE_PATHS = (
-    "/api/jobs",
-    "/api/freshness",
-    "/api/lineage",
-    "/api/catalog",
-    "/api/runs",
-    "/api/runs/abc",
-    "/api/runs/abc/results",
-    "/api/runs/abc/blast-radius",
-    "/api/runs/abc/artifacts/manifest.json",
-    "/api/ci/runs/abc",
-    "/api/ci/topology",
-    "/api/artifacts/proj/prod/manifest.json",
-)
-
-_SESSION_ONLY_SAMPLES = (
-    ("GET", "/api/environments"),
-    ("GET", "/api/alerts/channels"),
-    ("POST", "/api/alerts/test"),
-    ("GET", "/api/roles"),
-    ("PUT", "/api/roles/sam"),
-    ("DELETE", "/api/roles/sam"),
-    ("GET", "/api/audit"),  # add-audit-log: admin-class, session-only
-    ("GET", "/api/credentials"),
-    ("POST", "/api/credentials"),
-    ("POST", "/api/credentials/abc/revoke"),
-    ("POST", "/api/credentials/abc/rotate"),
-)
-
-_TRIGGER_SAMPLES = (
-    ("POST", "/api/jobs/etl/run"),
-    ("POST", "/api/runs/abc/rerun"),
-    ("POST", "/api/ci/runs"),
-    ("POST", "/api/develop/preview"),  # add-develop-preview: run-dev trigger family
-)
-
-# The artifact-write route (add-ci-runner-topology task 2.5): the one and
-# only route artifacts:write may ever open.
-_ARTIFACT_WRITE_SAMPLE = ("POST", "/api/artifacts/proj/prod/manifest.json")
+    monkeypatch.setenv(STORE_ENV, "s3://state/control-plane/credentials.json")
+    assert store_location() == "s3://state/control-plane/credentials.json"
 
 
-def test_read_routes_accept_either_read_scope() -> None:
-    expected = frozenset({"artifacts:read", "agent:read"})
-    for path in _READ_SAMPLE_PATHS:
-        assert acceptable_scopes("GET", path) == expected, path
+# --- 3.3: restart survival, both backends -----------------------------------
 
 
-def test_trigger_routes_accept_either_trigger_scope() -> None:
-    expected = frozenset({"ci:run", "agent:write"})
-    for method, path in _TRIGGER_SAMPLES:
-        assert acceptable_scopes(method, path) == expected, (method, path)
+@pytest.mark.parametrize("backend", ["fs", "s3"])
+def test_credentials_survive_process_replacement(
+    tmp_path, clock: FakeClock, fake_s3, backend: str
+) -> None:
+    location = (
+        str(tmp_path / "credentials.json") if backend == "fs" else "s3://state/control-plane/credentials.json"
+    )
+    writer = CredentialStore(location, clock=clock)
+    created, token = writer.issue("ci", ["ci:run"], subject="ci-bot")
+
+    # Replacement process: a new instance against the same location.
+    reader = CredentialStore(location, clock=clock)
+    assert reader.list() == [created]
+    validated = reader.validate(token)
+    assert validated is not None and validated["id"] == created["id"]
+    assert validated["subject"] == "ci-bot" and validated["scopes"] == ["ci:run"]
 
 
-def test_session_only_routes_map_to_no_credential_scope() -> None:
-    for method, path in _SESSION_ONLY_SAMPLES:
-        assert acceptable_scopes(method, path) == frozenset(), (method, path)
+# --- 5.1: legacy copy-up (D5) -----------------------------------------------
+
+LEGACY_ENTRY = {
+    "id": "abc1234",
+    "name": "ci",
+    "subject": "ci-bot",
+    "scopes": ["ci:run"],
+    "token_hash": "0" * 64,
+    "created_at": 1.0,
+    "expires_at": None,
+    "revoked_at": None,
+    "last_used_at": 1.0,
+}
 
 
-def test_unmapped_and_exempt_paths_read_as_none() -> None:
-    assert acceptable_scopes("GET", "/api/not-a-route") is None  # fail closed
-    assert acceptable_scopes("POST", "/api/jobs") is None  # method mismatch on a mapped family
-    for path in ("/api/health", "/api/version", "/api/auth/session", "/api/auth/login"):
-        assert acceptable_scopes("GET", path) is None  # exempt: never consulted by the guard
+def _write_legacy(tmp_path, monkeypatch: pytest.MonkeyPatch, payload: str) -> Path:
+    """The old code default at its call-time location (``$OFFTAKE_PROJECT_DIR``)."""
+    project = tmp_path / "project"
+    monkeypatch.setenv(PROJECT_DIR_ENV, str(project))
+    legacy = project / ".offtake" / "credentials.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(payload)
+    return legacy
 
 
-def test_reserved_write_scope_maps_only_to_the_artifact_write_route(tmp_path, clock) -> None:
-    store = CredentialStore(tmp_path / "credentials.json", clock=clock)
-    created, token = store.issue("ci", ["artifacts:write"])
-    assert created["scopes"] == ["artifacts:write"]
-    assert store.validate(token) is not None
-    assert "artifacts:write" in SCOPE_NAMES
-    assert acceptable_scopes(*_ARTIFACT_WRITE_SAMPLE) == frozenset({"artifacts:write"})
-    for method, path in _ROUTE_SAMPLES:
-        if (method, path) == _ARTIFACT_WRITE_SAMPLE:
-            continue
-        scopes = acceptable_scopes(method, path)
-        assert scopes is None or "artifacts:write" not in scopes, (method, path)
+def test_import_legacy_copies_preexisting_local_data_into_an_empty_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.delenv(STORE_ENV, raising=False)
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "state"))
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"abc1234": LEGACY_ENTRY}))
+
+    assert import_legacy() is True
+
+    stored = json.loads((tmp_path / "state" / "control-plane" / "credentials.json").read_text())
+    assert stored == {"abc1234": LEGACY_ENTRY}
+    (entry,) = CredentialStore(store_location()).list()
+    assert entry["id"] == "abc1234" and entry["scopes"] == ["ci:run"]
+    assert "token_hash" not in entry  # still metadata-only after the copy
 
 
-# --- 1.2: every route in webapi._route is exempt or mapped -------------------
+def test_import_legacy_never_overwrites_an_existing_store_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv(STORE_ENV, str(tmp_path / "state" / "credentials.json"))
+    created, _ = CredentialStore(store_location()).issue("fresh", ["artifacts:read"])
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"abc1234": LEGACY_ENTRY}))
 
-_ROUTE_SAMPLES = [
-    # exempt: health, version pin, contract document, auth namespace
-    ("GET", "/api/health"),
-    ("GET", "/api/version"),
-    ("GET", "/api/openapi.json"),
-    ("GET", "/api/docs"),
-    ("GET", "/api/auth/session"),
-    ("POST", "/api/auth/login"),
-    ("POST", "/api/auth/logout"),
-    ("GET", "/api/auth/methods"),
-    ("GET", "/api/auth/oidc/start"),
-    ("GET", "/api/auth/oidc/callback"),
-    ("POST", "/api/auth/device-requests"),
-    ("GET", "/api/auth/device-requests/abc"),
-    ("POST", "/api/auth/device-requests/abc/approve"),
-    ("POST", "/api/auth/device-requests/abc/deny"),
-    ("GET", "/api/auth/devices"),
-    ("DELETE", "/api/auth/devices/abc"),
-    ("POST", "/api/auth/workload-token"),
-    # read routes
-    ("GET", "/api/jobs"),
-    ("POST", "/api/jobs/validate"),  # add-job-scaffold: side-effect-free validate
-    ("GET", "/api/jobs/templates"),  # add-job-scaffold: scaffold presets
-    ("GET", "/api/freshness"),
-    ("GET", "/api/lineage"),
-    ("GET", "/api/catalog"),
-    ("GET", "/api/runs"),
-    ("GET", "/api/runs/abc"),
-    ("GET", "/api/runs/abc/results"),
-    ("GET", "/api/runs/abc/blast-radius"),
-    ("GET", "/api/runs/abc/artifacts/manifest.json"),
-    # trigger routes
-    ("POST", "/api/jobs/etl/run"),
-    ("POST", "/api/runs/abc/rerun"),
-    # session-only protected routes
-    ("GET", "/api/environments"),
-    ("GET", "/api/alerts/channels"),
-    ("POST", "/api/alerts/test"),
-    ("GET", "/api/roles"),
-    ("PUT", "/api/roles/sam"),
-    ("DELETE", "/api/roles/sam"),
-    ("GET", "/api/audit"),  # add-audit-log: admin-class trail read
-    ("GET", "/api/apply-requests"),  # add-prod-apply-approval: session-only governance
-    ("POST", "/api/apply-requests/run1/approve"),
-    ("POST", "/api/apply-requests/run1/reject"),
-    # credential admin routes (add-machine-credentials task 4.1)
-    ("GET", "/api/credentials"),
-    ("POST", "/api/credentials"),
-    ("POST", "/api/credentials/abc/revoke"),
-    ("POST", "/api/credentials/abc/rotate"),
-    # CI run + artifact transport routes (add-ci-runner-topology task 2.5)
-    ("POST", "/api/ci/runs"),
-    ("GET", "/api/ci/runs/abc"),
-    ("GET", "/api/ci/topology"),
-    ("GET", "/api/artifacts/proj/prod/manifest.json"),
-    ("POST", "/api/artifacts/proj/prod/manifest.json"),
-    # CI event ingress (add-ci-event-ingress): HMAC-signed delivery, exempt
-    ("POST", "/api/events"),
-    # develop loop (add-develop-preview): run-dev triggers, bearer-scoped
-    ("POST", "/api/develop/compile"),
-    ("POST", "/api/develop/preview"),
-    ("POST", "/api/develop/freshness"),
-]
+    assert import_legacy() is False
+
+    (entry,) = CredentialStore(store_location()).list()
+    assert entry["id"] == created["id"]  # the store's own entry, untouched
 
 
-def test_every_route_sample_is_exempt_or_scope_mapped() -> None:
-    for method, path in _ROUTE_SAMPLES:
-        assert (
-            webapi.declared_permission(method, path) == webapi.EXEMPT or acceptable_scopes(method, path) is not None
-        ), f"route {method} {path} is protected but neither exempt nor scope-mapped"
+def test_import_legacy_second_start_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "state"))
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"abc1234": LEGACY_ENTRY}))
+
+    assert import_legacy() is True
+    assert import_legacy() is False  # second boot: the key is present now
+
+    stored = json.loads((tmp_path / "state" / "control-plane" / "credentials.json").read_text())
+    assert stored == {"abc1234": LEGACY_ENTRY}
 
 
-def test_every_literal_route_branch_in_route_is_covered() -> None:
-    """Fail loudly when the router grows a path/family this table never samples.
+def test_import_legacy_warns_and_skips_a_corrupt_legacy_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "state"))
+    _write_legacy(tmp_path, monkeypatch, "{not json at all")
+    assert import_legacy() is False  # never crash boot, never import garbage
 
-    Pre-port this regexed ``_route``'s source for path/family literals
-    (adopt-fastapi-stack D1 made dispatch declarative — the live route
-    table is the same dispatch, read directly).
-    """
-    literal_paths: set[str] = set()
-    families: set[str] = set()
-    for route in webapi.iter_routes(webapi.get_app()):
-        path = getattr(route, "path", None)
-        if not isinstance(path, str) or not path.startswith("/api/"):
-            continue
-        segments = [segment for segment in path.split("/") if segment]
-        families.add(segments[1])
-        if "{" not in path:
-            literal_paths.add(path)
-    sampled_paths = {path for _, path in _ROUTE_SAMPLES}
-    sampled_families = {path.split("/")[2] for path in sampled_paths if path.startswith("/api/")}
-    uncovered = (literal_paths - sampled_paths) | {f"api/{name}" for name in families - sampled_families}
-    assert not uncovered, f"webapi._route has routes missing from _ROUTE_SAMPLES (add samples + a mapping): {uncovered}"
+    _write_legacy(tmp_path, monkeypatch, json.dumps(["not", "an", "object"]))
+    assert import_legacy() is False
+
+    assert not (tmp_path / "state" / "control-plane" / "credentials.json").exists()
+
+
+def test_import_legacy_propagates_store_write_failures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "state"))
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"abc1234": LEGACY_ENTRY}))
+
+    def boom(src, dst) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError, match="replace failed"):
+        import_legacy()
+
+

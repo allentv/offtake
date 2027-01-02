@@ -94,11 +94,6 @@ services:
       - ./dags:/opt/airflow/dags
       # Not :ro — DAG tasks run dbt here and write target/ and logs/.
       - ./examples/sample_project:/workspace/project
-      # Coordination mount (add-object-store-snapshots D4, amended):
-      # snapshots go to the store; the await_approval sensor still reads
-      # approvals/<run_id>.json here (written by ui-api). Retired by the
-      # follow-up change that migrates the coordination flows.
-      - ./volumes/artifacts:/workspace/artifacts
       - ./volumes/warehouse:/workspace/warehouse
       # Docs publish (add-docs-publish D2): destination of OFFTAKE_DOCS_DIR —
       # the same host dir the proxy mounts :ro at /srv/docs (Caddyfile route
@@ -156,7 +151,6 @@ services:
         condition: service_started
     volumes:
       - ./examples/sample_project:/workspace/project
-      - ./volumes/artifacts:/workspace/artifacts # kept for bind-mount override
       - ./volumes/warehouse:/workspace/warehouse
       # Docs publish (add-docs-publish D2): OFFTAKE_DOCS_DIR destination —
       # the directory the proxy serves at /docs/.
@@ -173,6 +167,11 @@ services:
     depends_on:
       rustfs: # snapshot/lineage/freshness/catalog reads go through the store (D4)
         condition: service_started
+      # Operational state reads the store at boot now (add-durable-control-plane-state):
+      # start ui-api only after the bucket exists, or its first boot races
+      # rustfs-init and exits before the store is usable.
+      rustfs-init:
+        condition: service_completed_successfully
     environment:
       OFFTAKE_PROJECT_DIR: /workspace/project
       # CI event ingress (add-ci-event-ingress D3): one deployment-wide HMAC
@@ -218,24 +217,15 @@ services:
       # on first boot only — a non-empty role store ignores the variable,
       # so API revocations stick across restarts.
       OFFTAKE_BOOTSTRAP_ADMINS: ${OFFTAKE_BOOTSTRAP_ADMINS:-offtake}
-      # Role store (add-rbac D3): writable path — the project dir is
-      # mounted read-only below, so the code default cannot write there.
-      OFFTAKE_ROLES_FILE: ${OFFTAKE_ROLES_FILE:-/workspace/state/roles.json}
-      # Device grant store (add-dev-proxy D5): writable state-dir path — same
-      # reason as the role store; the ./volumes/state mount below keeps grants
-      # across ui-api restarts so no device is logged out by a redeploy.
-      OFFTAKE_DEVICES_FILE: ${OFFTAKE_DEVICES_FILE:-/workspace/state/devices.json}
       # Version pin (add-dev-proxy D7): reported by GET /api/version — must stay
       # the dbt version runner/Dockerfile pins (the image's dbt-oss == 2.0.15).
       OFFTAKE_DBT_VERSION: ${OFFTAKE_DBT_VERSION:-2.0.15}
-      # Credential store (add-machine-credentials D2): writable path —
-      # same reason as the role store: the code default
-      # $OFFTAKE_PROJECT_DIR/.offtake/credentials.json lands under the
-      # read-only project dir in the container.
-      OFFTAKE_CREDENTIALS_FILE: ${OFFTAKE_CREDENTIALS_FILE:-/var/lib/offtake/credentials.json}
-      # Audit trail (add-audit-log D1/D8): writable path — the artifacts
-      # mount's sibling below; empty retention keeps events indefinitely.
-      OFFTAKE_AUDIT_DB: ${OFFTAKE_AUDIT_DB:-/workspace/audit/audit.db}
+      # Audit trail (add-audit-log): age-only retention; empty keeps events
+      # indefinitely. The role/device/credential/audit stores take their
+      # locations from the object-store root above (control-plane/ keys,
+      # add-durable-control-plane-state) — the legacy OFFTAKE_ROLES_FILE /
+      # OFFTAKE_DEVICES_FILE / OFFTAKE_CREDENTIALS_FILE / OFFTAKE_AUDIT_DB
+      # overrides stay available for an explicit path or s3:// URI.
       OFFTAKE_AUDIT_RETENTION_DAYS: ${OFFTAKE_AUDIT_RETENTION_DAYS:-}
       # Notification settings: the channels endpoint and test send read the
       # same alert env vars offtake.alerts reads (docs/alerting.md).
@@ -254,25 +244,12 @@ services:
       # Warehouse (add-ci-event-ingress D6): OFFTAKE_DUCKDB_PATH above — the
       # same bind mount the runner and airflow services use for dbt runs.
       - ./volumes/warehouse:/workspace/warehouse
-      # Coordination mount (add-object-store-snapshots D4, amended):
-      # snapshots now write to and read from the store, but three flows
-      # still share it — CI run staging (add-ci-runner-topology D1/D2:
-      # runs/ci/<id>/ records + _ci/worker.json heartbeat), approval
-      # records (add-prod-apply-approval D2: ui-api persists
-      # approvals/<run_id>.json, the DAG's await_approval sensor in the
-      # airflow container reads it back), and the D7 artifact transport
-      # (POST/GET /api/artifacts/…) — hence read-write. A follow-up
-      # change migrates all three to the store and retires the mount.
-      - ./volumes/artifacts:/workspace/artifacts
-      # RBAC role store (add-rbac D3) — writable: role mutations persist here.
-      - ./volumes/state:/workspace/state
-      # Credential store (add-machine-credentials D2) — writable: the
-      # machine-credential JSON lives here (the project dir is read-only).
-      - ./volumes/credentials:/var/lib/offtake
-      # Audit trail (add-audit-log D8) — writable: the append-only SQLite
-      # store gets its own path beside the (shared, read-write) artifacts
-      # mount rather than living under it.
-      - ./volumes/audit:/workspace/audit
+      # No coordination or state mounts (add-durable-control-plane-state):
+      # approvals, CI staging, the D7 artifact transport, and the
+      # role/device/credential/audit stores all read and write the
+      # object-store root (OFFTAKE_ARTIFACTS_ROOT above), so ui-api,
+      # airflow, and the runner observe the same records with no shared
+      # volume between them.
 
   rustfs:
     image: rustfs/rustfs:latest
@@ -298,7 +275,11 @@ services:
       AWS_SECRET_ACCESS_KEY: ${OFFTAKE_RUSTFS_SECRET_KEY:-offtake-secret}
       OFFTAKE_ARTIFACTS_ROOT: s3://offtake-artifacts
     command: ["artifacts", "ensure"] # entrypoint is `offtake`
-    profiles: ["tools"] # run once: `docker compose --profile tools run --rm rustfs-init`
+    # Default one-shot (no profile): idempotent bucket bootstrap that ui-api
+    # waits on (depends_on above) — operational state reads the store at
+    # boot now, so the bucket must exist before ui-api starts. Retries while
+    # rustfs is still coming up so the dependency cannot wedge on a race.
+    restart: "on-failure:10"
 
 volumes:
   airflow-db-data:

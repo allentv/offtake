@@ -17,7 +17,7 @@ from offtake.webapi import route_request
 
 
 def _record(mount: Path, run_id: str = "ship__r1", requester: str = "alice") -> dict:
-    return approvals.create(run_id, "ship", requester, mount=mount)
+    return approvals.create(run_id, "ship", requester, root=mount)
 
 
 # --- task 5.1: history chip overlay (design D3) ------------------------------
@@ -48,7 +48,7 @@ def test_rejected_apply_reads_cancelled(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _record(tmp_path, "ship__r1")
-    approvals.decide("ship__r1", "rejected", "admin", reason="no", mount=tmp_path)
+    approvals.decide("ship__r1", "rejected", "admin", reason="no", root=tmp_path)
     monkeypatch.setattr(webapi.runs, "list_runs", lambda job=None, limit=None: [
         _history_run("ship__r1", "failed")  # gate failed the run
     ])

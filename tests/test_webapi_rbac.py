@@ -406,3 +406,36 @@ def test_revoking_a_subject_without_a_role_is_404() -> None:
     root = as_role("root", "admin")
     status, payload = route_request("DELETE", "/api/roles/ghost", cookie=root)
     assert (status, payload["error"]["code"]) == (404, "not_found")
+
+
+# --- 3.2: an unreachable store fails closed (add-durable-control-plane-state D6) ---
+
+
+def test_unreachable_role_store_is_503_and_grants_no_authorization(
+    jobs_file, triggered, fake_s3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from botocore.exceptions import EndpointConnectionError
+
+    monkeypatch.setenv(rbac.ROLES_FILE_ENV, "s3://state/control-plane/roles.json")
+    fake_s3.exc = EndpointConnectionError(endpoint_url="http://state")
+    cookie = session("sam")  # authentication succeeds; the role read cannot
+
+    status, payload = route_request("POST", "/api/jobs/nightly/run", jobs_file=jobs_file, cookie=cookie)
+
+    assert (status, payload["error"]["code"]) == (503, "store_unavailable")
+    assert triggered == []  # nothing was authorized on the strength of that failed read
+
+
+def test_absent_role_store_key_keeps_the_clean_empty_behavior_not_a_503(
+    jobs_file, triggered, fake_s3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(rbac.ROLES_FILE_ENV, "s3://state/control-plane/roles.json")
+    cookie = session("sam")
+
+    status, payload = route_request("GET", "/api/auth/session", cookie=cookie)
+    assert status == 200
+    assert payload["roles"] == []  # reachable + absent: the clean empty answer
+
+    status, payload = route_request("POST", "/api/jobs/nightly/run", jobs_file=jobs_file, cookie=cookie)
+    assert (status, payload["error"]["code"]) == (403, "forbidden")
+    assert triggered == []

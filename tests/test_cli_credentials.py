@@ -1,5 +1,7 @@
 """CLI tests for `offtake credentials issue|list|revoke|rotate` and api_headers (add-machine-credentials 1.3/6.1)."""
 
+from pathlib import Path
+
 import pytest
 
 from offtake import cli, credentials
@@ -17,7 +19,14 @@ def _isolated_store(tmp_path, monkeypatch):
 
 
 def _store() -> credentials.CredentialStore:
-    return credentials.CredentialStore(credentials.default_store_path())
+    return credentials.CredentialStore(credentials.store_location())
+
+
+def _path() -> Path:
+    """The fs location under test — the fixture pins a filesystem override."""
+    location = credentials.store_location()
+    assert isinstance(location, Path)
+    return location
 
 
 # --- issue ------------------------------------------------------------------
@@ -52,7 +61,7 @@ def test_issue_unknown_scope_exits_2_and_lists_valid_scopes(monkeypatch, capsys)
     assert "nope:all" in err
     for scope in credentials.SCOPE_NAMES:
         assert scope in err
-    assert not credentials.default_store_path().exists()  # nothing written
+    assert not _path().exists()  # nothing written
 
 
 def test_issue_scope_registry_is_the_whole_vocabulary(monkeypatch):
@@ -77,7 +86,7 @@ def test_issue_creates_store_with_parents(monkeypatch, tmp_path, capsys):
 
 def test_issue_hash_only_storage(monkeypatch, tmp_path):
     assert cli.main(["credentials", "issue", "--name", "ci-bot", "--scope", "ci:run"]) == cli.EXIT_OK
-    raw = credentials.default_store_path().read_text(encoding="utf-8")
+    raw = _path().read_text(encoding="utf-8")
     assert "otk_" not in raw  # plaintext token never lands on disk
 
 
@@ -163,7 +172,7 @@ def test_rotated_token_is_not_stored_in_plaintext(monkeypatch, capsys):
     assert cli.main(["credentials", "rotate", old.split("_", 2)[1]]) == cli.EXIT_OK
     new = capsys.readouterr().out.strip()
     # neither secret lands on disk: only sha256 hashes are persisted
-    raw_store = credentials.default_store_path().read_text(encoding="utf-8")
+    raw_store = _path().read_text(encoding="utf-8")
     assert old not in raw_store and new not in raw_store
     assert "otk_" not in raw_store
 

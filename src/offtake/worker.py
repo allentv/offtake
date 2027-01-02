@@ -1,24 +1,26 @@
 """Delegated CI execution: the runner's pull loop (add-ci-runner-topology D1/D2).
 
 ``offtake ci worker`` is the default command of the compose ``runner``
-service. It polls the shared artifacts mount for queued CI runs, claims
-each one atomically, executes it through the existing ``offtake ci
-run|build`` path in a fresh workspace, and writes status and snapshot
-files back — all through the filesystem ui-api already serves: no
-worker-to-API HTTP, no new auth surface.
+service. It polls the store root (``$OFFTAKE_ARTIFACTS_ROOT``, a
+filesystem path or an ``s3://`` prefix) for queued CI runs, claims each
+one atomically, executes it through the existing ``offtake ci run|build``
+path in a fresh workspace, and writes status and snapshot files back —
+no worker-to-API HTTP, no new auth surface, no shared volume: ui-api
+stages and the worker drains through the same store keys
+(:mod:`offtake.worker_store`).
 
-Status flows through ``<mount>/runs/ci/<run_id>/run.json`` with atomic
-replacements (tmp + ``os.replace``): ``queued → running →
-passed|failed|error`` with exit code 0/1/2, mirroring the CLI's own
-exit contract. Liveness is ``<mount>/_ci/worker.json``, refreshed every
-~10 s with ``warehouse_reachable`` from a bounded ``dbt debug`` probe
-re-run at most every 60 s.
+Status flows through ``<root>/runs/ci/<run_id>/run.json``:
+``queued → running → passed|failed|error`` with exit code 0/1/2,
+mirroring the CLI's own exit contract. Liveness is
+``<root>/_ci/worker.json``, refreshed every ~10 s with
+``warehouse_reachable`` from a bounded ``dbt debug`` probe re-run at most
+every 60 s.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
+import io
 import os
 import shutil
 import subprocess
@@ -34,12 +36,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from offtake import cli
-from offtake.snapshot import ARTIFACTS_MOUNT, snapshot_run
+from offtake import artifacts, cli, worker_store
+from offtake.snapshot import snapshot_run
 from offtake.webapi import CI_HEARTBEAT_INTERVAL_S
 
-# Overrides for tests and non-stack deployments; compose sets the workspace
-# root explicitly and relies on the ARTIFACTS_MOUNT default (design D1).
+# Legacy overrides for tests and non-stack deployments: an explicit
+# ``--mount`` or ``$OFFTAKE_CI_MOUNT`` wins; otherwise the staging root is
+# the store root (design D1 of the durable-state change).
 MOUNT_ENV = "OFFTAKE_CI_MOUNT"
 WORKSPACE_ROOT_ENV = "OFFTAKE_CI_WORKSPACE_ROOT"
 DEFAULT_WORKSPACE_ROOT = Path("/tmp/offtake-ci-workspaces")
@@ -47,11 +50,6 @@ DEFAULT_WORKSPACE_ROOT = Path("/tmp/offtake-ci-workspaces")
 PROBE_TTL_S = 60.0  # re-probe the warehouse at most once per minute (D1)
 PROBE_TIMEOUT_S = 5.0  # the probe is bounded: dbt debug never hangs the beat
 DEFAULT_POLL_INTERVAL_S = 2.0
-
-SOURCE_ARCHIVE = "source.tar.gz"
-LOCK_NAME = "run.lock"
-RECORD_NAME = "run.json"
-HEARTBEAT_PATH = ("_ci", "worker.json")
 
 # The run record's terminal states, keyed by the CLI's own exit codes.
 STATUS_BY_EXIT = {
@@ -66,38 +64,6 @@ Clock = Callable[[], float]
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
-
-
-def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    """Atomic file replacement (tmp + os.replace) — readers never see a partial write."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def read_record(run_dir: Path) -> dict[str, Any] | None:
-    """The run's status record, or None when unreadable (staged by ui-api)."""
-    try:
-        raw = json.loads((run_dir / RECORD_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"offtake: ci worker: unreadable record at {run_dir / RECORD_NAME}: {exc}", file=sys.stderr)
-        return None
-    return raw if isinstance(raw, dict) else None
-
-
-def claim(run_dir: Path) -> bool:
-    """Single-winner claim: ``O_CREAT|O_EXCL`` on ``run.lock`` (D1).
-
-    Exactly one worker's ``os.open`` succeeds; every loser gets EEXIST and
-    skips the run, so a claimed run is never executed twice.
-    """
-    try:
-        fd = os.open(run_dir / LOCK_NAME, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-    except FileExistsError:
-        return False
-    os.close(fd)
-    return True
 
 
 def probe_warehouse(timeout: float = PROBE_TIMEOUT_S) -> bool:
@@ -122,7 +88,7 @@ def probe_warehouse(timeout: float = PROBE_TIMEOUT_S) -> bool:
 
 
 class Heartbeat:
-    """``<mount>/_ci/worker.json`` writer: every ~10 s, probing at most every 60 s.
+    """``<root>/_ci/worker.json`` writer: every ~10 s, probing at most every 60 s.
 
     Both cadences measure against one injectable clock, so tests drive
     freshness and the probe TTL without real time or a real dbt.
@@ -130,13 +96,13 @@ class Heartbeat:
 
     def __init__(
         self,
-        mount: Path,
+        root: Path | str,
         worker: str,
         *,
         probe: ProcessProbe,
         clock: Clock = time.time,
     ) -> None:
-        self._mount = mount
+        self._root = root
         self._worker = worker
         self._probe = probe
         self._clock = clock
@@ -157,8 +123,8 @@ class Heartbeat:
         beat_due = self._last_beat is None or (now - self._last_beat) >= CI_HEARTBEAT_INTERVAL_S
         if not (force or probed or beat_due):
             return False
-        _write_json(
-            self._mount.joinpath(*HEARTBEAT_PATH),
+        worker_store.write_heartbeat(
+            self._root,
             {
                 "worker_id": self._worker,
                 "heartbeat_at": datetime.fromtimestamp(now, UTC).isoformat(),
@@ -181,11 +147,19 @@ def worker_id() -> str:
     return _PROCESS_WORKER_ID
 
 
-def resolve_mount(value: str | Path | None = None) -> Path:
+def resolve_mount(value: str | Path | None = None) -> Path | str:
+    """Staging root: explicit ``--mount`` → ``$OFFTAKE_CI_MOUNT`` → store root."""
     if value:
-        return Path(value)
+        return _root_value(value)
     env = os.environ.get(MOUNT_ENV)
-    return Path(env) if env else ARTIFACTS_MOUNT
+    if env:
+        return _root_value(env)
+    return artifacts.artifacts_root()
+
+
+def _root_value(value: str | Path) -> Path | str:
+    """A filesystem override stays a Path; an ``s3://`` override never gets mangled into one."""
+    return value if artifacts.is_s3_uri(str(value)) else Path(value)
 
 
 def resolve_workspace_root(value: str | Path | None = None) -> Path:
@@ -198,15 +172,15 @@ def resolve_workspace_root(value: str | Path | None = None) -> Path:
 # --- per-run execution (3.2/3.3) --------------------------------------------
 
 
-def _extract_source(archive: Path, workspace: Path) -> None:
-    """Unpack the staged source into the fresh workspace, refusing traversal (3.2).
+def _extract_source(source: bytes, workspace: Path) -> None:
+    """Unpack the staged source bytes into the fresh workspace, refusing traversal (3.2).
 
     Only regular files and directories with confined names are accepted —
     the CLI's own packer emits nothing else — so no symlink, hardlink, or
     dot-dot entry can land outside the workspace.
     """
     try:
-        with tarfile.open(archive, "r:gz") as tar:
+        with tarfile.open(fileobj=io.BytesIO(source), mode="r:gz") as tar:
             for member in tar.getmembers():
                 name = Path(member.name)
                 if name.is_absolute() or ".." in name.parts:
@@ -215,7 +189,7 @@ def _extract_source(archive: Path, workspace: Path) -> None:
                     raise ValueError(f"source archive contains a non-file entry: {member.name!r}")
             tar.extractall(workspace, filter="data")
     except (tarfile.TarError, EOFError, OSError) as exc:
-        raise ValueError(f"could not unpack {archive.name}: {exc}") from None
+        raise ValueError(f"could not unpack source archive: {exc}") from None
 
 
 def _phase_of(dbt_args: list[str]) -> str:
@@ -300,10 +274,10 @@ def _invoke(record: dict[str, Any], workspace: Path, *, logs_root: Path, run_id:
 
 
 def _execute_claimed(
-    run_dir: Path,
+    root: Path | str,
+    run_id: str,
     record: dict[str, Any],
     *,
-    mount: Path,
     workspace_root: Path,
 ) -> tuple[str, int]:
     """Unpack, execute, snapshot, clean up → (status, exit_code).
@@ -312,13 +286,15 @@ def _execute_claimed(
     source only after the snapshot has copied what it needs), so no
     compiled or cached output survives into a later run.
     """
-    run_id = run_dir.name
     workspace = workspace_root / run_id
     logs_root = Path(tempfile.mkdtemp(prefix=f"offtake-ci-logs-{run_id}-"))
     try:
         shutil.rmtree(workspace, ignore_errors=True)  # fresh workspace, every run
         workspace.mkdir(parents=True)
-        _extract_source(run_dir / SOURCE_ARCHIVE, workspace)
+        source = worker_store.read_source(root, run_id)
+        if source is None:
+            raise ValueError("staged source archive is missing")
+        _extract_source(source, workspace)
         pr = int(record["pr"])
         os.environ[cli.CI_SCHEMA_ENV] = str(record.get("schema") or cli.ci_schema_name(pr))
         exit_code = _invoke(record, workspace, logs_root=logs_root, run_id=run_id)
@@ -326,7 +302,7 @@ def _execute_claimed(
             project_dir=workspace,
             dag_id="ci",
             run_id=run_id,
-            root=mount,
+            root=root,
             logs_root=logs_root,
         )
         status = STATUS_BY_EXIT.get(exit_code)
@@ -334,37 +310,35 @@ def _execute_claimed(
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
         shutil.rmtree(logs_root, ignore_errors=True)
-        (run_dir / SOURCE_ARCHIVE).unlink(missing_ok=True)
+        worker_store.delete_source(root, run_id)
 
 
-def _handle_claimed(run_dir: Path, record: dict[str, Any], *, mount: Path, workspace_root: Path) -> None:
+def _handle_claimed(
+    root: Path | str, run_id: str, record: dict[str, Any], *, workspace_root: Path
+) -> None:
     """running (started_at) → terminal (finished_at, exit_code), atomically."""
     record = {**record, "status": "running", "started_at": _now_iso()}
-    _write_json(run_dir / RECORD_NAME, record)
+    worker_store.write_record(root, run_id, record)
     try:
-        status, exit_code = _execute_claimed(run_dir, record, mount=mount, workspace_root=workspace_root)
+        status, exit_code = _execute_claimed(root, run_id, record, workspace_root=workspace_root)
     except Exception as exc:  # noqa: BLE001 — any unexpected exception is status=error, exit 2 (3.3)
-        print(f"offtake: ci worker: run {run_dir.name} errored: {exc}", file=sys.stderr)
+        print(f"offtake: ci worker: run {run_id} errored: {exc}", file=sys.stderr)
         status, exit_code = "error", cli.EXIT_CONFIG
-    _write_json(
-        run_dir / RECORD_NAME,
-        {**record, "status": status, "exit_code": exit_code, "finished_at": _now_iso()},
+    worker_store.write_record(
+        root, run_id, {**record, "status": status, "exit_code": exit_code, "finished_at": _now_iso()}
     )
 
 
-def _drain(mount: Path, workspace_root: Path) -> int:
+def _drain(root: Path | str, workspace_root: Path) -> int:
     """Claim and execute every currently queued run; returns how many ran."""
-    runs_root = mount / "runs" / "ci"
-    if not runs_root.is_dir():
-        return 0
     processed = 0
-    for run_dir in sorted(entry for entry in runs_root.iterdir() if entry.is_dir()):
-        record = read_record(run_dir)
+    for run_id in worker_store.queued_run_ids(root):
+        record = worker_store.read_record(root, run_id)
         if record is None or record.get("status") != "queued":
             continue
-        if not claim(run_dir):  # another worker won the O_EXCL race
+        if not worker_store.claim(root, run_id, worker_id()):  # the loser skips the run
             continue
-        _handle_claimed(run_dir, record, mount=mount, workspace_root=workspace_root)
+        _handle_claimed(root, run_id, record, workspace_root=workspace_root)
         processed += 1
     return processed
 
@@ -377,12 +351,12 @@ def _tick_forever(heartbeat: Heartbeat, stop: threading.Event) -> None:
     while not stop.wait(CI_HEARTBEAT_INTERVAL_S):
         try:
             heartbeat.tick()
-        except OSError as exc:
+        except (OSError, artifacts.ArtifactStoreError) as exc:
             print(f"offtake: ci worker: heartbeat write failed: {exc}", file=sys.stderr)
 
 
 def run(
-    mount: Path,
+    root: Path | str,
     workspace_root: Path,
     *,
     once: bool = False,
@@ -390,8 +364,8 @@ def run(
     probe: ProcessProbe | None = None,
     clock: Clock = time.time,
 ) -> int:
-    """Poll ``<mount>/runs/ci/`` for queued runs until stopped (or drained with ``once``)."""
-    heartbeat = Heartbeat(mount, worker_id(), probe=probe or probe_warehouse, clock=clock)
+    """Poll ``<root>/runs/ci/`` for queued runs until stopped (or drained with ``once``)."""
+    heartbeat = Heartbeat(root, worker_id(), probe=probe or probe_warehouse, clock=clock)
     heartbeat.tick()  # announce immediately: liveness before the first poll
     stop = threading.Event()
     ticker: threading.Thread | None = None
@@ -400,7 +374,7 @@ def run(
         ticker.start()
     try:
         while True:
-            _drain(mount, workspace_root)
+            _drain(root, workspace_root)
             if once:
                 return cli.EXIT_OK
             stop.wait(poll_interval)

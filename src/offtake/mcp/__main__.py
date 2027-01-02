@@ -9,9 +9,13 @@ same tools either way (parity holds by construction, D1).
 from __future__ import annotations
 
 import argparse
+import logging
 
 from .. import rbac
+from ..artifacts import ArtifactStoreError
 from .server import build_server
+
+log = logging.getLogger(__name__)
 
 HOST = "0.0.0.0"
 PORT = 8082  # beside ui-api's 8081 (D7: compose wiring is a note, not this change)
@@ -33,7 +37,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=PORT, help="http transport port")
     args = parser.parse_args(argv)
 
-    rbac.load()  # startup: read the role store, seed bootstrap admins once (add-rbac D4)
+    try:
+        rbac.import_legacy()  # D5 copy-up before load(): legacy local roles → store root
+        rbac.load()  # startup: read the role store, seed bootstrap admins once (add-rbac D4)
+    except (ArtifactStoreError, OSError) as exc:
+        # Boot outlives a store outage (D6): role reads fail closed at request time.
+        log.error("role store unreachable at boot — seeding deferred, requests fail closed: %s", exc)
     server = build_server()
     if args.transport == "stdio":
         server.run(transport="stdio", show_banner=False)

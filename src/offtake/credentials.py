@@ -1,14 +1,18 @@
-"""Machine credentials: hashed file store and fail-closed scope registry (add-machine-credentials).
+"""Machine credentials: hashed store and fail-closed scope registry (add-machine-credentials).
 
-Design D2 — the store: an issued token is ``otk_<id>_<secret>``, and the
-JSON file at ``OFFTAKE_CREDENTIALS_FILE`` keeps only ``sha256(secret)``,
-so no listing, logging, or later read can reveal a presentable credential.
-Writes land via temp-file + atomic rename, and every operation stats the
-file first: an issuance by another process (the ``offtake credentials``
-CLI) is picked up on the next call with no restart. Validation is a dict
-lookup plus a constant-time ``hmac.compare_digest``; revocation and
-rotation mutate the same entry, so both take effect on the next
-``validate`` in the same process.
+Design D2/D6 — the store: an issued token is ``otk_<id>_<secret>``, and the
+store document keeps only ``sha256(secret)``, so no listing, logging, or
+later read can reveal a presentable credential. The location is
+``control-plane/credentials.json`` under the store root, with
+``OFFTAKE_CREDENTIALS_FILE`` as a full-location override (a path or an
+``s3://`` URI). Every operation re-reads the document through the shared
+helper — mtime-less by design, since an object-store location has no stat
+and D6 accepts the read round trip — so an issuance by another process (the
+``offtake credentials`` CLI) is picked up on the next call with no restart,
+and an unreachable store raises instead of validating nothing quietly.
+Validation is a dict lookup plus a constant-time ``hmac.compare_digest``;
+revocation and rotation mutate the same entry, so both take effect on the
+next ``validate`` in the same process.
 
 Design D4 — the registry: :func:`acceptable_scopes` maps a protected route
 to the bearer scopes that satisfy it. ``None`` (unmapped) fails closed —
@@ -29,17 +33,21 @@ import json
 import logging
 import os
 import secrets
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from . import artifacts, documents
+
 log = logging.getLogger(__name__)
 
 STORE_ENV = "OFFTAKE_CREDENTIALS_FILE"
 PROJECT_DIR_ENV = "OFFTAKE_PROJECT_DIR"
+STORE_KEY = "control-plane/credentials.json"
+# The pre-store code default (D5): source of the one-shot boot copy-up.
+LEGACY_CREDENTIALS_FILE = Path(".offtake") / "credentials.json"
 
 # D4: the initial scope vocabulary — everything issuable today; only the
 # scopes the registry below maps can open a route (artifacts:write opens
@@ -63,21 +71,63 @@ class UnknownScope(ValueError):
     """A scope name outside SCOPE_NAMES."""
 
 
-def default_store_path() -> Path:
-    """Store file: ``$OFFTAKE_CREDENTIALS_FILE``, else ``$OFFTAKE_PROJECT_DIR/.offtake/credentials.json``.
+def store_location() -> Path | str:
+    """Full store location: ``$OFFTAKE_CREDENTIALS_FILE`` (a path or an
+    ``s3://`` URI) wins outright; otherwise ``control-plane/credentials.json``
+    under the store root (D1).
 
     Computed at call time (mirrors ``webapi.default_jobs_file``) so each
     CLI invocation sees the environment it was started with.
     """
-    env = os.environ.get(STORE_ENV)
-    if env:
-        return Path(env)
-    return Path(os.environ.get(PROJECT_DIR_ENV, ".")) / ".offtake" / "credentials.json"
+    env = os.environ.get(STORE_ENV, "")
+    if not env:
+        return documents.location(artifacts.artifacts_root(), STORE_KEY)
+    return env if artifacts.is_s3_uri(env) else Path(env)
+
+
+def legacy_store_path() -> Path:
+    """The old code default at call time: ``$OFFTAKE_PROJECT_DIR/.offtake/credentials.json``."""
+    return Path(os.environ.get(PROJECT_DIR_ENV, ".")) / LEGACY_CREDENTIALS_FILE
 
 
 def default_store() -> CredentialStore:
-    """A store at :func:`default_store_path` — cheap to build; the mtime check keeps it current."""
-    return CredentialStore(default_store_path())
+    """A store at :func:`store_location` — cheap to build; every operation re-reads the store."""
+    return CredentialStore(store_location())
+
+
+def import_legacy() -> bool:
+    """One-shot boot copy-up (D5): the legacy local document into the store,
+    only when the store key is absent — never overwriting, idempotent on a
+    second call, and skipping (with a warning) a corrupt or unreadable
+    legacy file so a bad volume can never crash boot or import garbage.
+    Store failures propagate. Returns True when a copy-up happened.
+    """
+    root, key = _split_location(store_location())
+    if documents.get(root, key) is not None:
+        return False  # the store already speaks for itself
+    legacy = legacy_store_path()
+    try:
+        document = json.loads(legacy.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as exc:
+        log.warning("legacy credential store unreadable at %s — skipping copy-up: %s", legacy, exc)
+        return False
+    if not isinstance(document, dict):
+        log.warning("legacy credential store malformed at %s — skipping copy-up", legacy)
+        return False
+    documents.put(root, key, document)
+    return True
+
+
+def _split_location(location: Path | str) -> tuple[Path | str, str]:
+    """Full document location → (store root, root-relative key) for ``documents.*``."""
+    text = str(location)
+    if artifacts.is_s3_uri(text):
+        bucket, prefix = artifacts.s3_split(text)
+        return f"s3://{bucket}", prefix
+    path = Path(location)
+    return path.parent, path.name
 
 
 def _hash_secret(secret: str) -> str:
@@ -98,22 +148,22 @@ _MetadataList = list[dict[str, Any]]
 
 
 class CredentialStore:
-    """File-backed credential store (design D2).
+    """Store-backed credential store (design D2/D6).
 
-    One instance holds an in-memory copy of the store file; every public
-    operation first re-checks the file's mtime so another process's writes
-    (the CLI's) land without a restart, and every mutation is written back
-    atomically. ``clock`` is injected so expiry and ``last_used_at`` are
-    deterministic in tests. A lock serializes the read-modify-write cycles
-    the threaded server could otherwise interleave.
+    One instance addresses one full store location — a filesystem path or an
+    ``s3://`` URI. Every public operation re-reads the document through the
+    shared helper (mtime-less: an object-store location has no stat, and D6
+    accepts the per-operation read), so another process's writes (the CLI's)
+    land without a restart. ``clock`` is injected so expiry and
+    ``last_used_at`` are deterministic in tests. A lock serializes the
+    read-modify-write cycles the threaded server could otherwise interleave.
     """
 
-    def __init__(self, path: Path, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, path: Path | str, *, clock: Callable[[], float] = time.time) -> None:
         self.path = path
         self.clock = clock
         self._lock = threading.Lock()
         self._entries: dict[str, dict[str, Any]] = {}
-        self._mtime_ns: int | None = None
 
     def issue(
         self,
@@ -185,8 +235,9 @@ class CredentialStore:
         """Entry metadata for a live token; ``None`` when malformed, unknown, revoked, or expired.
 
         A successful validation refreshes ``last_used_at``; persisting it
-        is best-effort — a failed write is logged, never surfaced, so a
-        bookkeeping problem cannot fail the request being authenticated.
+        is best-effort — a failed write on either backend is logged, never
+        surfaced, so a bookkeeping problem cannot fail the request being
+        authenticated.
         """
         parts = token.split("_", 2)
         if len(parts) != 3 or parts[0] != _TOKEN_PREFIX or not parts[1] or not parts[2]:
@@ -209,60 +260,40 @@ class CredentialStore:
             entry["last_used_at"] = now
             try:
                 self._write()
-            except OSError as exc:
+            except (OSError, artifacts.ArtifactStoreError) as exc:
                 log.warning("could not persist last_used_at for credential %s: %s", cid, exc)
             return _metadata(entry)
 
     def _sync(self) -> None:
-        """Reload from disk when the mtime moved — another process (the CLI) wrote (D2)."""
+        """Re-read the store document — another process (the CLI) may have written (D2).
+
+        Mtime-less by design: an ``s3://`` location has no stat, so every
+        operation takes the read round trip (D6 rejects a TTL cache: it
+        would buy a revocation-staleness window). Absent reads as empty;
+        corrupt reads as empty after a warning (fail closed, like the role
+        store); an unreachable store raises (D6 — never silently empty).
+        """
+        root, key = _split_location(self.path)
         try:
-            mtime_ns = self.path.stat().st_mtime_ns
-        except FileNotFoundError:
+            document = documents.get(root, key)
+        except documents.CorruptDocument as exc:
+            log.warning("credential store corrupt at %s — treating as empty: %s", key, exc)
             self._entries = {}
-            self._mtime_ns = None
             return
-        if mtime_ns == self._mtime_ns:
-            return
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+        if document is None:
             self._entries = {}
-            self._mtime_ns = None
-            return
-        except (OSError, ValueError) as exc:
-            # Unreadable or corrupt store validates nothing (fail closed), like the role store.
-            log.warning("credentials file unreadable at %s — treating as empty: %s", self.path, exc)
-            self._entries = {}
-            self._mtime_ns = mtime_ns
-            return
-        if not isinstance(raw, dict):
-            log.warning("credentials file malformed at %s — treating as empty", self.path)
-            self._entries = {}
-            self._mtime_ns = mtime_ns
             return
         self._entries = {
-            str(cid): entry
-            for cid, entry in raw.items()
+            cid: entry
+            for cid, entry in document.items()
             if isinstance(entry, dict) and _ENTRY_FIELDS <= entry.keys()
         }
-        self._mtime_ns = mtime_ns
 
     def _write(self) -> None:
-        """Persist atomically: temp file beside the store, then ``os.replace`` (D2)."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(dict(sorted(self._entries.items())), indent=2) + "\n"
-        fd, tmp_name = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-            os.replace(tmp_name, self.path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
-        self._mtime_ns = self.path.stat().st_mtime_ns
+        """Persist through the document helper: canonical bytes, atomic on both
+        backends (D2), so the original document is untouched if the write fails."""
+        root, key = _split_location(self.path)
+        documents.put(root, key, dict(sorted(self._entries.items())))
 
 
 # --- D4 scope registry -------------------------------------------------------

@@ -7,7 +7,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from offtake import credentials
+from offtake import artifacts, credentials
 
 from .cli_core import EXIT_CONFIG, EXIT_OK
 
@@ -20,9 +20,17 @@ def _fmt_ts(value: float | None, missing: str) -> str:
     return datetime.fromtimestamp(value, tz=UTC).isoformat(timespec="seconds")
 
 
-def _require_credential_store(path: Path) -> bool:
+def _require_credential_store(path: Path | str) -> bool:
     """list/revoke/rotate need an existing store (exit 2 otherwise); issue creates one."""
-    if path.is_file():
+    if artifacts.is_s3_uri(str(path)):
+        try:
+            exists = artifacts.object_exists(str(path))
+        except artifacts.ArtifactStoreError as e:
+            print(f"offtake: credential store unavailable: {e}", file=sys.stderr)
+            return False
+    else:
+        exists = Path(path).is_file()
+    if exists:
         return True
     print(f"offtake: no credential store at {path} (create one with `offtake credentials issue`)", file=sys.stderr)
     return False
@@ -35,10 +43,10 @@ def cmd_credentials_issue(args: argparse.Namespace) -> int:
         print(f"offtake: unknown scope(s): {', '.join(unknown)} — valid scopes: {valid}", file=sys.stderr)
         return EXIT_CONFIG
     try:
-        _meta, token = credentials.CredentialStore(credentials.default_store_path()).issue(
+        _meta, token = credentials.CredentialStore(credentials.store_location()).issue(
             args.name, args.scope, subject=args.subject
         )
-    except OSError as e:
+    except (OSError, artifacts.ArtifactStoreError) as e:
         print(f"offtake: could not write credential store: {e}", file=sys.stderr)
         return EXIT_CONFIG
     print(token)  # the token, alone, exactly once: operators capture it with TOKEN=$(...)
@@ -46,7 +54,7 @@ def cmd_credentials_issue(args: argparse.Namespace) -> int:
 
 
 def cmd_credentials_list(args: argparse.Namespace) -> int:
-    path = credentials.default_store_path()
+    path = credentials.store_location()
     if not _require_credential_store(path):
         return EXIT_CONFIG
     for entry in credentials.CredentialStore(path).list():
@@ -59,7 +67,7 @@ def cmd_credentials_list(args: argparse.Namespace) -> int:
 
 
 def cmd_credentials_revoke(args: argparse.Namespace) -> int:
-    path = credentials.default_store_path()
+    path = credentials.store_location()
     if not _require_credential_store(path):
         return EXIT_CONFIG
     try:
@@ -67,7 +75,7 @@ def cmd_credentials_revoke(args: argparse.Namespace) -> int:
     except credentials.UnknownCredential:
         print(f"offtake: unknown credential id {args.credential_id}", file=sys.stderr)
         return EXIT_CONFIG
-    except OSError as e:
+    except (OSError, artifacts.ArtifactStoreError) as e:
         print(f"offtake: could not write credential store: {e}", file=sys.stderr)
         return EXIT_CONFIG
     print(f"revoked {meta['id']} ({meta['name']})")
@@ -75,7 +83,7 @@ def cmd_credentials_revoke(args: argparse.Namespace) -> int:
 
 
 def cmd_credentials_rotate(args: argparse.Namespace) -> int:
-    path = credentials.default_store_path()
+    path = credentials.store_location()
     if not _require_credential_store(path):
         return EXIT_CONFIG
     try:
@@ -83,7 +91,7 @@ def cmd_credentials_rotate(args: argparse.Namespace) -> int:
     except credentials.UnknownCredential:
         print(f"offtake: unknown credential id {args.credential_id}", file=sys.stderr)
         return EXIT_CONFIG
-    except OSError as e:
+    except (OSError, artifacts.ArtifactStoreError) as e:
         print(f"offtake: could not write credential store: {e}", file=sys.stderr)
         return EXIT_CONFIG
     print(token)  # the new token, alone, exactly once

@@ -11,13 +11,12 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 from typing import Any
 
 import jsonschema
 import pytest
 
-from offtake import audit, auth, rbac, webapi
+from offtake import audit, audit_store, auth, documents, rbac, webapi
 from offtake.webapi import route_request
 
 
@@ -40,12 +39,15 @@ def _seed(action: str, identity: str, target: str, detail: dict[str, Any] | None
 
 def _backdate(seq: int, ts: str = "2020-01-01T00:00:00.000000Z") -> None:
     """Out-of-band timestamp pin (tests only) — for deterministic `since` bounds."""
-    conn = sqlite3.connect(audit.store_path())
-    try:
-        conn.execute("UPDATE audit_events SET ts = ? WHERE seq = ?", (ts, seq))
-        conn.commit()
-    finally:
-        conn.close()
+    location = audit.store_location()
+    for stored_seq, key in audit_store.list_events(location):
+        if stored_seq == seq:
+            document = documents.get(location, key)
+            assert document is not None
+            document["ts"] = ts
+            documents.put(location, key, document)
+            return
+    raise AssertionError(f"no stored event with seq {seq}")
 
 
 @pytest.fixture()

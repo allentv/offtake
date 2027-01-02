@@ -37,7 +37,7 @@ from .runs import (
     _runs_list,
     _trigger_job,
 )
-from .seams import mount_of, principal, raw_body, seam, store_root_of
+from .seams import principal, raw_body, seam, store_root_of
 
 router = APIRouter(responses=ERROR_RESPONSES)
 
@@ -45,13 +45,13 @@ router = APIRouter(responses=ERROR_RESPONSES)
 @router.get("/api/runs", response_model=RunsList)
 def runs_list_route(request: Request):
     return to_response(
-        *_runs_list(parse_qs(request.url.query), seam(request, "jobs_file"), mount_of(request))
+        *_runs_list(parse_qs(request.url.query), seam(request, "jobs_file"), store_root_of(request))
     )
 
 
 @router.get("/api/runs/{run_id}", response_model=RunDetail)
 def run_detail_route(request: Request, run_id: str):
-    return to_response(*_run_detail(unquote(run_id), mount_of(request)))
+    return to_response(*_run_detail(unquote(run_id), store_root_of(request)))
 
 
 @router.get("/api/runs/{run_id}/results", response_model=RunResults)
@@ -80,20 +80,20 @@ def run_artifact_route(request: Request, run_id: str, name: str):
 @router.post("/api/jobs/{name}/run", response_model=TriggerResult)
 def trigger_job_route(request: Request, name: str):
     return to_response(
-        *_trigger_job(unquote(name), seam(request, "jobs_file"), principal(request), mount_of(request))
+        *_trigger_job(unquote(name), seam(request, "jobs_file"), principal(request), store_root_of(request))
     )
 
 
 @router.post("/api/runs/{run_id}/rerun", response_model=TriggerResult)
 def rerun_route(request: Request, run_id: str):
     return to_response(
-        *_rerun(unquote(run_id), seam(request, "jobs_file"), principal(request), mount_of(request))
+        *_rerun(unquote(run_id), seam(request, "jobs_file"), principal(request), store_root_of(request))
     )
 
 
 @router.get("/api/apply-requests", response_model=ApplyRequestList)
 def apply_requests_route(request: Request):
-    return to_response(*_apply_requests(parse_qs(request.url.query), mount_of(request)))
+    return to_response(*_apply_requests(parse_qs(request.url.query), store_root_of(request)))
 
 
 @router.post(
@@ -103,7 +103,7 @@ def apply_requests_route(request: Request):
 )
 def apply_approve_route(request: Request, run_id: str, body: bytes | None = Depends(raw_body)):
     return to_response(
-        *_apply_decision(unquote(run_id), "approved", body, mount_of(request), principal(request))
+        *_apply_decision(unquote(run_id), "approved", body, store_root_of(request), principal(request))
     )
 
 
@@ -114,5 +114,5 @@ def apply_approve_route(request: Request, run_id: str, body: bytes | None = Depe
 )
 def apply_reject_route(request: Request, run_id: str, body: bytes | None = Depends(raw_body)):
     return to_response(
-        *_apply_decision(unquote(run_id), "rejected", body, mount_of(request), principal(request))
+        *_apply_decision(unquote(run_id), "rejected", body, store_root_of(request), principal(request))
     )

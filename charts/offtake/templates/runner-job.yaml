@@ -73,14 +73,10 @@ spec:
           volumeMounts:
             - name: ci-workspaces
               mountPath: /workspace/ci-workspaces
-            - name: artifacts
-              mountPath: /workspace/artifacts
             - name: warehouse
               mountPath: /workspace/warehouse
       volumes:
         - name: ci-workspaces
-          emptyDir: {}
-        - name: artifacts
           emptyDir: {}
         - name: warehouse
           emptyDir: {}

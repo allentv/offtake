@@ -113,9 +113,10 @@ spec:
               value: {{ .Values.oidc.redirectUri | quote }}
             - name: OFFTAKE_BOOTSTRAP_ADMINS
               value: {{ .Values.uiApi.bootstrapAdmins | quote }}
-            # Writable-state paths (compose mount destinations) — the pod's
-            # scratch dirs below; lost with the pod, never with the state
-            # services (see docs/kubernetes.md for the persistence boundary).
+            # Operational-state store locations — empty derives each from
+            # s3.artifactsRoot under control-plane/, so roles, device grants,
+            # credentials, and audit events survive rescheduling with the
+            # object store (add-durable-control-plane-state).
             - name: OFFTAKE_ROLES_FILE
               value: {{ .Values.uiApi.rolesFile | quote }}
             - name: OFFTAKE_DEVICES_FILE
@@ -133,21 +134,6 @@ spec:
               value: {{ .Values.smtp.starttls | quote }}
           resources:
             {{- toYaml .Values.uiApi.resources | nindent 12 }}
-          volumeMounts:
-            - name: state
-              mountPath: /workspace/state
-            - name: credentials
-              mountPath: /var/lib/offtake
-            - name: audit
-              mountPath: /workspace/audit
-            - name: artifacts
-              mountPath: /workspace/artifacts
-      volumes:
-        - name: state
-          emptyDir: {}
-        - name: credentials
-          emptyDir: {}
-        - name: audit
-          emptyDir: {}
-        - name: artifacts
-          emptyDir: {}
+      # No volumes: operational state (roles, device grants, credentials,
+      # audit, approvals) reads the object store — nothing pod-local backs it
+      # (add-durable-control-plane-state; docs/kubernetes.md persistence boundary).

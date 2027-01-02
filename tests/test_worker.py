@@ -18,8 +18,7 @@ from typing import Any
 
 import pytest
 
-from offtake import artifacts, cli, lineage, profiles, worker
-from offtake.snapshot import ARTIFACTS_MOUNT
+from offtake import artifacts, cli, lineage, profiles, worker, worker_store
 
 RUN_ID = "ci_0123456789abcdef01234567"
 QUEUED_AT = "2026-12-31T10:00:00+00:00"
@@ -159,11 +158,18 @@ def _fake_probe() -> bool:
 
 
 def test_claim_is_single_winner(tmp_path: Path) -> None:
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    assert worker.claim(run_dir) is True
-    assert worker.claim(run_dir) is False  # the O_EXCL loser skips
+    run_dir = tmp_path / "runs" / "ci" / "ci_claim0000000000000000000000"
+    run_dir.mkdir(parents=True)
+    assert worker_store.claim(tmp_path, run_dir.name, "worker-1") is True
+    assert worker_store.claim(tmp_path, run_dir.name, "worker-2") is False  # the O_EXCL loser skips
     assert (run_dir / "run.lock").is_file()
+
+
+def test_s3_claim_is_write_then_read_back(fake_s3) -> None:
+    root = "s3://runner-bucket/ci"
+    assert worker_store.claim(root, "ci_x", "worker-1") is True
+    assert worker_store.claim(root, "ci_x", "worker-2") is False  # token read-back lost
+    assert worker_store.claim(root, "ci_y", "worker-2") is True  # a fresh lock wins
 
 
 def test_drain_executes_only_unlocked_queued_runs(
@@ -217,9 +223,11 @@ def test_main_applies_arg_and_env_mount_overrides(
 
 
 def test_mount_and_workspace_root_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert worker.resolve_mount() == ARTIFACTS_MOUNT
+    assert worker.resolve_mount() == artifacts.artifacts_root()  # the store root
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://bucket/state")
+    assert worker.resolve_mount() == "s3://bucket/state"  # never mangled into a Path
     monkeypatch.setenv(worker.MOUNT_ENV, "/mnt")
-    assert worker.resolve_mount() == Path("/mnt")
+    assert worker.resolve_mount() == Path("/mnt")  # legacy override beats the store root
     assert worker.resolve_mount("/arg") == Path("/arg")  # arg beats env
     assert worker.resolve_workspace_root() == worker.DEFAULT_WORKSPACE_ROOT
     monkeypatch.setenv(worker.WORKSPACE_ROOT_ENV, "/ws")

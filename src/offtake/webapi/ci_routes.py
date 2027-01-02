@@ -25,7 +25,7 @@ from .models import (
     json_request,
 )
 from .payloads import to_response
-from .seams import mount_of, raw_body
+from .seams import raw_body, store_root_of
 
 router = APIRouter(responses=ERROR_RESPONSES)
 
@@ -37,23 +37,23 @@ router = APIRouter(responses=ERROR_RESPONSES)
     openapi_extra=json_request(CiCreateRequest),
 )
 def ci_create_route(request: Request, body: bytes | None = Depends(raw_body)):
-    return to_response(*_ci_create(body, mount_of(request)))
+    return to_response(*_ci_create(body, store_root_of(request)))
 
 
 @router.get("/api/ci/runs/{run_id}", response_model=CiRunRecord)
 def ci_status_route(run_id: str, request: Request):
-    return to_response(*_ci_status(unquote(run_id), mount_of(request)))
+    return to_response(*_ci_status(unquote(run_id), store_root_of(request)))
 
 
 @router.get("/api/ci/topology", response_model=CiTopology)
 def ci_topology_route(request: Request):
-    return to_response(*_ci_topology(mount_of(request)))
+    return to_response(*_ci_topology(store_root_of(request)))
 
 
 @router.get("/api/artifacts/{project}/{environment}/{name}", response_model=ArtifactDocument)
 def artifact_get_route(project: str, environment: str, name: str, request: Request):
     return to_response(
-        *_artifact_get(unquote(project), unquote(environment), unquote(name), mount_of(request))
+        *_artifact_get(unquote(project), unquote(environment), unquote(name), store_root_of(request))
     )
 
 
@@ -66,5 +66,5 @@ def artifact_post_route(
     project: str, environment: str, name: str, request: Request, body: bytes | None = Depends(raw_body)
 ):
     return to_response(
-        *_artifact_post(unquote(project), unquote(environment), unquote(name), body, mount_of(request))
+        *_artifact_post(unquote(project), unquote(environment), unquote(name), body, store_root_of(request))
     )

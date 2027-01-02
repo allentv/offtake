@@ -7,11 +7,18 @@ overrides that fixture so the store's own load/bootstrap rules run here.
 from __future__ import annotations
 
 import json
+import os
 import threading
+from pathlib import Path
 
 import pytest
 
-from offtake import rbac
+from offtake import artifacts, rbac
+
+
+def roles_path() -> Path:
+    """The fs location under test — the fixture pins a filesystem override."""
+    return Path(rbac.roles_location())
 
 
 @pytest.fixture(autouse=True)
@@ -39,23 +46,23 @@ def test_assignments_round_trip_across_reload(tmp_path) -> None:
 
 
 def test_absent_file_is_an_empty_store() -> None:
-    assert rbac.roles_file().exists() is False
+    assert roles_path().exists() is False
     assert rbac.load() == {}
     assert rbac.role_of("anyone") is None
     assert rbac.effective_permissions(rbac.Identity("anyone")) == frozenset()
 
 
 def test_corrupt_file_fails_closed_and_a_mutation_repairs_it() -> None:
-    rbac.roles_file().write_text("{not json at all")
+    roles_path().write_text("{not json at all")
 
     assert rbac.load() == {}  # unreadable → empty → everything gated
 
     rbac.set_role("ops", "admin")  # write-through replaces the corrupt file
-    assert json.loads(rbac.roles_file().read_text()) == {"ops": "admin"}
+    assert json.loads(roles_path().read_text()) == {"ops": "admin"}
 
 
 def test_stored_roles_outside_the_vocabulary_grant_nothing() -> None:
-    rbac.roles_file().write_text(json.dumps({"sam": "superuser", "dev": "developer"}))
+    roles_path().write_text(json.dumps({"sam": "superuser", "dev": "developer"}))
 
     rbac.load()
 
@@ -169,6 +176,107 @@ def test_revoking_a_subject_without_a_role_is_a_no_op() -> None:
     assert rbac.load() == {}
 
 
-def test_default_roles_file_is_the_documented_cwd_relative_path(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_roles_location_derives_from_the_store_root(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """Behavior change (add-durable-control-plane-state D1): the default is
+    root-derived ``control-plane/roles.json``; the env override still wins
+    as a full location, path or ``s3://`` URI alike."""
     monkeypatch.delenv(rbac.ROLES_FILE_ENV, raising=False)
-    assert rbac.roles_file() == rbac.DEFAULT_ROLES_FILE
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path))
+    assert rbac.roles_location() == tmp_path / "control-plane" / "roles.json"
+
+    monkeypatch.setenv(rbac.ROLES_FILE_ENV, str(tmp_path / "custom-roles.json"))
+    assert rbac.roles_location() == tmp_path / "custom-roles.json"
+    monkeypatch.setenv(rbac.ROLES_FILE_ENV, "s3://state/control-plane/roles.json")
+    assert rbac.roles_location() == "s3://state/control-plane/roles.json"
+
+
+# --- 3.3: restart survival, both backends -----------------------------------
+
+
+@pytest.mark.parametrize("backend", ["fs", "s3"])
+def test_role_state_survives_process_replacement(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, fake_s3, backend: str
+) -> None:
+    if backend == "fs":
+        monkeypatch.setenv(rbac.ROLES_FILE_ENV, str(tmp_path / "roles.json"))
+    else:
+        monkeypatch.setenv(rbac.ROLES_FILE_ENV, "s3://state/control-plane/roles.json")
+
+    rbac.set_role("root", "admin")
+    rbac.set_role("sam", "developer")
+
+    # Replacement process: nothing in memory carries over — only the store.
+    assert rbac.load() == {"root": "admin", "sam": "developer"}
+    assert rbac.role_of("sam") == "developer"
+    assert rbac.effective_permissions(rbac.Identity("sam")) == frozenset({"read", "run-dev"})
+
+
+# --- 5.1: legacy copy-up (D5) -----------------------------------------------
+
+
+def _write_legacy(tmp_path, monkeypatch: pytest.MonkeyPatch, payload: str) -> Path:
+    """Legacy store on its old code-default path (cwd-relative ``.offtake/``)."""
+    monkeypatch.chdir(tmp_path)
+    legacy = rbac.LEGACY_ROLES_FILE
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(payload)
+    return legacy
+
+
+def test_import_legacy_copies_preexisting_local_data_into_an_empty_store(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"amy": "admin"}))
+
+    assert rbac.import_legacy() is True
+
+    assert json.loads(roles_path().read_text()) == {"amy": "admin"}
+    assert rbac.load() == {"amy": "admin"}
+
+
+def test_import_legacy_never_overwrites_an_existing_store_key(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rbac.set_role("root", "admin")  # the store already speaks for itself
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"amy": "admin"}))
+
+    assert rbac.import_legacy() is False
+
+    assert rbac.load() == {"root": "admin"}
+
+
+def test_import_legacy_second_start_changes_nothing(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"amy": "admin"}))
+
+    assert rbac.import_legacy() is True
+    assert rbac.import_legacy() is False  # second boot: the key is present now
+
+    assert json.loads(roles_path().read_text()) == {"amy": "admin"}
+
+
+def test_import_legacy_warns_and_skips_a_corrupt_legacy_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_legacy(tmp_path, monkeypatch, "{not json at all")
+    assert rbac.import_legacy() is False  # never crash boot, never import garbage
+
+    _write_legacy(tmp_path, monkeypatch, json.dumps(["not", "an", "object"]))
+    assert rbac.import_legacy() is False
+
+    assert roles_path().exists() is False
+    assert rbac.load() == {}
+
+
+def test_import_legacy_propagates_store_write_failures(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_legacy(tmp_path, monkeypatch, json.dumps({"amy": "admin"}))
+
+    def boom(src, dst) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError, match="replace failed"):
+        rbac.import_legacy()

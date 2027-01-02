@@ -437,3 +437,31 @@ def test_machine_rerun_of_a_non_apply_run_needs_no_prod_apply(
     )
     assert status == 200  # non-apply rerun: the refinement never runs
     assert triggered == ["nightly"]
+
+
+# --- 3.2: an unreachable credential store fails closed (add-durable-control-plane-state D6) ---
+
+
+def test_unreachable_credential_store_is_503_and_grants_no_authorization(
+    jobs_file, fake_s3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from botocore.exceptions import EndpointConnectionError
+
+    monkeypatch.setattr(webapi.auth, "_credential_store_instance", None)  # rebuild from the env below
+    monkeypatch.setenv(credentials.STORE_ENV, "s3://state/control-plane/credentials.json")
+    fake_s3.exc = EndpointConnectionError(endpoint_url="http://state")
+
+    status, payload = route_request("GET", "/api/jobs", jobs_file=jobs_file, headers=bearer("otk_dead_beef"))
+
+    assert (status, payload["error"]["code"]) == (503, "store_unavailable")
+
+
+def test_absent_credential_store_key_keeps_the_401_not_a_503(
+    jobs_file, fake_s3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(webapi.auth, "_credential_store_instance", None)
+    monkeypatch.setenv(credentials.STORE_ENV, "s3://state/control-plane/credentials.json")
+
+    status, payload = route_request("GET", "/api/jobs", jobs_file=jobs_file, headers=bearer("otk_dead_beef"))
+
+    assert (status, payload["error"]["code"]) == (401, "unauthorized")

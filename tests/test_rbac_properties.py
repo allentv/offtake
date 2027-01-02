@@ -19,6 +19,7 @@ Fast profile: the suite must stay seconds-fast (AGENTS.md).
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from hypothesis import HealthCheck, assume, given, settings
@@ -102,8 +103,8 @@ def _no_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _reset_store(assignments: dict[str, str]) -> None:
-    """Simulated restart with exactly these assignments (file → memory)."""
-    rbac.roles_file().write_text(json.dumps(assignments))
+    """Simulated restart with exactly these assignments (store → fresh reads)."""
+    Path(rbac.roles_location()).write_text(json.dumps(assignments))
     rbac.load()
 
 
@@ -220,4 +221,4 @@ def test_accepted_mutation_sequences_keep_admins_and_round_trip(ops: list, initi
         assert admins() >= 1  # the guard never lets the admin set reach zero
 
     assert admins() >= 1  # invariant holds across the whole sequence
-    assert json.loads(rbac.roles_file().read_text()) == dict(rbac.assignments())  # write-through round trip
+    assert json.loads(Path(rbac.roles_location()).read_text()) == dict(rbac.assignments())  # write-through round trip

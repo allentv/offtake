@@ -12,7 +12,8 @@ from pathlib import Path
 
 import uvicorn
 
-from .. import audit, rbac
+from .. import audit, credentials, grants, rbac
+from ..artifacts import ArtifactStoreError
 from .app import get_app
 from .payloads import default_jobs_file
 
@@ -34,9 +35,38 @@ def serve(jobs_file: Path | None = None, *, host: str = HOST, port: int = PORT) 
     uvicorn.run(app, host=host, port=port, log_config=None)
 
 
+def _migrate_legacy_stores() -> None:
+    """One-shot boot copy-up (add-durable-control-plane-state D5).
+
+    Each legacy local store is copied into the store root only while its
+    key is absent — never overwriting store state, idempotent across
+    restarts — and it runs *before* :func:`rbac.load` so migrated roles
+    count as a non-empty store (bootstrap admins seed only into a truly
+    empty one). An unreachable store logs loudly and defers: the process
+    still boots and request-path reads fail closed with the ``503
+    store_unavailable`` envelope (D6); the next restart retries copy-up.
+    """
+    for name, migrate in (
+        ("roles", rbac.import_legacy),
+        ("device grants", grants.import_legacy),
+        ("credentials", credentials.import_legacy),
+        ("audit trail", audit.bootstrap_legacy),
+    ):
+        try:
+            migrate()
+        except (ArtifactStoreError, OSError) as exc:
+            log.error("legacy %s migration skipped (store unreachable): %s", name, exc)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    rbac.load()  # startup: read the role store, seed bootstrap admins once (add-rbac D4)
+    _migrate_legacy_stores()  # D5: legacy local stores → store root, once, before load()
+    try:
+        rbac.load()  # startup: read the role store, seed bootstrap admins once (add-rbac D4)
+    except (ArtifactStoreError, OSError) as exc:
+        # Boot must outlive a store outage (D6): the process still serves,
+        # every store read fails closed as 503, and the next restart seeds.
+        log.error("role store unreachable at boot — seeding deferred, requests fail closed: %s", exc)
     # add-audit-log: start the age-only retention sweep (D6) — startup purge
     # plus every 24h, idempotent per process. The add-rbac storage sink is a
     # named follow-up (docs/authorization.md); its seam still logs events.

@@ -6,12 +6,13 @@ existing run-snapshot endpoints serve results, artifacts, and blast radius.
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 
 import pytest
 
-from offtake import artifacts, cli, lineage, profiles, worker
+from offtake import artifacts, cli, lineage, profiles, worker, worker_store
 from offtake.webapi import route_request
 
 
@@ -135,3 +136,69 @@ def test_end_to_end_create_execute_and_serve(
     assert not (workspace_root / run_id).exists()
     assert (run_dir / "run.json").is_file()
     assert (run_dir / "logs").is_dir()
+
+
+# --- durable-state task 2.3: staging round-trips on both backends -----------
+
+
+@pytest.mark.parametrize("backend", ["filesystem", "s3"])
+def test_staging_round_trips_both_backends_with_worker_read_back(
+    backend: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_s3
+) -> None:
+    root = "s3://runner-bucket/ci-state" if backend == "s3" else str(tmp_path / "store")
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, root)
+
+    project = tmp_path / "proj"
+    (project / "models").mkdir(parents=True)
+    (project / "dbt_project.yml").write_text("name: demo\n")
+    (project / "models" / "a.sql").write_text("select 1 as id\n")
+
+    # --- ui-api stages the run through the documents helper ---
+    encoded, digest = cli._pack_source(project)
+    body = json.dumps(
+        {"v": 1, "pr": 42, "command": "run", "source": {"data": encoded, "sha256": digest}}
+    ).encode()
+    status, created = route_request("POST", "/api/ci/runs", body=body)  # no mount seam → env root
+    assert status == 201, created
+    run_id = created["run_id"]
+
+    # --- the worker reads both staged objects back through its own handle ---
+    record = worker_store.read_record(root, run_id)
+    assert record is not None and record["status"] == "queued"
+    source = worker_store.read_source(root, run_id)
+    assert source is not None and source == base64.b64decode(encoded)
+
+    invoked: list[str] = []
+
+    def fake_invoke(record, workspace, *, logs_root, run_id):
+        # The source bytes were extracted into the fresh workspace.
+        assert (workspace / "dbt_project.yml").is_file()
+        assert (workspace / "models" / "a.sql").is_file()
+        invoked.append(run_id)
+        return cli.EXIT_OK
+
+    snapshots: list[object] = []
+    monkeypatch.setattr(worker, "_invoke", fake_invoke)
+    monkeypatch.setattr(
+        worker, "snapshot_run", lambda **kw: snapshots.append(kw["root"]) or kw["project_dir"]
+    )
+
+    assert worker.run(root, tmp_path / "workspaces", once=True, probe=lambda: True) == cli.EXIT_OK
+    assert invoked == [run_id]  # claimed and executed exactly once
+    assert snapshots == [root]  # snapshot pinned to the same root
+
+    # --- status transition and cleanup landed through the store ---
+    status, record = route_request("GET", f"/api/ci/runs/{run_id}")
+    assert status == 200
+    assert record["status"] == "passed" and record["exit_code"] == 0
+    assert worker_store.read_source(root, run_id) is None  # deleted after the snapshot
+
+    # --- the heartbeat went through the store too: topology serves it ---
+    status, topology = route_request("GET", "/api/ci/topology")
+    assert status == 200
+    assert topology["runner_available"] is True
+    if backend == "s3":
+        assert f"ci-state/runs/ci/{run_id}/run.json" in fake_s3.objects
+        assert "ci-state/_ci/worker.json" in fake_s3.objects
+    else:
+        assert (Path(root) / "runs" / "ci" / run_id / "run.json").is_file()

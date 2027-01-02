@@ -22,8 +22,8 @@ Implementation split (every name below stays importable from this module):
 - ``offtake.orchestrators.airflow_commands`` — dbt/CLI commands, prod state.
 - ``offtake.orchestrators.airflow_tasks`` — freshness report, chain outcome.
 The gate/snapshot callables and the render/build layer live here so the
-module-global redirections tests rely on (``snapshot_run``,
-``ARTIFACTS_MOUNT``) keep working.
+module-global redirections tests rely on (``snapshot_run``)
+keep working.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from pathlib import Path
 from offtake import alerts, approvals, artifacts
 from offtake.cli import PROFILES_DIR_ENV
 from offtake.jobspec import Job
-from offtake.snapshot import ARTIFACTS_MOUNT, snapshot_run
+from offtake.snapshot import snapshot_run
 
 from .airflow_api import (
     _HTTP_TIMEOUT_SECONDS,
@@ -93,6 +93,7 @@ __all__ = [
     "APPLY_POOL_SLOTS_DEFAULT",
     "APPROVAL_GATE_TASK",
     "APPROVAL_POKE_INTERVAL_S",
+    "APPROVAL_REQUEST_TASK",
     "APPROVAL_SENSOR_MODE",
     "CHAIN_FAILURE_STATES",
     "DAG_START_DATE",
@@ -113,6 +114,7 @@ __all__ = [
     "_apply_command",
     "_apply_state_dir",
     "_approval_gate_callable",
+    "_approval_request_callable",
     "_build_command",
     "_docs_command",
     "_fetch_prod_state_callable",
@@ -149,10 +151,12 @@ PROD_STATE_PUBLISH_TASK = "publish_prod_state"
 # outcome (trigger_rule all_done) so run detail always has data to show.
 RUN_SNAPSHOT_TASK = "snapshot_run"
 
-# Approval gate (add-prod-apply-approval D1): sensor task upstream of the
-# prod-write chain, off the pool. Each poke reads the approval record and
-# ends, so no worker slot or pool slot is held while a request waits.
+# Approval gate (add-prod-apply-approval D1, durable state D3):
+# ``request_approval`` creates the record at run creation, then the sensor
+# reads it each poke and ends — off pool, so neither a worker slot nor an
+# apply-pool slot is held while a request waits; the gate only reads.
 APPROVAL_GATE_TASK = "await_approval"
+APPROVAL_REQUEST_TASK = "request_approval"
 APPROVAL_POKE_INTERVAL_S = 60
 APPROVAL_SENSOR_MODE = "reschedule"
 
@@ -200,25 +204,39 @@ def apply_pool_slots() -> int:
     return int(os.environ.get(APPLY_POOL_ENV, str(APPLY_POOL_SLOTS_DEFAULT)))
 
 
-def _approval_gate_callable(job_name: str, mount: Path | None = None) -> Callable[..., bool]:
+def _approval_request_callable(job_name: str, mount: Path | None = None) -> Callable[..., None]:
+    """``request_approval`` task: create the run's pending record (durable state D3).
+
+    Idempotent for API-triggered runs (pre-created); what makes the
+    scheduler path's record exist before the gate's first read. Root
+    resolves at task execution; ``mount`` is the test seam.
+    """
+
+    def _request(**context) -> None:
+        target = artifacts.artifacts_root() if mount is None else mount
+        approvals.create(str(context["run_id"]), job_name, approvals.SCHEDULER_REQUESTER, root=target)
+
+    return _request
+
+
+def _approval_gate_callable(job_name: str, mount: Path | str | None = None) -> Callable[..., bool]:
     """Sensor poke for ``await_approval`` (add-prod-apply-approval D1/D2).
 
-    First poke of a record-less run (the scheduler path) creates the record
-    with the ``scheduler`` sentinel as requester, then waits. ``approved``
-    passes; ``rejected`` fails the task immediately without retries
-    (``AirflowFailException`` — the run snapshots as failed and the prod
-    chain never runs); ``pending`` keeps waiting. Record-read errors raise
-    normally and inherit default retries.
-
-    Airflow is imported lazily: this module stays importable without it.
+    Reads only: ``request_approval`` created the record (durable state
+    D3), so a poke can never overwrite a decision; the create below is
+    only the fallback for a record-less pre-migration run. ``approved``
+    passes; ``rejected`` fails immediately without retries
+    (``AirflowFailException``: run snapshots failed, prod chain never
+    runs); ``pending`` keeps waiting. Read errors raise and inherit
+    default retries. Airflow imports lazily — importable without it.
     """
 
     def _gate(**context) -> bool:
         run_id = str(context["run_id"])
-        target = ARTIFACTS_MOUNT if mount is None else mount  # module global: redirectable in tests
-        record = approvals.read(run_id, target)
-        if record is None:
-            approvals.create(run_id, job_name, approvals.SCHEDULER_REQUESTER, mount=target)
+        target = artifacts.artifacts_root() if mount is None else mount  # resolved per poke
+        record = approvals.read(run_id, root=target)
+        if record is None:  # pre-migration run without a record: fallback create
+            approvals.create(run_id, job_name, approvals.SCHEDULER_REQUESTER, root=target)
             return False
         status = record.get("status")
         if status == "approved":
@@ -226,9 +244,7 @@ def _approval_gate_callable(job_name: str, mount: Path | None = None) -> Callabl
         if status == "rejected":
             from airflow.exceptions import AirflowFailException  # pyrefly: ignore[missing-import]
 
-            raise AirflowFailException(
-                f"apply run {run_id!r} was rejected by {record.get('approver')}"
-            )
+            raise AirflowFailException(f"apply run {run_id!r} was rejected by {record.get('approver')}")
         return False
 
     return _gate
@@ -280,12 +296,12 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
     invert the order). A run's fetch can then only claim the slot after the
     previous run has published, which is what makes last-writer-wins hold.
 
-    Approval gate (add-prod-apply-approval D1): a gated apply (``apply``
-    and not ``approval_exempt``) renders one ``await_approval`` sensor
-    ahead of ``fetch_prod_state`` — off the pool, ``mode="reschedule"``,
-    ~60 s pokes — so the prod-write chain cannot start until a decision
-    releases it. Exempt and non-apply jobs render exactly as without the
-    gate.
+    Approval gate (add-prod-apply-approval D1, durable state D3): a gated
+    apply renders ``request_approval`` (record created for every trigger
+    path) then one ``await_approval`` sensor ahead of ``fetch_prod_state``
+    — off the pool, ``mode="reschedule"``, ~60 s pokes — so the prod chain
+    cannot start until a decision releases it and the sensor only reads.
+    Exempt and non-apply jobs render exactly as without the gate.
     """
     project = str(project_dir)
     profiles = os.environ.get(PROFILES_DIR_ENV) or project
@@ -331,18 +347,22 @@ def render_dag(job: Job, project_dir: str | Path) -> DagDefinition:
             ),
         ]
         if gated:
-            # Root of the chain, deliberately pool-less: a pending request
-            # holds neither an apply-pool slot nor a worker slot while it
-            # reschedules between pokes.
-            tasks.insert(
-                0,
+            # Creation → gate → fetch, both head tasks pool-less: a
+            # pending request holds no apply-pool or worker slot, and the
+            # record exists before the first poke (durable state D3).
+            tasks[0:0] = [
+                TaskDefinition(
+                    task_id=APPROVAL_REQUEST_TASK,
+                    python_callable=_approval_request_callable(job.name),
+                ),
                 TaskDefinition(
                     task_id=APPROVAL_GATE_TASK,
                     python_callable=_approval_gate_callable(job.name),
                     sensor_mode=APPROVAL_SENSOR_MODE,
                     poke_interval=APPROVAL_POKE_INTERVAL_S,
+                    upstream=(APPROVAL_REQUEST_TASK,),
                 ),
-            )
+            ]
     else:
         tasks = [
             TaskDefinition(task_id="build", bash_command=_build_command(job, project, profiles))
