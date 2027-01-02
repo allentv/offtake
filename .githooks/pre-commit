@@ -1,15 +1,28 @@
 #!/bin/sh
-# Offtake pre-commit hook — runs the documented local gate (AGENTS.md):
+# Offtake pre-commit hook — runs the local gate (AGENTS.md) with the
+# pytest stage scoped to tests related to the change:
 #
 #     uv run ruff check                          (first — fail fast, ~1s)
-#     uv run pytest -q -n 4 --dist loadfile  } concurrent
-#     uv run pyrefly check                    }
+#     uv run pytest -q -n 4 --dist loadfile  } concurrent; full scope for
+#     uv run pyrefly check                    } ruff/pyrefly, related tests
+#                                             } for pytest (selection below)
 #
-# Same three commands as `mise run check` and the CI `test` step (command
-# parity required by openspec/changes/add-pre-commit-hook; this hook runs
-# stages 2-3 concurrently while mise/CI stay sequential — scheduling by
-# openspec/changes/parallelize-gate-checks, design D2). Enable per
-# clone with
+# Selection: .githooks/related-tests.sh maps the staged + unstaged +
+# untracked paths (pytest executes the working tree — design D2 of
+# openspec/changes/scope-precommit-tests) to either a list of related
+# test files, the FULL sentinel (fail-safe fallback: conftest, shared
+# tests/ helpers, pyproject.toml, __init__.py, a source file with no
+# matching test group, a non-Python src/ file), or empty (nothing to
+# test — the stage is skipped). `mise run check` and the CI `test` step
+# always run the whole suite; CI is the authoritative gate
+# (openspec/specs/git-hooks/spec.md). Ruff and pyrefly always run at
+# full scope on every surface.
+#
+# Command parity and enablement come from the add-pre-commit-hook change;
+# this hook runs stages 2-3 concurrently while mise/CI stay sequential —
+# scheduling by openspec/changes/parallelize-gate-checks, design D2
+# (pytest must stay foreground: backgrounding it poisons SIGINT
+# disposition — see below). Enable per clone with
 #     git config core.hooksPath .githooks
 # (`mise run setup` does this). Bypass: git commit --no-verify.
 set -eu
@@ -30,18 +43,41 @@ fi
 echo "pre-commit: uv run ruff check"
 uv run ruff check || fail_hint "lint (uv run ruff check)"
 
+# Select the pytest scope from the working-tree change set.
+selection=$(
+    {
+        git diff --cached --name-only -z
+        git diff --name-only -z
+        git ls-files --others --exclude-standard -z
+    } | tr '\0' '\n' | sh "$(dirname "$0")/related-tests.sh"
+)
+
 # Stages 2 and 3 run concurrently, but pytest stays in the FOREGROUND
 # and only pyrefly backgrounds: backgrounding pytest itself poisons its
 # SIGINT disposition (POSIX shells set SIGINT/SIGQUIT to SIG_IGN for
 # async commands; the ignore survives exec into every subprocess the
 # tests spawn, and the dev-up SIGINT tests then hang until the test
-# kills the child — design D2). Either failure blocks the commit with
-# its own output.
-echo "pre-commit: uv run pytest -q -n 4 --dist loadfile (with uv run pyrefly check concurrently in background)"
+# kills the child — design D2 of parallelize-gate-checks). Either
+# failure blocks the commit with its own output.
 uv run pyrefly check &
 types_pid=$!
 tests_rc=0
-uv run pytest -q -n 4 --dist loadfile || tests_rc=$?
+case "$selection" in
+    FULL)
+        echo "pre-commit: uv run pytest -q -n 4 --dist loadfile (full suite — fail-safe fallback)"
+        uv run pytest -q -n 4 --dist loadfile || tests_rc=$?
+        ;;
+    "")
+        echo "pre-commit: no tests related to the change — skipping pytest (ruff and pyrefly still ran)"
+        ;;
+    *)
+        echo "pre-commit: uv run pytest -q -n 4 --dist loadfile (related tests, see .githooks/related-tests.sh)"
+        # Word-splitting is the selection: one existing test path per line.
+        # shellcheck disable=SC2086
+        set -- $selection
+        uv run pytest -q -n 4 --dist loadfile "$@" || tests_rc=$?
+        ;;
+esac
 types_rc=0
 wait "$types_pid" || types_rc=$?
 [ "$tests_rc" -eq 0 ] || fail_hint "tests (uv run pytest -q -n 4 --dist loadfile)"

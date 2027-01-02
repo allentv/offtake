@@ -8,7 +8,7 @@ that reproduces it on your machine.
 
 | Evidence | Where it runs | Trigger | Reproduce locally |
 |---|---|---|---|
-| Lint + tests + type check (the gate) | pre-commit hook (`.githooks/pre-commit`) and Woodpecker (`test`) | every commit, every push | `mise run check` |
+| Lint + tests + type check (the gate) | pre-commit hook (`.githooks/pre-commit` — pytest scoped to related tests) and Woodpecker (`test` — full suite) | every commit, every push | `mise run check` |
 | Compose stack validity | Woodpecker (`compose-config`) | every push/PR | `docker compose config -q` |
 | Public CI check | GitHub Actions ([`ci.yml`](https://github.com/allentv/offtake/blob/main/.github/workflows/ci.yml)) | every push and pull request | `mise run check && docker compose config -q` |
 | Test coverage percentage | GitHub Actions (`ci.yml` — job summary + `coverage.json` artifact) | every push/PR | `uv run pytest -q --cov=offtake --cov-report=term` |
@@ -20,10 +20,15 @@ that reproduces it on your machine.
 ## What each source proves
 
 - **The gate** (`mise run check` = `uv run ruff check` → `uv run pytest -q` →
-  `uv run pyrefly check`) is one command and runs identically in three
-  places: your shell, the pre-commit hook, and CI. The
+  `uv run pyrefly check`) runs over the full suite in your shell and in
+  CI. The pre-commit hook runs the same commands, with lint and type
+  check at full scope but its pytest stage limited to tests related to
+  your staged, unstaged, and untracked changes
+  (`.githooks/related-tests.sh`, with a fail-safe fallback to the full
+  suite). The
   [Woodpecker pipeline](https://github.com/allentv/offtake/blob/main/.woodpecker.yml)
-  is the primary gate (byte-identical to the hook); the GitHub Actions
+  is the primary gate (it re-runs the full suite on every push and stays
+  authoritative); the GitHub Actions
   `ci.yml` mirrors it so the result is publicly visible in the repository's
   checks UI. Both files carry a cross-reference comment — change a command
   in one, change it in the other.

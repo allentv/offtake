@@ -110,7 +110,7 @@ docker-compose.yml      MVP stack: proxy, ui-api, Airflow + metadata db, dbt run
 runner/                 dbt runner image (dbt-oss)
 examples/sample_project/  working dbt project + offtake.jobs.yml
 pipelines/reference-ci.sh CI-agnostic reference pipeline
-.githooks/             pre-commit hook — runs lint + tests + type check before each commit
+.githooks/             pre-commit hook — runs lint + related tests + type check before each commit
 .woodpecker.yml         Woodpecker CI: lint + tests + type check + compose/Caddy validation + image build
 docs/www/              docs site (VitePress): `mise run docs`, built by .github/workflows/docs.yml
 docs/                   install · architecture · alerting · authentication · job-spec · ui

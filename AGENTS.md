@@ -34,11 +34,16 @@ openspec list --json         # OpenSpec status — run this first for any OpenSp
 
 The gate is `uv run ruff check`, then `uv run pytest -q -n 4 --dist
 loadfile`, then `uv run pyrefly check` — what `mise run check` runs and
-what the CI `test` step in `.woodpecker.yml` runs (as separate steps);
-the tracked `.githooks/pre-commit` hook runs the same three commands on
-every local commit, with pytest and pyrefly concurrent there
-(sequential on the other surfaces — see
-openspec/changes/parallelize-gate-checks design D2). The hook is enabled per clone by
+what the CI `test` step in `.woodpecker.yml` runs (as separate steps,
+always the full suite); the tracked `.githooks/pre-commit` hook runs the
+same gate on every local commit, with pytest and pyrefly concurrent
+there (sequential on the other surfaces — see
+openspec/changes/parallelize-gate-checks design D2), but its pytest
+stage runs only tests related to the staged + unstaged + untracked
+changes (selected by `.githooks/related-tests.sh`, with a fail-safe
+fallback to the full suite — openspec/changes/scope-precommit-tests).
+Lint and type check always run at full scope in the hook, and
+`mise run check`/CI always run the full suite. The hook is enabled per clone by
 `git config core.hooksPath .githooks` (`mise run setup` does it);
 `git commit --no-verify` is the only documented bypass — CI runs the gate
 on push regardless. Suppressions are inline and per-site only:
@@ -75,7 +80,7 @@ src/offtake/            the CLI + control-plane package
   profiles.py            profiles.yml rendering (DuckDB target today)
   orchestrators/         OrchestratorAdapter protocol (§6.1); Airflow impl in `airflow.py`
                          facade + `airflow_api|commands|tasks.py` siblings (M1)
-.githooks/                pre-commit hook — runs the local gate before each commit
+.githooks/                pre-commit hook — runs the local gate (pytest scoped to related tests) before each commit
 .woodpecker.yml           CI: ruff + pytest + pyrefly, compose config, Caddyfile validate, image build
 .github/workflows/docs.yml  docs gate on every PR + VitePress build published to GitHub Pages on main
 docs/www/                 docs site project (VitePress; markdown sources stay in docs/*.md, config in docs/www/.vitepress/)
