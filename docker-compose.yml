@@ -68,6 +68,26 @@ services:
       # Warehouse path for the sample profile (same value the runner sets) —
       # without it dbt writes a relative DuckDB file outside the mount.
       OFFTAKE_DUCKDB_PATH: /workspace/warehouse/offtake.duckdb
+      # Warehouse contract (add-multi-warehouse-selection D1): null keys are
+      # pass-throughs from the host shell or .env — absent when unset, so a
+      # missing required variable still fails before a build naming it (dbt
+      # 2.0.15 treats a set-but-empty variable as present, so never
+      # interpolate empty defaults for these).
+      OFFTAKE_WAREHOUSE_TYPE:
+      OFFTAKE_DB_HOST:
+      OFFTAKE_DB_PORT:
+      OFFTAKE_DB_NAME:
+      OFFTAKE_DB_USER:
+      OFFTAKE_DB_PASSWORD:
+      OFFTAKE_DB_SSLMODE:
+      OFFTAKE_DB_TOKEN:
+      OFFTAKE_DB_HTTP_PATH:
+      OFFTAKE_DB_PROJECT:
+      OFFTAKE_DB_DATASET:
+      OFFTAKE_DB_KEYFILE:
+      OFFTAKE_DB_ACCOUNT:
+      OFFTAKE_DB_WAREHOUSE:
+      OFFTAKE_DB_ROLE:
       # Docs publish (add-docs-publish D2): a successful `docs build` copies
       # the fresh site here — the ./volumes/docs mount the proxy serves at
       # /docs/. Unset = generate only (the pre-publish behavior).
@@ -99,6 +119,11 @@ services:
       # the same host dir the proxy mounts :ro at /srv/docs (Caddyfile route
       # untouched).
       - ./volumes/docs:/workspace/docs
+      # BigQuery keyfile (add-multi-warehouse-selection D6): drop the
+      # service-account JSON at ./volumes/secrets/<name>.json and point
+      # OFFTAKE_DB_KEYFILE at /workspace/secrets/<name>.json — DAG tasks run
+      # dbt here too, so the file must exist in this container as well.
+      - ./volumes/secrets:/workspace/secrets:ro
     # Not `airflow standalone`: its random password would break the REST API.
     # Create the fixed offtake API user (tolerating re-runs), then serve.
     command:
@@ -146,6 +171,26 @@ services:
       # docs build` publishes to the served site too — same env-only flip as
       # the airflow service.
       OFFTAKE_DOCS_DIR: /workspace/docs
+      # Warehouse contract (add-multi-warehouse-selection D1): null keys are
+      # pass-throughs from the host shell or .env — absent when unset, so a
+      # missing required variable still fails before a build naming it (dbt
+      # 2.0.15 treats a set-but-empty variable as present, so never
+      # interpolate empty defaults for these).
+      OFFTAKE_WAREHOUSE_TYPE:
+      OFFTAKE_DB_HOST:
+      OFFTAKE_DB_PORT:
+      OFFTAKE_DB_NAME:
+      OFFTAKE_DB_USER:
+      OFFTAKE_DB_PASSWORD:
+      OFFTAKE_DB_SSLMODE:
+      OFFTAKE_DB_TOKEN:
+      OFFTAKE_DB_HTTP_PATH:
+      OFFTAKE_DB_PROJECT:
+      OFFTAKE_DB_DATASET:
+      OFFTAKE_DB_KEYFILE:
+      OFFTAKE_DB_ACCOUNT:
+      OFFTAKE_DB_WAREHOUSE:
+      OFFTAKE_DB_ROLE:
     depends_on:
       rustfs:
         condition: service_started
@@ -155,6 +200,10 @@ services:
       # Docs publish (add-docs-publish D2): OFFTAKE_DOCS_DIR destination —
       # the directory the proxy serves at /docs/.
       - ./volumes/docs:/workspace/docs
+      # BigQuery keyfile (add-multi-warehouse-selection D6): drop the
+      # service-account JSON at ./volumes/secrets/<name>.json and point
+      # OFFTAKE_DB_KEYFILE at /workspace/secrets/<name>.json.
+      - ./volumes/secrets:/workspace/secrets:ro
 
   # Control-plane JSON API (add-control-plane-ui, design D2): reuses the
   # runner image — no third image to build or pin. Serves /api/* behind the

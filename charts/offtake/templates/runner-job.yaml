@@ -65,6 +65,12 @@ spec:
             # authenticates to the warehouse.
             - name: OFFTAKE_PROFILES_DIR
               value: /workspace/project
+            {{- if .Values.warehouse.keyfileSecret }}
+            # BigQuery keyfile (add-multi-warehouse-selection D6): the
+            # mounted Secret below — OFFTAKE_DB_KEYFILE names that path.
+            - name: OFFTAKE_DB_KEYFILE
+              value: {{ .Values.warehouse.keyfilePath | quote }}
+            {{- end }}
             # Per-run workspaces: pod-local and ephemeral by design (D1).
             - name: OFFTAKE_CI_WORKSPACE_ROOT
               value: /workspace/ci-workspaces
@@ -75,9 +81,22 @@ spec:
               mountPath: /workspace/ci-workspaces
             - name: warehouse
               mountPath: /workspace/warehouse
+            {{- if .Values.warehouse.keyfileSecret }}
+            - name: warehouse-keyfile
+              mountPath: {{ dir .Values.warehouse.keyfilePath | quote }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: ci-workspaces
           emptyDir: {}
         - name: warehouse
           emptyDir: {}
+        {{- if .Values.warehouse.keyfileSecret }}
+        - name: warehouse-keyfile
+          secret:
+            secretName: {{ .Values.warehouse.keyfileSecret }}
+            items:
+              - key: {{ .Values.warehouse.keyfileKey }}
+                path: {{ base .Values.warehouse.keyfilePath }}
+        {{- end }}
 {{- end }}

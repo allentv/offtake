@@ -124,6 +124,26 @@ profiles.py, so the chart omits the switch rather than shipping "".
 - name: OFFTAKE_DB_SSLMODE
   value: {{ . | quote }}
 {{- end }}
+{{- with .Values.warehouse.db.project }}
+- name: OFFTAKE_DB_PROJECT
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.warehouse.db.dataset }}
+- name: OFFTAKE_DB_DATASET
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.warehouse.db.account }}
+- name: OFFTAKE_DB_ACCOUNT
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.warehouse.db.warehouse }}
+- name: OFFTAKE_DB_WAREHOUSE
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.warehouse.db.role }}
+- name: OFFTAKE_DB_ROLE
+  value: {{ . | quote }}
+{{- end }}
 {{- end -}}
 
 {{/* Alert channels shared by airflow and ui-api (compose placement). */}}

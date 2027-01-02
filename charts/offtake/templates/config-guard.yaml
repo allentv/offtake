@@ -19,8 +19,8 @@ This file intentionally renders no manifest.
 */ -}}
 {{- $onCluster := lookup "v1" "Namespace" "" "kube-system" -}}
 
-{{- if not (has .Values.warehouse.type (list "" "duckdb" "postgres")) -}}
-{{- fail (printf "warehouse.type=%q is unknown: expected \"duckdb\" or \"postgres\" (OFFTAKE_WAREHOUSE_TYPE)" .Values.warehouse.type) -}}
+{{- if not (has .Values.warehouse.type (list "" "duckdb" "postgres" "bigquery" "redshift" "snowflake")) -}}
+{{- fail (printf "warehouse.type=%q is unknown: expected \"duckdb\", \"postgres\", \"bigquery\", \"redshift\" or \"snowflake\" (OFFTAKE_WAREHOUSE_TYPE)" .Values.warehouse.type) -}}
 {{- end -}}
 
 {{- if .Values.s3.artifactsRoot -}}
@@ -61,13 +61,29 @@ This file intentionally renders no manifest.
 {{- $ap := required (printf "airflow.api.password is missing — password of the fixed offtake API user (values: airflow.api.password, or point airflow.api.existingSecret at a secret with key '%s')" .Values.airflow.api.passwordKey) .Values.airflow.api.password -}}
 {{- end -}}
 
-{{/* Server warehouse: only under OFFTAKE_WAREHOUSE_TYPE=postgres (profiles.py contract). */}}
-{{- if eq .Values.warehouse.type "postgres" -}}
+{{/* Server warehouses: per-type connection requirements (profiles.py contract). */}}
+{{- if has .Values.warehouse.type (list "postgres" "redshift") -}}
 {{- if not .Values.warehouse.existingSecret -}}
-{{- $wh := required "warehouse.db.host is missing — required when warehouse.type=postgres (values: warehouse.db.host)" .Values.warehouse.db.host -}}
-{{- $wn := required "warehouse.db.name is missing — required when warehouse.type=postgres (values: warehouse.db.name)" .Values.warehouse.db.name -}}
-{{- $wu := required "warehouse.db.user is missing — required when warehouse.type=postgres (values: warehouse.db.user)" .Values.warehouse.db.user -}}
-{{- $wp := required (printf "warehouse.db.password is missing — required when warehouse.type=postgres (values: warehouse.db.password, or point warehouse.existingSecret at a secret with key '%s')" .Values.warehouse.passwordKey) .Values.warehouse.db.password -}}
+{{- $wh := required "warehouse.db.host is missing — required when warehouse.type=postgres or redshift (values: warehouse.db.host)" .Values.warehouse.db.host -}}
+{{- $wn := required "warehouse.db.name is missing — required when warehouse.type=postgres or redshift (values: warehouse.db.name)" .Values.warehouse.db.name -}}
+{{- $wu := required "warehouse.db.user is missing — required when warehouse.type=postgres or redshift (values: warehouse.db.user)" .Values.warehouse.db.user -}}
+{{- $wp := required (printf "warehouse.db.password is missing — required when warehouse.type=postgres or redshift (values: warehouse.db.password, or point warehouse.existingSecret at a secret with key '%s')" .Values.warehouse.passwordKey) .Values.warehouse.db.password -}}
+{{- end -}}
+{{- end -}}
+{{- if eq .Values.warehouse.type "bigquery" -}}
+{{- $bp := required "warehouse.db.project is missing — required when warehouse.type=bigquery (values: warehouse.db.project)" .Values.warehouse.db.project -}}
+{{- $bd := required "warehouse.db.dataset is missing — required when warehouse.type=bigquery (values: warehouse.db.dataset)" .Values.warehouse.db.dataset -}}
+{{- if not .Values.warehouse.keyfileSecret -}}
+{{- fail "warehouse.keyfileSecret is missing — required when warehouse.type=bigquery: a Secret whose key holds the GCP service-account JSON (values: warehouse.keyfileSecret, warehouse.keyfileKey)" -}}
+{{- end -}}
+{{- end -}}
+{{- if eq .Values.warehouse.type "snowflake" -}}
+{{- if not .Values.warehouse.existingSecret -}}
+{{- $sa := required "warehouse.db.account is missing — required when warehouse.type=snowflake (values: warehouse.db.account)" .Values.warehouse.db.account -}}
+{{- $sw := required "warehouse.db.warehouse is missing — required when warehouse.type=snowflake (values: warehouse.db.warehouse)" .Values.warehouse.db.warehouse -}}
+{{- $sn := required "warehouse.db.name is missing — required when warehouse.type=snowflake (values: warehouse.db.name)" .Values.warehouse.db.name -}}
+{{- $su := required "warehouse.db.user is missing — required when warehouse.type=snowflake (values: warehouse.db.user)" .Values.warehouse.db.user -}}
+{{- $sp := required (printf "warehouse.db.password is missing — required when warehouse.type=snowflake (values: warehouse.db.password, or point warehouse.existingSecret at a secret with key '%s')" .Values.warehouse.passwordKey) .Values.warehouse.db.password -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

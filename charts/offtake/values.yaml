@@ -66,7 +66,7 @@ s3:
 # runner Job.
 # ---------------------------------------------------------------------------
 warehouse:
-  type: "" # OFFTAKE_WAREHOUSE_TYPE: duckdb | postgres (empty = duckdb default)
+  type: "" # OFFTAKE_WAREHOUSE_TYPE: duckdb | postgres | bigquery | redshift | snowflake (empty = duckdb default)
   # OFFTAKE_DUCKDB_PATH — pod-local DuckDB file when type is duckdb (scratch;
   # the directory is an emptyDir the chart mounts).
   duckdbPath: /workspace/warehouse/offtake.duckdb
@@ -77,6 +77,17 @@ warehouse:
     user: "" # OFFTAKE_DB_USER
     password: "" # OFFTAKE_DB_PASSWORD — credential → Secret reference
     sslmode: "prefer" # OFFTAKE_DB_SSLMODE
+    project: "" # OFFTAKE_DB_PROJECT (bigquery)
+    dataset: "" # OFFTAKE_DB_DATASET (bigquery)
+    account: "" # OFFTAKE_DB_ACCOUNT (snowflake)
+    warehouse: "" # OFFTAKE_DB_WAREHOUSE (snowflake)
+    role: "" # OFFTAKE_DB_ROLE (snowflake, optional)
+  # BigQuery service-account keyfile (add-multi-warehouse-selection D6): the
+  # JSON lives in an existing Secret; it mounts into the runner Job and
+  # OFFTAKE_DB_KEYFILE names the mounted path.
+  keyfileSecret: ""
+  keyfileKey: keyfile
+  keyfilePath: /var/run/secrets/offtake/warehouse/bigquery-key.json
   # Password comes from this secret instead of the inline value above.
   # (Key names differ per credential group: all inline groups share one
   # chart-managed Secret, so their keys must not collide.)
