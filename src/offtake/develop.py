@@ -8,9 +8,12 @@ derived identity environment — the server process's ``os.environ`` is never
 mutated (design D3). dbt's own failures are data: ``200 {"ok": false,
 "errors": [...]}``, never an envelope.
 
-Bounds: one monotonic deadline per request (identity-lock wait + slot wait
-+ every spawn), a per-identity lock before a global slot, and a per-request
-scratch dir removed in ``finally``. Everything dbt writes is parsed in
+Bounds: one monotonic deadline per request (identity-lease wait + slot wait
++ every spawn), the per-identity store lease before a global slot (design
+D5: the lease, not a process lock, is what serializes one developer's
+executions across replicas — a crashed holder blocks its identity for at
+most one lease TTL), and a per-request scratch dir removed in ``finally``.
+Everything dbt writes is parsed in
 :mod:`offtake.develop_adapters`, whose contract tests pin dbt-oss 2.0.15's
 observed shapes (the runner's pin).
 """
@@ -29,7 +32,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import artifacts, metrics, profiles
+from . import artifacts, develop_lease, metrics, profiles
 from .develop_adapters import (
     MAX_RESPONSE_BYTES,
     _cap_rows,
@@ -154,19 +157,9 @@ def _validate_limit(action: str, data: dict) -> int:
 
 # --- execution primitives (module seams; none-on-first-use, reset for tests) -
 
-_LOCKS: dict[str, threading.Lock] = {}
 _STATE_LOCK = threading.Lock()
 _SLOTS: threading.BoundedSemaphore | None = None
 _INFLIGHT = 0
-
-
-def _identity_lock(subject: str) -> threading.Lock:
-    with _STATE_LOCK:
-        lock = _LOCKS.get(subject)
-        if lock is None:
-            lock = threading.Lock()
-            _LOCKS[subject] = lock
-        return lock
 
 
 def _slots() -> threading.BoundedSemaphore:
@@ -182,10 +175,9 @@ def _slots() -> threading.BoundedSemaphore:
 
 
 def reset_bounds() -> None:
-    """Re-initialize the slot semaphore and identity locks (test seam)."""
+    """Re-initialize the slot semaphore (test seam; the identity lease lives in the store)."""
     global _INFLIGHT, _SLOTS
     with _STATE_LOCK:
-        _LOCKS.clear()
         _SLOTS = None
         _INFLIGHT = 0
 
@@ -203,7 +195,7 @@ def _occupy(delta: int) -> None:
         _INFLIGHT += delta
 
 
-def _acquire(primitive: threading.Lock | threading.BoundedSemaphore, deadline: float, action: str) -> None:
+def _acquire(primitive: threading.BoundedSemaphore, deadline: float, action: str) -> None:
     remaining = deadline - time.monotonic()
     if remaining <= 0 or not primitive.acquire(timeout=remaining):
         metrics.inc("offtake_develop_timeouts_total")
@@ -302,15 +294,20 @@ class _Context:
 def handle(action: str, body: bytes | None, subject: str) -> tuple[int, Json]:
     """Validate and execute one develop action; ``(200, payload)`` or ApiError.
 
-    One monotonic deadline bounds the whole request (identity-lock wait +
-    slot wait + every spawn); same-identity requests serialize on their
-    identity lock (acquired before a global slot, so no circular wait).
+    One monotonic deadline bounds the whole request (identity-lease wait +
+    slot wait + every spawn); same-identity requests serialize on the store
+    lease (acquired before a global slot, so no circular wait), which holds
+    across processes and replicas (design D5). A lease not taken inside the
+    window answers the same 504 ``execution_timeout`` as any other bound.
     """
     select, limit = validate(action, body)
     started = time.monotonic()
     deadline = started + TIMEOUTS[action]
-    lock = _identity_lock(subject)
-    _acquire(lock, deadline, action)
+    try:
+        lease = develop_lease.acquire(subject, deadline)
+    except develop_lease.LeaseTimeout:
+        metrics.inc("offtake_develop_timeouts_total")
+        raise ApiError(504, "execution_timeout", _timeout_message(action)) from None
     slots = _slots()
     try:
         _acquire(slots, deadline, action)
@@ -339,7 +336,7 @@ def handle(action: str, body: bytes | None, subject: str) -> tuple[int, Json]:
             _occupy(-1)
             slots.release()
     finally:
-        lock.release()
+        lease.release()
     return 200, payload
 
 

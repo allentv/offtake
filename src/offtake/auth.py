@@ -1,9 +1,10 @@
 """Authentication primitives: sessions, accounts, attempt throttling.
 
-Implements add-login designs D2 (server-side sessions in memory) and D3
-(password accounts as verifier lines). State is process-local by design —
-one ``ui-api`` process serves one deployment, and a restart invalidates
-every session (documented trade-off).
+Implements add-login designs D2 (server-side sessions) and D3 (password
+accounts as verifier lines) together with add-ha-control-plane D2:
+sessions and failed-attempt counters are store records under
+``control-plane/``, so every process serving the control plane honors
+them — one store read per authenticated request, expiry as data.
 
 Nothing here logs or returns a password or a verifier: accounts hold only
 ``(iterations, salt, digest)`` and every comparison is constant-time.
@@ -21,6 +22,8 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
 
+from . import artifacts, documents
+
 log = logging.getLogger(__name__)
 
 SESSION_TTL_ENV = "OFFTAKE_SESSION_TTL"
@@ -37,10 +40,35 @@ THROTTLE_COOLDOWN = 60
 # Verifier line format (D3): <user>:pbkdf2_sha256$<iterations>$<salt-hex>$<digest-hex>
 VERIFIER_ALGORITHM = "pbkdf2_sha256"
 
-# token -> {subject, method, expires: epoch seconds}
-_SESSIONS: dict[str, dict[str, Any]] = {}
-# (client, username) -> {failures, blocked_until: epoch seconds}
-_FAILURES: dict[tuple[str, str], dict[str, float]] = {}
+# add-ha-control-plane D2: both record families live under the store root
+# (resolved the way rbac.py resolves its store), keyed so any process can
+# serve any request.
+# session token -> {subject, method, expires: epoch seconds}
+SESSIONS_KEY = "control-plane/sessions"
+# sha256(client + NUL + username) -> {client, username, failures, blocked_until}
+FAILURES_KEY = "control-plane/login-failures"
+
+
+def _store_key(prefix: str, segment: str) -> str | None:
+    """``<prefix>/<segment>.json`` when ``segment`` has our own token shape.
+
+    Cookie and query values reach the store verbatim, so this check is
+    what keeps them from naming some other record: only ``token_urlsafe``
+    output passes, anything path-like or oversized answers None.
+    """
+    if not segment or len(segment) > 128 or not segment.isascii():
+        return None
+    if any(not (ch.isalnum() or ch in "-_") for ch in segment):
+        return None
+    return f"{prefix}/{segment}.json"
+
+
+def _prune(root: Path | str, key: str) -> None:
+    """Best-effort record cleanup — a prune failure never fails the request."""
+    try:
+        documents.delete(root, key)
+    except (OSError, artifacts.ArtifactStoreError) as exc:
+        log.warning("could not prune %s: %s", key, exc)
 
 
 def session_ttl() -> int:
@@ -57,13 +85,20 @@ def session_ttl() -> int:
 
 
 def create_session(subject: str, method: str) -> str:
-    """Issue a session token (D2); expired sessions drop opportunistically."""
-    now = time.time()
-    for token in [token for token, session in _SESSIONS.items() if session["expires"] <= now]:
-        del _SESSIONS[token]
-    token = secrets.token_urlsafe(32)
-    _SESSIONS[token] = {"subject": subject, "method": method, "expires": now + session_ttl()}
-    return token
+    """Issue a session token (D2): a store record any process can read.
+
+    Expiry lives in the record, so nothing sweeps on creation — the read
+    path prunes expired keys as it meets them (add-ha D2).
+    """
+    root = artifacts.artifacts_root()
+    record = {"subject": subject, "method": method, "expires": time.time() + session_ttl()}
+    while True:
+        token = secrets.token_urlsafe(32)
+        try:
+            documents.create_if_absent(root, f"{SESSIONS_KEY}/{token}.json", record)
+        except documents.AlreadyExists:
+            continue  # token collision (astronomically rare): mint another
+        return token
 
 
 def session_cookie(token: str) -> str:
@@ -89,15 +124,27 @@ def _token_from_cookie(cookie: str | None) -> str | None:
 
 
 def session_from_cookie(cookie: str | None) -> dict[str, Any] | None:
-    """Live session for this Cookie header, or None (absent or expired)."""
+    """Live session for this Cookie header, or None (absent or expired).
+
+    Exactly one store read per request; absent and expired answer the
+    same, and an expired key is deleted as it is met (opportunistic
+    prune — expiry is data, so no sweeper exists).
+    """
     token = _token_from_cookie(cookie)
-    if token is None:
+    key = _store_key(SESSIONS_KEY, token) if token is not None else None
+    if key is None:
         return None
-    session = _SESSIONS.get(token)
+    root = artifacts.artifacts_root()
+    try:
+        session = documents.get(root, key)
+    except documents.CorruptDocument as exc:
+        log.warning("session record corrupt at %s — treating as unauthenticated: %s", key, exc)
+        return None
     if session is None:
         return None
-    if session["expires"] <= time.time():
-        del _SESSIONS[token]
+    expires = session.get("expires")
+    if not isinstance(expires, (int, float)) or expires <= time.time():
+        _prune(root, key)
         return None
     return session
 
@@ -105,39 +152,71 @@ def session_from_cookie(cookie: str | None) -> dict[str, Any] | None:
 def destroy_session(cookie: str | None) -> None:
     """Logout: delete whatever session the cookie names (idempotent)."""
     token = _token_from_cookie(cookie)
-    if token is not None:
-        _SESSIONS.pop(token, None)
+    key = _store_key(SESSIONS_KEY, token) if token is not None else None
+    if key is not None:
+        documents.delete(artifacts.artifacts_root(), key)
 
 
-def _failure_key(client: str | None, username: str) -> tuple[str, str]:
-    return (client or "-", username)
+def _failure_key(client: str | None, username: str) -> str:
+    """Counter record key — the pair hashed, so any client/username pair
+    (arbitrary request data) stays exactly one safe store segment."""
+    pair = f"{client or '-'}\x00{username}".encode()
+    return f"{FAILURES_KEY}/{hashlib.sha256(pair).hexdigest()}.json"
 
 
 def throttle_retry_after(client: str | None, username: str) -> float | None:
     """Seconds this key must still wait, or None when attempts are allowed."""
-    state = _FAILURES.get(_failure_key(client, username))
-    if state is None or state["blocked_until"] <= 0:
+    root = artifacts.artifacts_root()
+    key = _failure_key(client, username)
+    try:
+        state = documents.get(root, key)
+    except documents.CorruptDocument as exc:
+        log.warning("failure counter corrupt at %s — starting fresh: %s", key, exc)
         return None
-    remaining = state["blocked_until"] - time.time()
+    if state is None:
+        return None
+    blocked_until = state.get("blocked_until", 0.0)
+    if not isinstance(blocked_until, (int, float)) or blocked_until <= 0:
+        return None
+    remaining = blocked_until - time.time()
     if remaining <= 0:
         # Cool-down over: the key starts fresh (design D3 documents the
         # reset; the count that triggered the block already rolled over).
-        state["failures"] = 0
-        state["blocked_until"] = 0.0
+        _prune(root, key)
         return None
-    return remaining
+    return float(remaining)
 
 
 def record_failure(client: str | None, username: str) -> None:
-    state = _FAILURES.setdefault(_failure_key(client, username), {"failures": 0, "blocked_until": 0.0})
-    state["failures"] += 1
-    if state["failures"] >= THROTTLE_LIMIT:
-        state["failures"] = 0
-        state["blocked_until"] = time.time() + THROTTLE_COOLDOWN
+    """One failed attempt, written through D1's ``update()`` retry loop so
+    counts accumulate correctly across control-plane processes."""
+    root = artifacts.artifacts_root()
+    key = _failure_key(client, username)
+
+    def bump(state: dict[str, Any] | None) -> dict[str, Any]:
+        failures = 1 if state is None else int(state["failures"]) + 1
+        blocked_until = 0.0 if state is None else float(state["blocked_until"])
+        if failures >= THROTTLE_LIMIT:
+            failures = 0
+            blocked_until = time.time() + THROTTLE_COOLDOWN
+        return {
+            "client": client or "-",
+            "username": username,
+            "failures": failures,
+            "blocked_until": blocked_until,
+        }
+
+    try:
+        documents.update(root, key, bump)
+    except documents.CorruptDocument as exc:
+        # Unreadable counter reads as fresh (role-store policy): overwrite and heal.
+        log.warning("failure counter corrupt at %s — resetting: %s", key, exc)
+        documents.put(root, key, bump(None))
 
 
 def clear_failures(client: str | None, username: str) -> None:
-    _FAILURES.pop(_failure_key(client, username), None)
+    """A clean sign-in forgets the key (idempotent)."""
+    documents.delete(artifacts.artifacts_root(), _failure_key(client, username))
 
 
 def parse_verifier_line(line: str) -> tuple[str, int, bytes, bytes]:

@@ -33,7 +33,6 @@ import json
 import logging
 import os
 import secrets
-import threading
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -69,6 +68,14 @@ class UnknownCredential(KeyError):
 
 class UnknownScope(ValueError):
     """A scope name outside SCOPE_NAMES."""
+
+
+class _NoWrite(Exception):
+    """A mutation decided there is nothing to write (already revoked).
+
+    Raised inside ``documents.update``'s ``fn``; it propagates out
+    unchanged — the idempotent-revoke check rides this path (D6).
+    """
 
 
 def store_location() -> Path | str:
@@ -147,6 +154,50 @@ def _metadata(entry: dict[str, Any]) -> dict[str, Any]:
 _MetadataList = list[dict[str, Any]]
 
 
+def _entries_of(document: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """The valid entries of a store document — absent reads as empty; a
+    malformed entry is dropped (fail closed: it never validates anyway)."""
+    if document is None:
+        return {}
+    return {
+        cid: entry
+        for cid, entry in document.items()
+        if isinstance(entry, dict) and _ENTRY_FIELDS <= entry.keys()
+    }
+
+
+def _read_document(path: Path | str) -> tuple[dict[str, Any], str] | None:
+    """Fresh ``(document, version)`` — absent → None; corrupt warns and reads
+    as empty (fail closed, like the role store); unreachable raises (D6 —
+    never silently empty)."""
+    root, key = _split_location(path)
+    try:
+        return documents.get_with_version(root, key)
+    except documents.CorruptDocument as exc:
+        log.warning("credential store corrupt at %s — treating as empty: %s", key, exc)
+        return None
+
+
+def _update(
+    path: Path | str, fn: Callable[[dict[str, dict[str, Any]]], dict[str, Any]]
+) -> None:
+    """Run one mutation through D6's conditional-update loop: ``fn`` sees the
+    valid entries (empty when absent) and returns the replacement document.
+    A corrupt document decides against the empty mapping and the mutation
+    repairs it; exceptions ``fn`` raises (``UnknownCredential``, ``_NoWrite``)
+    propagate out of ``documents.update`` unchanged as decision outcomes.
+    """
+    root, key = _split_location(path)
+    try:
+        # Generous but bounded: the process lock this loop replaces never
+        # failed a caller, and each retry is one sub-millisecond read plus
+        # one conditional write (the threaded single-replica parity pin).
+        documents.update(root, key, lambda current: fn(_entries_of(current)), retries=20)
+    except documents.CorruptDocument as exc:
+        log.warning("credential store corrupt at %s — the mutation repairs it: %s", key, exc)
+        documents.put(root, key, fn({}))
+
+
 class CredentialStore:
     """Store-backed credential store (design D2/D6).
 
@@ -155,15 +206,15 @@ class CredentialStore:
     shared helper (mtime-less: an object-store location has no stat, and D6
     accepts the per-operation read), so another process's writes (the CLI's)
     land without a restart. ``clock`` is injected so expiry and
-    ``last_used_at`` are deterministic in tests. A lock serializes the
-    read-modify-write cycles the threaded server could otherwise interleave.
+    ``last_used_at`` are deterministic in tests. Mutations ride
+    ``documents.update``'s conditional loop (add-ha-control-plane D6), so no
+    process-local lock is involved and a stale writer can never clobber a
+    concurrent revoke; each call decides against the document persisted now.
     """
 
     def __init__(self, path: Path | str, *, clock: Callable[[], float] = time.time) -> None:
         self.path = path
         self.clock = clock
-        self._lock = threading.Lock()
-        self._entries: dict[str, dict[str, Any]] = {}
 
     def issue(
         self,
@@ -178,14 +229,15 @@ class CredentialStore:
         for scope in scope_names:
             if scope not in SCOPE_NAMES:
                 raise UnknownScope(scope)
-        with self._lock:
-            self._sync()
+        secret = secrets.token_urlsafe(32)
+        minted: dict[str, Any] = {}
+
+        def mutate(entries: dict[str, dict[str, Any]]) -> dict[str, Any]:
             cid = secrets.token_hex(6)
-            while cid in self._entries:
+            while cid in entries:
                 cid = secrets.token_hex(6)
-            secret = secrets.token_urlsafe(32)
             now = self.clock()
-            self._entries[cid] = {
+            entry: dict[str, Any] = {
                 "id": cid,
                 "name": name,
                 "subject": name if subject is None else subject,
@@ -196,104 +248,103 @@ class CredentialStore:
                 "revoked_at": None,
                 "last_used_at": now,
             }
-            self._write()
-            return _metadata(self._entries[cid]), f"{_TOKEN_PREFIX}_{cid}_{secret}"
+            entries[cid] = entry
+            minted.update(entry)
+            return dict(sorted(entries.items()))
+
+        _update(self.path, mutate)
+        return _metadata(minted), f"{_TOKEN_PREFIX}_{minted['id']}_{secret}"
 
     def list(self) -> _MetadataList:
         """Metadata for every credential (never a hash or token), oldest issue first."""
-        with self._lock:
-            self._sync()
-            entries = sorted(self._entries.values(), key=lambda entry: (entry["created_at"], entry["id"]))
-            return [_metadata(entry) for entry in entries]
+        found = _read_document(self.path)
+        entries = _entries_of(found[0]) if found is not None else {}
+        ordered = sorted(entries.values(), key=lambda entry: (entry["created_at"], entry["id"]))
+        return [_metadata(entry) for entry in ordered]
 
     def revoke(self, credential_id: str) -> dict[str, Any]:
-        """Mark a credential revoked; it validates as invalid from the next call on."""
-        with self._lock:
-            self._sync()
-            entry = self._entries.get(credential_id)
+        """Mark a credential revoked; it validates as invalid from the next call on.
+
+        Idempotent (D6): an already-revoked credential keeps its original
+        timestamp and nothing is written. ``UnknownCredential`` and the
+        idempotency check ride ``documents.update``'s ``fn``, so both decide
+        on the document persisted now.
+        """
+        result: dict[str, Any] = {}
+
+        def mutate(entries: dict[str, dict[str, Any]]) -> dict[str, Any]:
+            entry = entries.get(credential_id)
             if entry is None:
                 raise UnknownCredential(credential_id)
-            if entry["revoked_at"] is None:
-                entry["revoked_at"] = self.clock()
-                self._write()
-            return _metadata(entry)
+            if entry["revoked_at"] is not None:
+                result["entry"] = entry
+                raise _NoWrite
+            entry = {**entry, "revoked_at": self.clock()}
+            entries[credential_id] = entry
+            result["entry"] = entry
+            return dict(sorted(entries.items()))
+
+        try:
+            _update(self.path, mutate)
+        except _NoWrite:
+            pass
+        return _metadata(result["entry"])
 
     def rotate(self, credential_id: str) -> tuple[dict[str, Any], str]:
         """Replace the secret on the same credential (same id/name/scopes/subject); returns the new token once."""
-        with self._lock:
-            self._sync()
-            entry = self._entries.get(credential_id)
+        secret = secrets.token_urlsafe(32)
+        result: dict[str, Any] = {}
+
+        def mutate(entries: dict[str, dict[str, Any]]) -> dict[str, Any]:
+            entry = entries.get(credential_id)
             if entry is None:
                 raise UnknownCredential(credential_id)
-            secret = secrets.token_urlsafe(32)
-            entry["token_hash"] = _hash_secret(secret)
-            entry["revoked_at"] = None
-            self._write()
-            return _metadata(entry), f"{_TOKEN_PREFIX}_{credential_id}_{secret}"
+            entry = {**entry, "token_hash": _hash_secret(secret), "revoked_at": None}
+            entries[credential_id] = entry
+            result["entry"] = entry
+            return dict(sorted(entries.items()))
+
+        _update(self.path, mutate)
+        return _metadata(result["entry"]), f"{_TOKEN_PREFIX}_{credential_id}_{secret}"
 
     def validate(self, token: str) -> dict[str, Any] | None:
         """Entry metadata for a live token; ``None`` when malformed, unknown, revoked, or expired.
 
-        A successful validation refreshes ``last_used_at``; persisting it
-        is best-effort — a failed write on either backend is logged, never
-        surfaced, so a bookkeeping problem cannot fail the request being
-        authenticated.
+        A successful validation refreshes ``last_used_at``; that write is
+        conditional on the exact version read and best-effort — on a lost
+        race with a concurrent revoke or rotate (or an unreachable store)
+        it is logged, never raised, so bookkeeping can neither fail the
+        request being authenticated nor clobber a concurrent mutation (D6).
         """
         parts = token.split("_", 2)
         if len(parts) != 3 or parts[0] != _TOKEN_PREFIX or not parts[1] or not parts[2]:
             return None
         _, cid, secret = parts
-        with self._lock:
-            self._sync()
-            entry = self._entries.get(cid)
-            if entry is None:
-                return None
-            expected = entry.get("token_hash")
-            if not isinstance(expected, str) or not hmac.compare_digest(expected, _hash_secret(secret)):
-                return None
-            if entry["revoked_at"] is not None:
-                return None
-            now = self.clock()
-            expires_at = entry["expires_at"]
-            if expires_at is not None and expires_at <= now:
-                return None
-            entry["last_used_at"] = now
-            try:
-                self._write()
-            except (OSError, artifacts.ArtifactStoreError) as exc:
-                log.warning("could not persist last_used_at for credential %s: %s", cid, exc)
-            return _metadata(entry)
-
-    def _sync(self) -> None:
-        """Re-read the store document — another process (the CLI) may have written (D2).
-
-        Mtime-less by design: an ``s3://`` location has no stat, so every
-        operation takes the read round trip (D6 rejects a TTL cache: it
-        would buy a revocation-staleness window). Absent reads as empty;
-        corrupt reads as empty after a warning (fail closed, like the role
-        store); an unreachable store raises (D6 — never silently empty).
-        """
+        found = _read_document(self.path)
+        if found is None:
+            return None
+        document, version = found
+        entries = _entries_of(document)
+        entry = entries.get(cid)
+        if entry is None:
+            return None
+        expected = entry.get("token_hash")
+        if not isinstance(expected, str) or not hmac.compare_digest(expected, _hash_secret(secret)):
+            return None
+        if entry["revoked_at"] is not None:
+            return None
+        now = self.clock()
+        expires_at = entry["expires_at"]
+        if expires_at is not None and expires_at <= now:
+            return None
+        touched = {**entry, "last_used_at": now}
+        entries[cid] = touched
         root, key = _split_location(self.path)
         try:
-            document = documents.get(root, key)
-        except documents.CorruptDocument as exc:
-            log.warning("credential store corrupt at %s — treating as empty: %s", key, exc)
-            self._entries = {}
-            return
-        if document is None:
-            self._entries = {}
-            return
-        self._entries = {
-            cid: entry
-            for cid, entry in document.items()
-            if isinstance(entry, dict) and _ENTRY_FIELDS <= entry.keys()
-        }
-
-    def _write(self) -> None:
-        """Persist through the document helper: canonical bytes, atomic on both
-        backends (D2), so the original document is untouched if the write fails."""
-        root, key = _split_location(self.path)
-        documents.put(root, key, dict(sorted(self._entries.items())))
+            documents.update_if(root, key, dict(sorted(entries.items())), version)
+        except (documents.PreconditionFailed, documents.UpdateConflict, OSError, artifacts.ArtifactStoreError) as exc:
+            log.warning("could not persist last_used_at for credential %s: %s", cid, exc)
+        return _metadata(touched)
 
 
 # --- D4 scope registry -------------------------------------------------------

@@ -14,8 +14,10 @@ Configuration (all environment):
   OFFTAKE_OIDC_REDIRECT_URI   registered callback
                               (default http://localhost:8081/api/auth/oidc/callback)
 
-In-memory state (auth requests, discovery/JWKS cache) is process-local by
-the same single-process trade-off as the session store (design D2).
+Pending auth requests are store records under ``control-plane/``
+(``AUTH_REQUEST_TTL`` honored at the callback — add-ha-control-plane D2),
+so a callback served by any process consumes the state exactly once; the
+discovery/JWKS caches stay process-local (add-ha D7 — pure caches).
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
-from . import auth
+from . import artifacts, auth, documents
 
 log = logging.getLogger(__name__)
 
@@ -52,8 +54,9 @@ AUTH_REQUEST_TTL = 600
 
 LOGIN_ERROR_PATH = "/login?error=signin_failed"
 
-# state -> {verifier, nonce, next, created}
-_AUTH_REQUESTS: dict[str, dict[str, Any]] = {}
+# Pending state -> {verifier, nonce, next, created} records at
+# ``<root>/control-plane/oidc-requests/<state>.json`` (add-ha D2).
+AUTH_REQUESTS_KEY = "control-plane/oidc-requests"
 _DISCOVERY_CACHE: dict[str, dict[str, Any]] = {}
 _JWKS_CACHE: dict[str, Any] = {}
 
@@ -128,6 +131,22 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
+def _prune_stale_states() -> None:
+    """Drop expired pending states as new ones start — the callback's
+    ``created`` check is the enforcement, this only bounds growth."""
+    root = artifacts.artifacts_root()
+    now = time.time()
+    for key in documents.list_keys(root, AUTH_REQUESTS_KEY):
+        try:
+            record = documents.get(root, key)
+        except documents.CorruptDocument:
+            record = None
+        created = record.get("created") if record is not None else None
+        if not isinstance(created, (int, float)) or created + AUTH_REQUEST_TTL < now:
+            # Corrupt reads as expired: an unusable state is removed here too.
+            auth._prune(root, key)
+
+
 def start(next_url: str) -> str:
     """Build the provider authorization URL (design D4); never raises —
     a broken provider setup returns the login screen with an error."""
@@ -135,18 +154,24 @@ def start(next_url: str) -> str:
         return LOGIN_ERROR_PATH
     try:
         discovery = _discover()
-        state = secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
         verifier, challenge = _pkce_pair()
-        now = time.time()
-        for stale in [key for key, value in _AUTH_REQUESTS.items() if value["created"] + AUTH_REQUEST_TTL < now]:
-            del _AUTH_REQUESTS[stale]
-        _AUTH_REQUESTS[state] = {
+        _prune_stale_states()
+        record = {
             "verifier": verifier,
             "nonce": nonce,
             "next": _safe_next(next_url),
-            "created": now,
+            "created": time.time(),
         }
+        while True:
+            state = secrets.token_urlsafe(32)
+            try:
+                documents.create_if_absent(
+                    artifacts.artifacts_root(), f"{AUTH_REQUESTS_KEY}/{state}.json", record
+                )
+                break
+            except documents.AlreadyExists:
+                continue  # create-if-absent discipline: regenerate a colliding 256-bit state
         query = urllib.parse.urlencode(
             {
                 "response_type": "code",
@@ -223,6 +248,32 @@ def _validate_id_token(id_token: str, discovery: dict[str, Any], nonce: str) -> 
     return claims
 
 
+def _consume_state(state: str) -> dict[str, Any] | None:
+    """Read-and-delete the pending auth request: single use, in any process.
+
+    The delete's answer decides the race — whoever removed the record owns
+    the state. Consumed, expired, corrupt, or path-shaped states all fail
+    closed to None (add-ha-control-plane D2).
+    """
+    key = auth._store_key(AUTH_REQUESTS_KEY, state)
+    if key is None:
+        return None
+    root = artifacts.artifacts_root()
+    try:
+        record = documents.get(root, key)
+    except documents.CorruptDocument as exc:
+        log.warning("oidc auth request corrupt at %s: %s", key, exc)
+        record = None
+    if not documents.delete(root, key):
+        return None  # another process consumed it first (or it never existed)
+    if record is None:
+        return None
+    created = record.get("created")
+    if not isinstance(created, (int, float)) or created + AUTH_REQUEST_TTL < time.time():
+        return None  # stale state: the window (AUTH_REQUEST_TTL) has passed
+    return record
+
+
 def callback(query: dict[str, list[str]]) -> tuple[str, str | None]:
     """Handle the provider callback: (login redirect, session token).
 
@@ -232,8 +283,9 @@ def callback(query: dict[str, list[str]]) -> tuple[str, str | None]:
     state = _first(query, "state")
     code = _first(query, "code")
     provider_error = _first(query, "error")
-    # Single use: pop regardless of outcome so a state cannot be replayed.
-    auth_request = _AUTH_REQUESTS.pop(state, None) if state else None
+    # Single use through the store: consumed regardless of outcome, so a
+    # state cannot be replayed — in this process or any other.
+    auth_request = _consume_state(state) if state else None
     if provider_error or auth_request is None or not code:
         if provider_error:
             log.warning("oidc provider returned error: %s", provider_error)

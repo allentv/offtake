@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,6 +57,14 @@ class UnknownRole(ValueError):
 
 class LastAdminConflict(Exception):
     """An operation that would leave the deployment with no admin (D6)."""
+
+
+class _NoWrite(Exception):
+    """A mutation decided there is nothing to write (absent subject).
+
+    Raised inside ``documents.update``'s ``fn``; it propagates out
+    unchanged — the loop never writes on this path (D6 parity).
+    """
 
 
 @dataclass(frozen=True)
@@ -107,9 +114,32 @@ def _read() -> dict[str, str]:
     return {subject: role for subject, role in document.items() if role in ROLE_NAMES}
 
 
-def _write(roles: dict[str, str]) -> None:
+def _valid(document: dict[str, Any] | None) -> dict[str, str]:
+    """The mapping a mutation decides against: absent → empty, invalid stored
+    values filtered (the read policy — so a mutation repairs the record)."""
+    if document is None:
+        return {}
+    return {subject: role for subject, role in document.items() if role in ROLE_NAMES}
+
+
+def _update_roles(fn: Callable[[dict[str, str]], dict[str, str]]) -> None:
+    """Run one role mutation through D6's conditional-update loop.
+
+    ``fn`` sees the current valid mapping and returns the replacement;
+    a corrupt document decides against the empty mapping and the mutation
+    repairs it (the read policy: warn → empty → next mutation repairs).
+    Exceptions ``fn`` raises — ``LastAdminConflict``, ``_NoWrite`` — are
+    decision outcomes and propagate out of ``documents.update`` unchanged.
+    """
     root, key = _split_location(roles_location())
-    documents.put(root, key, dict(sorted(roles.items())))
+    try:
+        # Generous but bounded: the process lock this loop replaces never
+        # failed a caller, and each retry is one sub-millisecond read plus
+        # one conditional write (the threaded single-replica parity pin).
+        documents.update(root, key, lambda current: fn(_valid(current)), retries=20)
+    except documents.CorruptDocument as exc:
+        log.warning("role store corrupt at %s — the mutation repairs it: %s", key, exc)
+        documents.put(root, key, fn({}))
 
 
 def _bootstrap_subjects() -> list[str]:
@@ -122,16 +152,22 @@ def load() -> dict[str, str]:
 
     A non-empty store ignores the variable, so a revoked admin cannot
     reappear on restart. Called at server startup and by tests to simulate one.
+    Seeding is create-if-absent (add-ha-control-plane 8.2): two replicas
+    booting at once cannot clobber each other, nor a mutation that lands
+    between the empty read and the write.
     """
-    with _lock:
-        roles = _read()
-        if not roles:
-            seeded = {subject: "admin" for subject in _bootstrap_subjects()}
-            if seeded:
+    roles = _read()
+    if not roles:
+        seeded = {subject: "admin" for subject in _bootstrap_subjects()}
+        if seeded:
+            root, key = _split_location(roles_location())
+            try:
+                documents.create_if_absent(root, key, seeded)
                 roles.update(seeded)
-                _write(roles)
                 log.info("seeded bootstrap admin(s) into empty role store: %s", sorted(seeded))
-        return dict(roles)
+            except documents.AlreadyExists:
+                roles = _read()  # a twin boot seeded first (or a mutation landed) — honor it
+    return dict(roles)
 
 
 def import_legacy() -> bool:
@@ -158,19 +194,14 @@ def import_legacy() -> bool:
     return True
 
 
-_lock = threading.RLock()
-
-
 def role_of(subject: str) -> str | None:
     """Current role of a subject, read fresh from the store (never cached)."""
-    with _lock:
-        return _read().get(subject)
+    return _read().get(subject)
 
 
 def assignments() -> list[tuple[str, str]]:
     """Every (subject, role) pair, sorted by subject."""
-    with _lock:
-        return sorted(_read().items())
+    return sorted(_read().items())
 
 
 def _admin_count(roles: dict[str, str]) -> int:
@@ -181,34 +212,50 @@ def set_role(subject: str, role: str) -> str | None:
     """Assign/replace a subject's role; returns the previous role.
 
     Raises UnknownRole for a name outside ROLE_NAMES and LastAdminConflict
-    when the change would remove the last admin (D6). Write-through on success.
+    when the change would remove the last admin (D6). The check and the
+    write ride ``documents.update``'s conditional loop, so both run against
+    the value persisted now — a concurrent change re-decides, never
+    overwrites from a stale snapshot (add-ha-control-plane D6).
     """
     if role not in ROLE_NAMES:
         raise UnknownRole(role)
-    with _lock:
-        roles = _read()
-        old = roles.get(subject)
-        if old == "admin" and role != "admin" and _admin_count(roles) <= 1:
+    previous: str | None = None
+
+    def mutate(roles: dict[str, str]) -> dict[str, str]:
+        nonlocal previous
+        previous = roles.get(subject)
+        if previous == "admin" and role != "admin" and _admin_count(roles) <= 1:
             raise LastAdminConflict(subject)
         roles[subject] = role
-        _write(roles)
-        return old
+        return dict(sorted(roles.items()))
+
+    _update_roles(mutate)
+    return previous
 
 
 def revoke_role(subject: str) -> str | None:
     """Remove a subject's assignment; returns the previous role, None when
-    the subject held none (no write). LastAdminConflict guards the last admin.
+    the subject held none (no write). LastAdminConflict guards the last
+    admin, checked inside the conditional-update loop (add-ha-control-plane
+    D6) so every process refuses — on the value persisted now.
     """
-    with _lock:
-        roles = _read()
-        old = roles.get(subject)
-        if old is None:
-            return None
-        if old == "admin" and _admin_count(roles) <= 1:
+    previous: str | None = None
+
+    def mutate(roles: dict[str, str]) -> dict[str, str]:
+        nonlocal previous
+        previous = roles.get(subject)
+        if previous is None:
+            raise _NoWrite
+        if previous == "admin" and _admin_count(roles) <= 1:
             raise LastAdminConflict(subject)
         del roles[subject]
-        _write(roles)
-        return old
+        return dict(sorted(roles.items()))
+
+    try:
+        _update_roles(mutate)
+    except _NoWrite:
+        return None
+    return previous
 
 
 def effective_permissions(identity: Identity | None) -> frozenset[str]:
@@ -220,8 +267,7 @@ def effective_permissions(identity: Identity | None) -> frozenset[str]:
     """
     if identity is None:
         return frozenset()
-    with _lock:
-        base = ROLE_PERMISSIONS.get(_read().get(identity.subject, ""), frozenset())
+    base = ROLE_PERMISSIONS.get(_read().get(identity.subject, ""), frozenset())
     if identity.kind != "machine":
         return base
     granted = frozenset(scope for scope in identity.scopes if scope in PERMISSIONS)

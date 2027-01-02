@@ -1,14 +1,20 @@
-"""Audit object store: one JSON object per event (add-durable-control-plane-state D4).
+"""Audit object store: one JSON object per event (add-ha-control-plane D4).
 
-The chain is data, not a database. Every event lives at its own key —
-``<zero-padded seq>-<uuid>.json`` inside the audit directory — as one
-canonical JSON object carrying ``seq``, ``ts``, ``prev_hash`` and ``hash``
-exactly as the retired SQLite rows did, so listing in key order walks the
-chain and ``verify`` reads sequentially as before. ``head.json`` persists
-the high-water mark ``AUTOINCREMENT`` used to keep: the last sequence ever
-allocated, updated under the same write lock on every append and never
-lowered (retention deletes event objects only), which is what makes
-truncation detectable without a database.
+The chain is data, not a database. Every event lives at its own key inside
+the audit directory — ``<zero-padded seq>.json``, the position itself, so
+two processes can allocate disjoint positions with a conditional create
+alone (no lock, no counter document to drift) — as one canonical JSON
+object carrying ``seq``, ``ts``, ``prev_hash`` and ``hash`` exactly as the
+retired SQLite rows did, so listing in seq order walks the chain and
+``verify`` reads sequentially as before. The predecessor layout from
+add-durable-control-plane-state (``<seq>-<uuid>.json``) stays fully
+readable: seq parsing accepts both, so an upgraded store's trail verifies
+and extends as if written by one process. ``head.json`` persists the
+high-water mark ``AUTOINCREMENT`` used to keep: the last sequence ever
+allocated, advanced by a monotonic conditional update after each winning
+append and never lowered (retention deletes event objects only), which is
+what makes truncation detectable without a database — verification
+evidence only; allocation reads the listing, never the mark.
 
 Location (design D5): ``OFFTAKE_AUDIT_DB`` when set — a directory path or
 an ``s3://`` URI is an explicit override for the object directory; an
@@ -30,7 +36,6 @@ import logging
 import os
 import re
 import sqlite3
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -45,11 +50,9 @@ HEAD_KEY = "head.json"
 GENESIS_HASH = "0" * 64
 SEQ_WIDTH = 12
 
+# Both event layouts — the position-keyed ``<digits>.json`` and the legacy
 # ``<digits>-<uuid>.json``; ``head.json`` and anything else is not an event.
-EVENT_KEY_RE = re.compile(r"^(\d+)-[0-9a-fA-F-]+\.json$")
-
-# One writer process, threaded server: every append serializes here (D4).
-_WRITE_LOCK = threading.Lock()
+EVENT_KEY_RE = re.compile(r"^(\d+)(?:-[0-9a-fA-F-]+)?\.json$")
 
 log = logging.getLogger(__name__)
 
@@ -95,13 +98,15 @@ def legacy_db_path() -> Path:
 # --- keys and listings --------------------------------------------------------
 
 
-def event_key(seq: int, event_id: str) -> str:
-    """``<zero-padded seq>-<uuid>.json`` — lexicographic order equals seq order."""
-    return f"{seq:0{SEQ_WIDTH}d}-{event_id}.json"
+def position_key(seq: int) -> str:
+    """``<zero-padded seq>.json`` — the position IS the key (D4), so a
+    conditional create allocates it; lexicographic order equals seq order."""
+    return f"{seq:0{SEQ_WIDTH}d}.json"
 
 
 def parse_event_key(key: str) -> int | None:
-    """The seq encoded in an event key; None for anything else (``head.json``)."""
+    """The seq encoded in an event key, either layout; None for anything else
+    (``head.json``)."""
     match = EVENT_KEY_RE.fullmatch(key)
     return int(match.group(1)) if match else None
 
@@ -130,26 +135,34 @@ def read_head(location: Path | str) -> Json | None:
 # --- append -------------------------------------------------------------------
 
 
-def append_event(event: Json) -> int:
-    """Chain and persist one event under the process-wide write lock (D4).
+# Position-allocation attempts before the append surfaces as a write failure.
+APPEND_ATTEMPTS = 5
 
-    Allocates ``seq`` above every recorded or previously allocated position
-    (a retained-away or failed event's slot is never reused), writes the
-    event object, then the head — so a crash in between leaves a head that
-    is behind the trail, which ``verify`` reports and the next append
-    repairs, rather than a head that hides a lost write.
+
+def append_event(event: Json) -> int:
+    """Chain and persist one event at a conditionally created position (D4).
+
+    Allocation reads only the listing: candidate position = max existing
+    ``seq`` + 1, ``prev_hash`` = the chain hash of the event at that max
+    (an event at ``n+1`` can only exist after ``n``, so the predecessor is
+    observed before it is referenced), then ``create_if_absent`` on the
+    position-keyed name — the key is the position, so of two racing writers
+    exactly one wins it; the loser re-lists and retries. No counter
+    document is read or written for allocation, so nothing can drift: every
+    winner writes exactly its own position and the trail stays contiguous.
+
+    After the event lands, the head mark advances through a monotonic
+    conditional update (verify's high-water evidence, never allocation
+    input), so a concurrent winner can never lower it — and a crash in
+    between leaves a head behind the trail, which ``verify`` reports and
+    the next append repairs, rather than a head that hides a lost write.
+    Exhausting the retry budget raises; the emission seam maps that to its
+    write-failure contract (D3).
     """
     location = store_location()
-    with _WRITE_LOCK:
+    for _attempt in range(APPEND_ATTEMPTS):
         entries = list_events(location)
-        try:
-            head = read_head(location)
-        except documents.CorruptDocument:
-            log.warning("audit head mark unreadable at %s; recovering from events", location)
-            head = None
-        head_seq = head.get("seq") if isinstance(head, dict) else None
-        last_seq = entries[-1][0] if entries else 0
-        seq = max(head_seq if isinstance(head_seq, int) else 0, last_seq) + 1
+        seq = entries[-1][0] + 1 if entries else 1
 
         prev_hash = GENESIS_HASH
         if entries:
@@ -161,9 +174,32 @@ def append_event(event: Json) -> int:
 
         hash_ = hashlib.sha256(f"{prev_hash}\n{canonical_json(event)}".encode()).hexdigest()
         document = {**event, "seq": seq, "prev_hash": prev_hash, "hash": hash_}
-        documents.put(location, event_key(seq, str(event["id"])), document)
-        documents.put(location, HEAD_KEY, {"seq": seq})
+        try:
+            documents.create_if_absent(location, position_key(seq), document)
+        except documents.AlreadyExists:
+            continue  # another process won this position — allocate again
+        _advance_head(location, seq)
         return seq
+    raise documents.UpdateConflict(f"audit: no free position after {APPEND_ATTEMPTS} attempts")
+
+
+def _advance_head(location: Path | str, seq: int) -> None:
+    """Raise ``head.json`` to at least ``seq`` — monotonic, never allocation input.
+
+    The D1 update loop max-merges the mark, so concurrent winners serialize
+    on the precondition and the true high-water survives for ``verify``. A
+    corrupt mark is overwritten with the winning position (recovery, as the
+    append always did); ``verify`` reports the tamper either way.
+    """
+    def _raise(current: Json | None) -> Json:
+        observed = current.get("seq") if isinstance(current, dict) else None
+        return {"seq": max(seq, observed) if isinstance(observed, int) else seq}
+
+    try:
+        documents.update(location, HEAD_KEY, _raise)
+    except documents.CorruptDocument:
+        log.warning("audit head mark unreadable at %s; recovering from events", location)
+        documents.put(location, HEAD_KEY, {"seq": seq})
 
 
 # --- legacy migration (D5) ----------------------------------------------------
@@ -229,11 +265,12 @@ def bootstrap_legacy() -> None:
         return
     if not migrated:
         return
-    last_seq = 0
     for seq, document in migrated:
-        documents.put(location, event_key(seq, str(document["id"])), document)
-        last_seq = seq
-    documents.put(location, HEAD_KEY, {"seq": last_seq})
+        try:
+            documents.create_if_absent(location, position_key(seq), document)
+        except documents.AlreadyExists:
+            pass  # a twin boot migrated this position first — byte-identical source
+        _advance_head(location, seq)
     log.info("audit legacy store migrated: %d event(s) from %s", len(migrated), legacy)
 
 

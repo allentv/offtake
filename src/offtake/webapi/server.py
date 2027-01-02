@@ -12,8 +12,8 @@ from pathlib import Path
 
 import uvicorn
 
-from .. import audit, credentials, grants, rbac
-from ..artifacts import ArtifactStoreError
+from .. import audit, credentials, documents, grants, rbac
+from ..artifacts import ArtifactStoreError, artifacts_root
 from .app import get_app
 from .payloads import default_jobs_file
 
@@ -61,6 +61,12 @@ def _migrate_legacy_stores() -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     _migrate_legacy_stores()  # D5: legacy local stores → store root, once, before load()
+    try:
+        documents.verify_conditional_writes(artifacts_root())  # add-ha-control-plane D1
+    except (ArtifactStoreError, OSError) as exc:
+        # D6 boot posture: an outage defers the probe (request paths already
+        # fail closed); an ignored conditional propagates and refuses to serve.
+        log.error("conditional-write probe deferred (store unreachable): %s", exc)
     try:
         rbac.load()  # startup: read the role store, seed bootstrap admins once (add-rbac D4)
     except (ArtifactStoreError, OSError) as exc:

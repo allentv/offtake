@@ -10,16 +10,17 @@ volume. The record **is** the API payload (no mapping layer): ``run_id``,
 All IO goes through :mod:`offtake.documents`: atomic local replace or one
 ``put_object``, absent is a clean miss, an unreachable store raises (D6 —
 never silently read as empty), and corrupt content reads as None with a
-warning (list skips the bad row). Decisions are serialized by an in-process
-lock, giving exactly-once decisions for the single control-plane process.
-Run-id path segments are sanitized exactly like ``find_run_snapshot``: the
-id stays one segment under ``approvals/`` and can never escape the root.
+warning (list skips the bad row). Decisions ride ``documents.update()``'s
+read-conditional-write loop (add-ha-control-plane D3): exactly-once across
+every control-plane process sharing the store, with no in-process lock
+load-bearing anywhere in this module. Run-id path segments are sanitized
+exactly like ``find_run_snapshot``: the id stays one segment under
+``approvals/`` and can never escape the root.
 """
 
 from __future__ import annotations
 
 import logging
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -35,10 +36,6 @@ APPROVALS_DIRNAME = "approvals"
 SCHEDULER_REQUESTER = "scheduler"
 
 Json = dict[str, Any]
-
-# One process owns decisions (design D2): create and decide both run their
-# read-check-write section under this lock.
-_lock = threading.Lock()
 
 
 class NotFound(Exception):
@@ -102,20 +99,25 @@ def create(run_id: str, job: str, requester: str, root: Path | str | None = None
     if key is None:
         raise ValueError(f"unsafe run id: {run_id!r}")
     store = _root(root)
-    with _lock:
+    record: Json = {
+        "run_id": run_id,
+        "job": job,
+        "status": "pending",
+        "requester": requester,
+        "requested_at": _now(),
+        "approver": None,
+        "decided_at": None,
+        "reason": None,
+    }
+    try:
+        documents.create_if_absent(store, key, record)
+        return record
+    except documents.AlreadyExists:
         existing = _load(store, key)
         if existing is not None:
             return existing
-        record: Json = {
-            "run_id": run_id,
-            "job": job,
-            "status": "pending",
-            "requester": requester,
-            "requested_at": _now(),
-            "approver": None,
-            "decided_at": None,
-            "reason": None,
-        }
+        # Corrupt content reads as None: repair it with a fresh pending
+        # record — the outcome the pre-loop read-check-create had.
         documents.put(store, key, record)
         return record
 
@@ -125,8 +127,7 @@ def read(run_id: str, root: Path | str | None = None) -> Json | None:
     key = record_key(run_id)
     if key is None:
         return None
-    with _lock:
-        return _load(_root(root), key)
+    return _load(_root(root), key)
 
 
 def list_records(root: Path | str | None = None) -> list[Json]:
@@ -138,13 +139,12 @@ def list_records(root: Path | str | None = None) -> list[Json]:
     """
     store = _root(root)
     records: list[Json] = []
-    with _lock:
-        for key in documents.list_keys(store, APPROVALS_DIRNAME):
-            if not key.endswith(".json"):
-                continue
-            record = _load(store, key)
-            if record is not None:
-                records.append(record)
+    for key in documents.list_keys(store, APPROVALS_DIRNAME):
+        if not key.endswith(".json"):
+            continue
+        record = _load(store, key)
+        if record is not None:
+            records.append(record)
     return sorted(records, key=lambda r: (str(r.get("requested_at")), str(r.get("run_id"))))
 
 
@@ -157,9 +157,12 @@ def decide(
 ) -> Json:
     """Atomically set ``status`` to ``approved``/``rejected``; exactly once.
 
-    Raises :class:`NotFound` when there is no record and
-    :class:`AlreadyDecided` when a concurrent or earlier decision won —
-    the loser changes nothing.
+    The check and the write ride :func:`documents.update`'s conditional
+    loop (design D3): of two decisions racing across control-plane
+    processes exactly one persists. Raises :class:`NotFound` when there
+    is no record and :class:`AlreadyDecided` when a concurrent or earlier
+    decision won — both raised from inside the loop (whose ``fn``
+    exceptions propagate unchanged), and the loser changes nothing.
     """
     if status not in ("approved", "rejected"):
         raise ValueError(f"invalid decision status: {status!r}")
@@ -167,17 +170,24 @@ def decide(
     if key is None:
         raise NotFound(run_id)
     store = _root(root)
-    with _lock:
-        record = _load(store, key)
-        if record is None:
+
+    def _decide(current: Json | None) -> Json:
+        if current is None:
             raise NotFound(run_id)
-        if record.get("status") != "pending":
+        if current.get("status") != "pending":
             raise AlreadyDecided(run_id)
-        record.update(
-            status=status,
-            approver=approver,
-            decided_at=_now(),
-            reason=reason,
-        )
-        documents.put(store, key, record)
-        return record
+        return {
+            **current,
+            "status": status,
+            "approver": approver,
+            "decided_at": _now(),
+            "reason": reason,
+        }
+
+    try:
+        return documents.update(store, key, _decide)
+    except documents.CorruptDocument as exc:
+        # Corrupt reads as None through _load, so a corrupt record was
+        # never decidable: NotFound, exactly as before (D6/D3 parity).
+        log.warning("approval record unreadable at %s: %s", documents.location(store, key), exc)
+        raise NotFound(run_id) from None

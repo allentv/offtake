@@ -1,4 +1,4 @@
-"""Device grant store: durable grants + in-memory pending registrations (add-dev-proxy D1/D5).
+"""Device grant store: durable grants + pending registrations (add-dev-proxy D1/D5).
 
 Grants are records, not sessions — one JSON document in the artifact store
 mapping ``device_id`` to ``{device_id, public_key, subject, label,
@@ -7,13 +7,19 @@ root (``OFFTAKE_DEVICES_FILE`` overrides with a full location: a path or an
 ``s3://`` URI). Every read goes through the shared document helper, so a
 ``ui-api`` restart never logs a device out, a failed write never corrupts
 the store, and an unreachable store raises instead of reading as empty
-(add-durable-control-plane-state D6). The threaded server means every
-mutation runs under one module lock.
+(add-durable-control-plane-state D6). Every mutation rides
+``documents.update()``'s read-conditional-write loop, so a concurrent
+write from another control-plane process is never overwritten by a stale
+read (add-ha-control-plane D6) — no module lock guards anything.
 
-Pending registrations stay process-local by design: an unguessable
+Pending registrations are TTL-bound store records beside the grant
+document, at ``control-plane/device-requests/<request_id>.json`` under
+the same store location (add-ha-control-plane D2): an unguessable
 ``request_id`` gates one registration's status for ``PENDING_TTL_S``
-seconds — approval or denial is a single transition, and a lapsed one
-expires rather than aging into a grant (design D1).
+seconds, pollable and decidable from any process sharing the store; the
+decide step runs through ``documents.update()``, so a concurrent decide
+yields exactly one winner (the loser maps to 409 at the route); and a
+lapsed record expires rather than aging into a grant (design D1).
 """
 
 from __future__ import annotations
@@ -22,7 +28,6 @@ import json
 import logging
 import os
 import secrets
-import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,18 +41,25 @@ DEVICES_FILE_ENV = "OFFTAKE_DEVICES_FILE"
 DEVICES_KEY = "control-plane/devices.json"
 # The pre-store code default (D5): source of the one-shot boot copy-up.
 LEGACY_DEVICES_FILE = Path(".offtake/devices.json")
+# Pending registrations live beside the grant document (D2), under this
+# directory name, wherever the grant store's location puts it.
+PENDING_DIRNAME = "device-requests"
 
 # D1: how long a pending registration can wait for a browser decision.
 PENDING_TTL_S = 300
 
 Json = dict[str, Any]
 
-# One lock serializes every read-modify-write of the file (threaded server).
-_lock = threading.RLock()
-# Pending registrations are process-local by design: they must not survive
-# a restart — an approval can only bind what the running process remembers.
-_pending_lock = threading.RLock()
-_PENDING: dict[str, Json] = {}
+
+class _Refused(Exception):
+    """The pending record cannot accept this decision — absent, already
+    decided, or expired. Raised from inside ``documents.update()`` (whose
+    fn exceptions propagate unchanged) and mapped to None, which the route
+    turns into 409 exactly as before."""
+
+
+class _UnknownGrant(Exception):
+    """``revoke`` found no record for the device — maps to None."""
 
 
 def _split_location(location: Path | str) -> tuple[Path | str, str]:
@@ -85,17 +97,6 @@ def load() -> dict[str, Json]:
     return {device_id: record for device_id, record in document.items() if isinstance(record, dict)}
 
 
-def _write(records: dict[str, Json]) -> None:
-    """Persist through the document helper: canonical bytes, atomic on both
-    backends, so the original document is untouched if the write fails.
-
-    Store failures (``OSError`` / ``ArtifactStoreError``) propagate — the
-    caller surfaces them.
-    """
-    root, key = _split_location(devices_location())
-    documents.put(root, key, records)
-
-
 def import_legacy() -> bool:
     """One-shot boot copy-up (D5): the legacy local document into the store,
     only when the store key is absent — never overwriting, idempotent on a
@@ -121,19 +122,36 @@ def import_legacy() -> bool:
 
 
 def put(record: Json) -> Json:
-    """Upsert one grant and persist it (design D5); OSError propagates."""
+    """Upsert one grant through the conditional-write loop (design D6):
+    the upsert runs on the record as it is *now* in the store, so a
+    concurrent revoke or put in another process is never lost to a stale
+    read. Store failures (``OSError`` / ``ArtifactStoreError``) propagate.
+    """
     device_id = str(record["device_id"])
-    with _lock:
-        records = load()
-        records[device_id] = {**record, "device_id": device_id}
-        _write(records)
-    return records[device_id]
+    stored: Json = {**record, "device_id": device_id}
+    root, key = _split_location(devices_location())
+
+    def _upsert(current: dict[str, Any] | None) -> dict[str, Any]:
+        records: dict[str, Json] = (
+            {} if current is None else {k: v for k, v in current.items() if isinstance(v, dict)}
+        )
+        records[device_id] = stored
+        return records
+
+    try:
+        written = documents.update(root, key, _upsert)
+    except documents.CorruptDocument as exc:
+        # Corrupt policy (as load() warns): start from empty and repair the
+        # key with this write — the same outcome the pre-loop code had.
+        log.warning("device store corrupt at %s — starting from an empty store: %s", key, exc)
+        documents.put(root, key, {device_id: stored})
+        return stored
+    return written[device_id]
 
 
 def get(device_id: str) -> Json | None:
     """One grant record, revoked or not; None when unknown."""
-    with _lock:
-        return load().get(device_id)
+    return load().get(device_id)
 
 
 def active(device_id: str) -> Json | None:
@@ -145,19 +163,33 @@ def active(device_id: str) -> Json | None:
 
 
 def revoke(device_id: str) -> Json | None:
-    """Mark a grant revoked (idempotent); None when unknown."""
-    with _lock:
-        records = load()
-        record = records.get(device_id)
-        if record is None:
-            return None
-        record = {**record, "revoked": True}
-        records[device_id] = record
-        _write(records)
-        return record
+    """Mark a grant revoked (idempotent); None when unknown.
+
+    The existence and idempotence checks run *inside* the update loop
+    (design D6): a concurrent write in another process is re-read before
+    this one lands, so a revoke can never be based on — or overwritten
+    by — a stale store state.
+    """
+    root, key = _split_location(devices_location())
+
+    def _revoke(current: dict[str, Any] | None) -> dict[str, Any]:
+        if current is None:
+            raise _UnknownGrant
+        record = current.get(device_id)
+        if not isinstance(record, dict):
+            raise _UnknownGrant
+        return {**current, device_id: {**record, "revoked": True}}
+
+    try:
+        written = documents.update(root, key, _revoke)
+    except _UnknownGrant:
+        return None
+    except documents.CorruptDocument:
+        return None  # corrupt reads as empty (load's policy): the grant is unknown
+    return written[device_id]
 
 
-# --- pending registrations (design D1): create → poll → decide, or lapse --
+# --- pending registrations (design D1): create → poll → decide, or lapse ----
 
 
 def _status(record: Json, now: float) -> str:
@@ -169,22 +201,49 @@ def _status(record: Json, now: float) -> str:
     return "pending"
 
 
-def _prune(now: float) -> None:
-    """Drop records older than 2×TTL on each create, bounding memory.
+def _pending_prefix(devices_key: str) -> str:
+    """The pending directory beside the grant document (``<dir>/device-requests``)."""
+    parent = devices_key.rsplit("/", 1)[0] if "/" in devices_key else ""
+    return f"{parent}/{PENDING_DIRNAME}" if parent else PENDING_DIRNAME
+
+
+def _pending_location(request_id: str) -> tuple[Path | str, str] | None:
+    """(store root, record key) for one pending registration; None for an
+    unsafe id — rejected rather than escaped, exactly like approvals."""
+    if not request_id or request_id in (".", "..") or any(c in request_id for c in "/\\\x00"):
+        return None
+    root, devices_key = _split_location(devices_location())
+    return root, f"{_pending_prefix(devices_key)}/{request_id}.json"
+
+
+def _pending_read(root: Path | str, key: str) -> Json | None:
+    """The record at ``key``; None when absent or corrupt (warn → miss)."""
+    try:
+        return documents.get(root, key)
+    except documents.CorruptDocument as exc:
+        log.warning("pending device registration unreadable at %s: %s", key, exc)
+        return None
+
+
+def _prune(root: Path | str, prefix: str, now: float) -> None:
+    """Drop records older than 2×TTL on each create, bounding storage.
 
     Everything past the TTL is decided-or-expired; 2× keeps a decided
     record around for one more TTL so a slow poll still learns the outcome.
     """
-    for request_id, record in list(_PENDING.items()):
-        if now - float(record["created_epoch"]) > 2 * PENDING_TTL_S:
-            _PENDING.pop(request_id, None)
+    for key in documents.list_keys(root, prefix):
+        record = _pending_read(root, key)
+        if record is None or now - float(record["created_epoch"]) > 2 * PENDING_TTL_S:
+            documents.delete(root, key)
 
 
 def pending_create(device_id: str, public_key: str, label: str) -> tuple[str, Json]:
     """One unguessable registration slot; returns (request_id, record)."""
     now = time.time()
-    with _pending_lock:
-        _prune(now)
+    root, devices_key = _split_location(devices_location())
+    prefix = _pending_prefix(devices_key)
+    _prune(root, prefix, now)
+    while True:
         request_id = secrets.token_urlsafe(32)
         record: Json = {
             "request_id": request_id,
@@ -196,42 +255,60 @@ def pending_create(device_id: str, public_key: str, label: str) -> tuple[str, Js
             "decided_epoch": None,
             "subject": None,
         }
-        _PENDING[request_id] = record
+        try:
+            documents.create_if_absent(root, f"{prefix}/{request_id}.json", record)
+        except documents.AlreadyExists:
+            continue  # token collision (vanishingly rare): draw another slot
         return request_id, dict(record)
 
 
 def pending_get(request_id: str) -> Json | None:
     """The record with ``status`` computed fresh on every read, or None."""
-    with _pending_lock:
-        record = _PENDING.get(request_id)
-        if record is None:
-            return None
-        snapshot = dict(record)
-    return {**snapshot, "status": _status(snapshot, time.time())}
+    location = _pending_location(request_id)
+    if location is None:
+        return None
+    record = _pending_read(*location)
+    if record is None:
+        return None
+    return {**record, "status": _status(record, time.time())}
 
 
 def pending_decide(request_id: str, decision: str, subject: str) -> Json | None:
     """Record one approve/deny under the session subject.
 
-    Only a live, undecided, unexpired record accepts a decision — the race
-    loser of a concurrent decide gets None and maps to 409 at the route.
+    Only a live, undecided, unexpired record accepts a decision — the
+    check and the write ride ``documents.update()``, so of two concurrent
+    decides (in one process or two) exactly one wins; every refusal —
+    unknown id, already decided, expired — returns None, which the route
+    maps to 409 (or 404 on a pre-read miss) as before.
     """
+    location = _pending_location(request_id)
+    if location is None:
+        return None
+    root, key = location
     now = time.time()
-    with _pending_lock:
-        record = _PENDING.get(request_id)
-        if record is None or record.get("decision") is not None:
-            return None
-        if _status(record, now) != "pending":
-            return None
-        record = {**record, "decision": decision, "decided_epoch": now, "subject": subject}
-        _PENDING[request_id] = record
-        return dict(record)
+
+    def _decide(current: Json | None) -> Json:
+        if current is None or current.get("decision") is not None:
+            raise _Refused
+        if _status(current, now) != "pending":
+            raise _Refused
+        return {**current, "decision": decision, "decided_epoch": now, "subject": subject}
+
+    try:
+        return documents.update(root, key, _decide)
+    except _Refused:
+        return None
+    except documents.CorruptDocument as exc:
+        log.warning("pending device registration unreadable at %s: %s", key, exc)
+        return None
 
 
 def reset() -> None:
     """Clear every pending registration (test seam)."""
-    with _pending_lock:
-        _PENDING.clear()
+    root, devices_key = _split_location(devices_location())
+    for key in documents.list_keys(root, _pending_prefix(devices_key)):
+        documents.delete(root, key)
 
 
 def now_iso() -> str:
