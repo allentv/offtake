@@ -12,7 +12,7 @@ from pathlib import Path
 
 import uvicorn
 
-from .. import audit, credentials, documents, grants, rbac
+from .. import audit, control_plane_alerts, credentials, documents, grants, rbac
 from ..artifacts import ArtifactStoreError, artifacts_root
 from .app import get_app
 from .payloads import default_jobs_file
@@ -77,4 +77,8 @@ def main() -> None:
     # plus every 24h, idempotent per process. The add-rbac storage sink is a
     # named follow-up (docs/authorization.md); its seam still logs events.
     audit.start_retention_sweep()
+    # add-control-plane-alert-delivery D6: the alert evaluator runs beside it
+    # as an idempotent daemon thread; disabled (OFFTAKE_ALERTS_ENABLED=false)
+    # starts nothing, and shutdown never joins it.
+    control_plane_alerts.start()
     serve()

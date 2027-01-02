@@ -42,12 +42,14 @@ describe("NotificationsScreen", () => {
     expect(
       await screen.findByText(/failed runs will be silent until a channel is configured/),
     ).toBeInTheDocument();
+    // The banner also states the control-plane silence (run-alerting delta).
+    expect(screen.getByText(/Control-plane health alerts will be silent too/)).toBeInTheDocument();
     expect(within(rowFor("Slack webhook")).getByText("Not configured")).toBeInTheDocument();
     expect(within(rowFor("SMTP email")).getByText("Not configured")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send test notification" })).toBeDisabled();
   });
 
-  it("states what fires: final-attempt failures and freshness warn/error", async () => {
+  it("states what fires: final-attempt failures, freshness, and control-plane alerts", async () => {
     stubChannels({ slack: true, email: false });
     renderAt("/settings/notifications");
 
@@ -55,6 +57,13 @@ describe("NotificationsScreen", () => {
     expect(screen.getByText(/final attempt/)).toBeInTheDocument();
     expect(screen.getByText(/warn level/)).toBeInTheDocument();
     expect(screen.getByText(/error level/)).toBeInTheDocument();
+    // The run-alerting delta's "Control-plane alerts stated" scenario.
+    expect(
+      screen.getByText(/Control-plane health alerts[\s\S]*notify through these channels/),
+    ).toBeInTheDocument();
+    // Presence booleans only: no secret can render anywhere on the screen.
+    expect(screen.queryByText(/https?:\/\//)).not.toBeInTheDocument();
+    expect(screen.queryByText(/hooks\.slack/)).not.toBeInTheDocument();
   });
 
   it("sends a test and reports the delivered channel", async () => {

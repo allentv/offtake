@@ -142,18 +142,26 @@ them to your deployment:
 | Audit write failure (events being dropped) | `rate(offtake_audit_write_failures_total[5m]) > 0` |
 | Develop timeout storm (> `N` per minute) | `rate(offtake_develop_timeouts_total[5m]) * 60 > N` |
 
-Alert delivery is your Prometheus/Alertmanager side; dbt-run
-notification channels are a separate concern — [alerting.md](alerting.md).
+Built-in delivery for these five signals ships with the control plane
+itself — the in-process evaluator pages through the run-alerting channels
+([alerting.md](alerting.md#control-plane-alerts)). If you prefer routing
+them through Prometheus/Alertmanager instead, disable the built-in
+evaluator with `OFFTAKE_ALERTS_ENABLED=false`: alert routing *replaces*
+built-in delivery rather than complementing it, so one condition pages
+exactly once.
 
 ## Metrics reflect the last readiness evaluation
 
 `offtake_dependency_check` reports the result of the **most recent**
-`/api/health/ready` evaluation — `/api/metrics` performs no dependency
-probes of its own, so a scrape never blocks on a hanging dependency and
-the exposition keeps rendering while one is down. The trade-off is
-stale-by-one: probe `/api/health/ready` on the same interval you scrape
-`/api/metrics`, and the metric lags by at most one interval — accepted,
-and plenty fresh for alerting.
+readiness evaluation — the `/api/health/ready` handler's, plus the
+control-plane alert evaluator's own in-process pass when it is enabled
+([alerting.md](alerting.md#control-plane-alerts)) — while `/api/metrics`
+performs no dependency probes of its own, so a scrape never blocks on a
+hanging dependency and the exposition keeps rendering while one is down.
+With the evaluator disabled the trade-off is stale-by-one: probe
+`/api/health/ready` on the same interval you scrape `/api/metrics`, and
+the metric lags by at most one interval — accepted, and plenty fresh for
+alerting.
 
 ## No new runtime dependencies
 

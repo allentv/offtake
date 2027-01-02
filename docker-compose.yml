@@ -286,6 +286,14 @@ services:
       AIRFLOW__SMTP__SMTP_PASSWORD: ${AIRFLOW__SMTP__SMTP_PASSWORD:-}
       AIRFLOW__SMTP__SMTP_MAIL_FROM: ${AIRFLOW__SMTP__SMTP_MAIL_FROM:-}
       AIRFLOW__SMTP__SMTP_STARTTLS: ${AIRFLOW__SMTP__SMTP_STARTTLS:-}
+      # Control-plane alerts (add-control-plane-alert-delivery): evaluator
+      # knobs, passed through so a compose operator can tune the window or
+      # disable delivery entirely (docs/alerting.md#control-plane-alerts).
+      OFFTAKE_ALERTS_ENABLED: ${OFFTAKE_ALERTS_ENABLED:-true}
+      OFFTAKE_ALERT_INTERVAL_SECONDS: ${OFFTAKE_ALERT_INTERVAL_SECONDS:-60}
+      OFFTAKE_ALERT_SUSTAINED_EVALS: ${OFFTAKE_ALERT_SUSTAINED_EVALS:-3}
+      OFFTAKE_ALERT_BURST_COUNT: ${OFFTAKE_ALERT_BURST_COUNT:-5}
+      OFFTAKE_ALERT_APPROVAL_AGE_SECONDS: ${OFFTAKE_ALERT_APPROVAL_AGE_SECONDS:-3600}
     volumes:
       # Not :ro (add-ci-event-ingress D6): merged-close cleanup runs dbt in
       # the project dir, which writes logs/ and target/.

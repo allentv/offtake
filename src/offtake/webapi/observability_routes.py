@@ -138,6 +138,23 @@ class ReadinessStatus(BaseModel):
 # --- routes --------------------------------------------------------------------
 
 
+def refresh_readiness() -> tuple[str, dict[str, dict[str, str]]]:
+    """Evaluate every probe and cache the verdict (D5) — 1 passed, 0 failed, per dependency.
+
+    Shared by the readiness route and the control-plane alert evaluator
+    (add-control-plane-alert-delivery D6), which refreshes in-process rather
+    than over HTTP.
+    """
+    status, checks = _evaluate()
+    for key, result in checks.items():
+        metrics.set_gauge(
+            "offtake_dependency_check",
+            0.0 if result["status"] == "error" else 1.0,
+            dependency=key,
+        )
+    return status, checks
+
+
 @router.get(
     "/api/health/ready",
     response_model=ReadinessStatus,
@@ -150,14 +167,7 @@ class ReadinessStatus(BaseModel):
     },
 )
 def readiness(request: Request) -> Response:
-    status, checks = _evaluate()
-    # D5: cache the verdict for /api/metrics — 1 passed, 0 failed, per dependency.
-    for key, result in checks.items():
-        metrics.set_gauge(
-            "offtake_dependency_check",
-            0.0 if result["status"] == "error" else 1.0,
-            dependency=key,
-        )
+    status, checks = refresh_readiness()
     code = 503 if status == "unavailable" else 200
     if principal(request) is None:
         # add-probe-readiness-access: the guard admitted an unauthenticated
@@ -168,12 +178,14 @@ def readiness(request: Request) -> Response:
     return to_response(code, {"status": status, "checks": checks})
 
 
-def _approval_gauges() -> None:
-    """D5: pending-approval backlog computed on scrape — one directory read.
+def refresh_approval_gauges() -> None:
+    """D5: pending-approval backlog — one directory read.
 
-    A store that is down must not take the exposition with it (design
-    risk bullet): the failure is logged and the render serves without
-    these gauges.
+    Computed on every scrape and by the control-plane alert evaluator
+    (add-control-plane-alert-delivery D6), so an idle system's approval-age
+    signal stays fresh without a scrape. A store that is down must not take
+    the exposition with it (design risk bullet): the failure is logged and
+    the render serves without these gauges.
     """
     try:
         records = approvals.list_records()
@@ -203,6 +215,6 @@ def _approval_gauges() -> None:
 )
 def scrape_metrics() -> Response:
     # Readiness results come only from the registry (D5): never probe here.
-    _approval_gauges()
+    refresh_approval_gauges()
     metrics.set_gauge("offtake_develop_inflight", develop.inflight())
     return Response(content=metrics.render(), media_type="text/plain; version=0.0.4")

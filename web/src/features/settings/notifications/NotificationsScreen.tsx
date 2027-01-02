@@ -28,6 +28,7 @@ const CHANNELS: Channel[] = [
 const WHAT_FIRES = [
   "Failed runs notify on the final attempt — retries never alert.",
   "Freshness breaches notify at warn level as a warning and at error level as a failure.",
+  "Control-plane health alerts — readiness, store, audit, approval age, and develop timeouts — notify through these channels too.",
 ];
 
 
@@ -86,7 +87,7 @@ export default function NotificationsScreen() {
             className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800"
           >
             No notification channel is configured — failed runs will be silent until a channel is
-            configured.
+            configured. Control-plane health alerts will be silent too.
           </div>
         ) : null}
 

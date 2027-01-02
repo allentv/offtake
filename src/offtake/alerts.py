@@ -18,6 +18,7 @@ import logging
 import os
 import smtplib
 import urllib.request
+from collections.abc import Mapping
 from email.message import EmailMessage
 
 SLACK_WEBHOOK_ENV = "OFFTAKE_SLACK_WEBHOOK_URL"
@@ -131,9 +132,22 @@ def _send_test_email() -> None:
 
     The run path stays on Airflow's native email (module docstring); this
     direct send exists only so :func:`send_test` can prove the channel
-    before an incident (design D2). Missing recipient, bad port, refused
-    connection, or a rejected message all raise and become the failed
-    channel's reported reason.
+    before an incident (design D2).
+    """
+    _send_email(
+        "Offtake test notification",
+        "This is a test notification from Offtake. "
+        "If you are reading it, the email channel works.",
+    )
+
+
+def _send_email(subject: str, body: str) -> None:
+    """Direct SMTP send through Airflow's ``AIRFLOW__SMTP__*`` settings.
+
+    Shared by the test send and control-plane signal delivery
+    (add-control-plane-alert-delivery D2) — neither has a run/DAG to hang an
+    email on. Missing recipient, bad port, refused connection, or a rejected
+    message all raise for the caller to report.
     """
     host = os.environ.get(SMTP_HOST_ENV) or ""
     port = int(os.environ.get(SMTP_PORT_ENV) or 587)
@@ -145,13 +159,10 @@ def _send_test_email() -> None:
     user = os.environ.get(SMTP_USER_ENV) or ""
     sender = os.environ.get(SMTP_MAIL_FROM_ENV) or user or recipients[0]
     message = EmailMessage()
-    message["Subject"] = "Offtake test notification"
+    message["Subject"] = subject
     message["From"] = sender
     message["To"] = ", ".join(recipients)
-    message.set_content(
-        "This is a test notification from Offtake. "
-        "If you are reading it, the email channel works."
-    )
+    message.set_content(body)
     starttls = (os.environ.get(SMTP_STARTTLS_ENV) or "true").lower() != "false"
     with smtplib.SMTP(host, port, timeout=_REQUEST_TIMEOUT_SECONDS) as client:
         if starttls:
@@ -159,6 +170,55 @@ def _send_test_email() -> None:
         if user:
             client.login(user, os.environ.get(SMTP_PASSWORD_ENV) or "")
         client.send_message(message)
+
+
+def notify_signal(level: str, signal: str, text: str, detail: Mapping[str, object]) -> bool:
+    """Deliver a control-plane signal message (add-control-plane-alert-delivery D2/D5).
+
+    Shares :func:`configured_channels` with the run path so "configured"
+    never drifts; email goes over the direct SMTP path because no run exists
+    to hang the message on. ``detail`` supplies the bounded evidence fields
+    — only the fixed contract keys (``observed``, ``threshold``, ``since``,
+    ``endpoints``, ``resolved``) are copied into the payload, so neither
+    unbounded data nor env values can ride along.
+
+    Returns ``True`` when at least one configured channel accepted the
+    message (re-sending would duplicate the channels that succeeded),
+    ``False`` when none did. Never raises: every failure is a warning.
+    """
+    channels = configured_channels()
+    if not (channels["slack"] or channels["email"]):
+        return False
+    payload = {
+        "text": text,
+        "level": level,
+        "signal": signal,
+        "observed": detail.get("observed"),
+        "threshold": detail.get("threshold"),
+        "since": detail.get("since"),
+        "endpoints": detail.get("endpoints"),
+        "resolved": bool(detail.get("resolved")),
+    }
+    delivered = False
+    if channels["slack"]:
+        try:
+            _post_json(os.environ.get(SLACK_WEBHOOK_ENV) or "", payload)
+            delivered = True
+        except Exception as exc:  # noqa: BLE001 — delivery is best-effort, never raise into the control plane
+            _LOG.warning("slack signal notification failed for %s: %s", signal, exc)
+    if channels["email"]:
+        try:
+            _send_email(f"Offtake control-plane [{level}] {signal}", _signal_body(text, payload))
+            delivered = True
+        except Exception as exc:  # noqa: BLE001 — delivery is best-effort, never raise into the control plane
+            _LOG.warning("email signal notification failed for %s: %s", signal, exc)
+    return delivered
+
+
+def _signal_body(text: str, payload: dict) -> str:
+    """Email body: the human line, then the same bounded fields as Slack (D5)."""
+    evidence = "\n".join(f"{key}: {value}" for key, value in payload.items() if key != "text")
+    return f"{text}\n\n{evidence}"
 
 
 def _notify(level: str, job: str, run_id: str, outcome: str, log_url: str | None) -> None:

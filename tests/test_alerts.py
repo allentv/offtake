@@ -202,3 +202,136 @@ def test_failure_callback_defensive_context(slack, monkeypatch):
     assert payload["job"] == "unknown"
     assert payload["run_id"] == "unknown"
     assert payload["log_url"] is None
+
+
+# --- notify_signal: control-plane signal delivery (add-control-plane-alert-delivery D5) ---
+
+_SIGNAL_DETAIL = {
+    "observed": "2 of 3 checks failing",
+    "threshold": "all dependency checks passing",
+    "since": "2027-01-02T10:00:00+00:00",
+    "endpoints": "GET /api/health/ready, GET /api/metrics",
+    "resolved": False,
+}
+
+
+class _FakeSMTP:
+    """smtplib seam: records the composed messages, performs no network."""
+
+    sent: list = []
+
+    def __init__(self, host, port, timeout=None):
+        self.host = host
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def starttls(self):
+        return None
+
+    def login(self, user, password):
+        return None
+
+    def send_message(self, message):
+        _FakeSMTP.sent.append(message)
+
+
+def test_notify_signal_slack_payload_is_the_exact_contract(slack, monkeypatch):
+    sent = _install_opener(monkeypatch)
+    delivered = alerts.notify_signal(
+        "failure", "readiness", "[failure] readiness: 2 of 3 checks failing", _SIGNAL_DETAIL
+    )
+
+    assert delivered is True
+    payload = _payload(sent[0])
+    assert set(payload) == {
+        "text",
+        "level",
+        "signal",
+        "observed",
+        "threshold",
+        "since",
+        "endpoints",
+        "resolved",
+    }
+    assert payload["level"] == "failure"
+    assert payload["signal"] == "readiness"
+    assert payload["observed"] == "2 of 3 checks failing"
+    assert payload["since"] == "2027-01-02T10:00:00+00:00"
+    assert payload["endpoints"] == "GET /api/health/ready, GET /api/metrics"
+    assert payload["resolved"] is False
+
+
+def test_notify_signal_message_never_carries_a_secret_value(slack, monkeypatch):
+    monkeypatch.setenv(alerts.SMTP_HOST_ENV, "mail.example.test")
+    monkeypatch.setenv(alerts.ALERT_EMAIL_ENV, "ops@example.test")
+    monkeypatch.setenv(alerts.SMTP_PASSWORD_ENV, "s3cret-smtp-password")
+    monkeypatch.setattr(alerts.smtplib, "SMTP", _FakeSMTP)
+    _FakeSMTP.sent.clear()
+    sent = _install_opener(monkeypatch)
+
+    alerts.notify_signal("warning", "approval_age", "approval age past threshold", _SIGNAL_DETAIL)
+
+    serialized = json.dumps(_payload(sent[0]))
+    assert "hooks.slack.test" not in serialized  # the webhook URL is never echoed
+    assert "s3cret-smtp-password" not in serialized
+    assert "ops@example.test" not in serialized
+    email = _FakeSMTP.sent[0]
+    email_text = email["Subject"] + email.get_content()
+    assert "hooks.slack.test" not in email_text
+    assert "s3cret-smtp-password" not in email_text
+
+
+def test_notify_signal_email_only_sends_over_smtp_without_airflow(no_channels, monkeypatch):
+    monkeypatch.setenv(alerts.SMTP_HOST_ENV, "mail.example.test")
+    monkeypatch.setenv(alerts.ALERT_EMAIL_ENV, "ops@example.test")
+    monkeypatch.setattr(alerts.smtplib, "SMTP", _FakeSMTP)
+    _FakeSMTP.sent.clear()
+    sent = _install_opener(monkeypatch)
+
+    delivered = alerts.notify_signal(
+        "failure", "store_unavailable", "[failure] store_unavailable: 7 new", _SIGNAL_DETAIL
+    )
+
+    assert delivered is True
+    assert sent == []  # no webhook: only SMTP is configured
+    assert len(_FakeSMTP.sent) == 1
+    message = _FakeSMTP.sent[0]
+    assert message["Subject"] == "Offtake control-plane [failure] store_unavailable"
+    body = message.get_content()
+    assert "[failure] store_unavailable: 7 new" in body
+    assert "observed: 2 of 3 checks failing" in body
+    assert "GET /api/health/ready" in body
+    assert "resolved: False" in body
+
+
+def test_notify_signal_webhook_failure_never_raises_and_reports_undelivered(slack, monkeypatch, caplog):
+    _install_opener(monkeypatch, error=OSError("connection refused"))
+    with caplog.at_level(logging.WARNING):
+        delivered = alerts.notify_signal("failure", "readiness", "text", _SIGNAL_DETAIL)
+
+    assert delivered is False  # caller stays pending and retries next evaluation
+    assert any("slack signal notification failed" in r.getMessage() for r in _warnings(caplog))
+
+
+def test_notify_signal_partial_delivery_counts_as_delivered(slack, monkeypatch):
+    # Slack rejects, SMTP accepts: True — a retry would duplicate the email.
+    _install_opener(monkeypatch, error=OSError("connection refused"))
+    monkeypatch.setenv(alerts.SMTP_HOST_ENV, "mail.example.test")
+    monkeypatch.setenv(alerts.ALERT_EMAIL_ENV, "ops@example.test")
+    monkeypatch.setattr(alerts.smtplib, "SMTP", _FakeSMTP)
+    _FakeSMTP.sent.clear()
+
+    assert alerts.notify_signal("failure", "readiness", "text", _SIGNAL_DETAIL) is True
+    assert len(_FakeSMTP.sent) == 1
+
+
+def test_notify_signal_without_channels_returns_false_without_logging(no_channels, monkeypatch, caplog):
+    sent = _install_opener(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        assert alerts.notify_signal("failure", "readiness", "text", _SIGNAL_DETAIL) is False
+    assert sent == []  # the evaluator owns the unconfigured warning
+    assert _warnings(caplog) == []

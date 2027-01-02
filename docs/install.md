@@ -123,6 +123,11 @@ pipelines/reference-ci.sh
 | `AIRFLOW__SMTP__SMTP_PASSWORD` | — | SMTP password |
 | `AIRFLOW__SMTP__SMTP_MAIL_FROM` | — | From address for Airflow-sent email |
 | `AIRFLOW__SMTP__SMTP_STARTTLS` | `true` | set `false` to skip STARTTLS on the notification test send's SMTP connection ([alerting.md](alerting.md)) |
+| `OFFTAKE_ALERTS_ENABLED` | `true` | kill switch for the in-process control-plane alert evaluator — `false` means no control-plane alerts and no evaluator logging ([alerting.md](alerting.md#control-plane-alerts)) |
+| `OFFTAKE_ALERT_INTERVAL_SECONDS` | `60` | control-plane alert evaluation interval ([alerting.md](alerting.md#control-plane-alerts)) |
+| `OFFTAKE_ALERT_SUSTAINED_EVALS` | `3` | consecutive failing evaluations before a control-plane gauge signal (readiness, approval age) fires |
+| `OFFTAKE_ALERT_BURST_COUNT` | `5` | counter events within one interval that fire a control-plane alert immediately, bypassing the window |
+| `OFFTAKE_ALERT_APPROVAL_AGE_SECONDS` | `3600` | age the oldest pending approval may reach before the approval-age signal starts failing |
 | `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` Airflow REST API user (created at container start) — **server-side only**: the ui-api → Airflow proxy credential; never a client credential |
 | `OFFTAKE_CREDENTIALS_FILE` | `<root>/control-plane/credentials.json` | machine-credential store — derived from the store root (path or `s3://` prefix); set the variable to an explicit path or `s3://` URI to override |
 | `OFFTAKE_AUTH_USERS` | — (compose defaults to the `offtake`/`offtake` dev verifier) | verifier lines for local password accounts, `user:pbkdf2_sha256$…` — never plaintext ([authentication.md](authentication.md)) |
