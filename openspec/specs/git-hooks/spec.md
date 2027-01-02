@@ -12,12 +12,12 @@ authoritative gate.
 ### Requirement: Commits run the shared quality gate
 
 The repository SHALL provide a pre-commit hook, tracked in the repo, that
-runs the documented local gate (`uv run ruff check`, then
-`uv run pytest -q`, then `uv run pyrefly check` — fastest first). If any
-of those commands fails, the hook SHALL exit non-zero, surface that
-command's failure output, and the commit SHALL be blocked. The hook's
-commands SHALL be the same commands, over the same scopes, as
-`mise run check` and the CI `test` step.
+runs the documented local gate: `uv run ruff check` first, then
+`uv run pytest -q -n 4 --dist loadfile` and `uv run pyrefly check`
+concurrently. If any of those commands fails, the hook SHALL exit
+non-zero, surface that command's failure output, and the commit SHALL be
+blocked. The hook's commands SHALL be the same commands, over the same
+scopes, as `mise run check` and the CI `test` step.
 
 #### Scenario: Clean tree commits proceed
 
@@ -48,7 +48,15 @@ commands SHALL be the same commands, over the same scopes, as
 
 - **WHEN** the hook's commands are compared with `mise run check` and the
   CI `test` step commands
-- **THEN** they are the same commands with the same scopes
+- **THEN** they are the same commands with the same scopes, regardless of
+  whether stages run sequentially or concurrently on each surface
+
+#### Scenario: Concurrent stages still both report
+
+- **WHEN** a commit is attempted with a type error while the test stage
+  passes, pyrefly and pytest having started together
+- **THEN** the hook exits non-zero with pyrefly's output and no commit is
+  created
 
 ### Requirement: Enabling the hook is one documented step
 
