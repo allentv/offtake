@@ -36,8 +36,11 @@ WAREHOUSE_TYPE_ENV = "OFFTAKE_WAREHOUSE_TYPE"  # warehouse switch (warehouse-con
 DUCKDB_TYPE = "duckdb"
 POSTGRES_TYPE = "postgres"
 DATABRICKS_TYPE = "databricks"
-WAREHOUSE_TYPES = (DUCKDB_TYPE, POSTGRES_TYPE, DATABRICKS_TYPE)
-SERVER_WAREHOUSE_TYPES = (POSTGRES_TYPE, DATABRICKS_TYPE)
+BIGQUERY_TYPE = "bigquery"
+REDSHIFT_TYPE = "redshift"
+SNOWFLAKE_TYPE = "snowflake"
+WAREHOUSE_TYPES = (DUCKDB_TYPE, POSTGRES_TYPE, DATABRICKS_TYPE, BIGQUERY_TYPE, REDSHIFT_TYPE, SNOWFLAKE_TYPE)
+SERVER_WAREHOUSE_TYPES = (POSTGRES_TYPE, DATABRICKS_TYPE, BIGQUERY_TYPE, REDSHIFT_TYPE, SNOWFLAKE_TYPE)
 DB_HOST_ENV = "OFFTAKE_DB_HOST"  # server-warehouse connection contract (D1): required below
 DB_PORT_ENV = "OFFTAKE_DB_PORT"
 DB_NAME_ENV = "OFFTAKE_DB_NAME"
@@ -46,8 +49,16 @@ DB_PASSWORD_ENV = "OFFTAKE_DB_PASSWORD"
 DB_SSLMODE_ENV = "OFFTAKE_DB_SSLMODE"
 DB_TOKEN_ENV = "OFFTAKE_DB_TOKEN"  # databricks PAT auth (add-databricks-warehouse D1)
 DB_HTTP_PATH_ENV = "OFFTAKE_DB_HTTP_PATH"
+DB_PROJECT_ENV = "OFFTAKE_DB_PROJECT"  # bigquery GCP project (multi-warehouse D1)
+DB_DATASET_ENV = "OFFTAKE_DB_DATASET"
+DB_KEYFILE_ENV = "OFFTAKE_DB_KEYFILE"  # service-account JSON path inside the container (D6)
+DB_ACCOUNT_ENV = "OFFTAKE_DB_ACCOUNT"  # snowflake account (multi-warehouse D1)
+DB_WAREHOUSE_ENV = "OFFTAKE_DB_WAREHOUSE"
+DB_ROLE_ENV = "OFFTAKE_DB_ROLE"  # snowflake role (optional)
 REQUIRED_DB_ENV = (DB_HOST_ENV, DB_NAME_ENV, DB_USER_ENV, DB_PASSWORD_ENV)
 REQUIRED_DATABRICKS_ENV = (DB_HOST_ENV, DB_NAME_ENV, DB_TOKEN_ENV, DB_HTTP_PATH_ENV)
+REQUIRED_BIGQUERY_ENV = (DB_PROJECT_ENV, DB_DATASET_ENV, DB_KEYFILE_ENV)
+REQUIRED_SNOWFLAKE_ENV = (DB_ACCOUNT_ENV, DB_WAREHOUSE_ENV, DB_NAME_ENV, DB_USER_ENV, DB_PASSWORD_ENV)
 DEFAULT_DB_PORT = "5432"
 DEFAULT_DB_SSLMODE = "prefer"
 
@@ -124,11 +135,80 @@ def databricks_output() -> dict:
     }
 
 
+def bigquery_output() -> dict:
+    """The connection-only BigQuery output: service-account method fixed (D3).
+
+    ``OFFTAKE_DB_PROJECT``/``DATASET``/``KEYFILE`` are required — the error
+    names every missing one at once. ``method`` is fixed to
+    ``service-account``, so one required set per type stays exact.
+    """
+    missing = [name for name in REQUIRED_BIGQUERY_ENV if not os.environ.get(name, "").strip()]
+    if missing:
+        raise ProfileError(f"bigquery warehouse requires {', '.join(missing)} to be set")
+    return {
+        "type": BIGQUERY_TYPE,
+        "method": "service-account",
+        "project": os.environ[DB_PROJECT_ENV],
+        "dataset": os.environ[DB_DATASET_ENV],
+        "keyfile": os.environ[DB_KEYFILE_ENV],
+    }
+
+
+def redshift_output() -> dict:
+    """The connection-only Redshift output: the shared server contract (D1).
+
+    Same required set and defaults as Postgres — ``HOST``/``NAME``/``USER``/
+    ``PASSWORD`` required (the error names every missing one), ``PORT``/
+    ``SSLMODE`` default.
+    """
+    missing = [name for name in REQUIRED_DB_ENV if not os.environ.get(name, "").strip()]
+    if missing:
+        raise ProfileError(f"redshift warehouse requires {', '.join(missing)} to be set")
+    return {
+        "type": REDSHIFT_TYPE,
+        "host": os.environ[DB_HOST_ENV],
+        "port": os.environ.get(DB_PORT_ENV, DEFAULT_DB_PORT),
+        "dbname": os.environ[DB_NAME_ENV],
+        "user": os.environ[DB_USER_ENV],
+        "password": os.environ[DB_PASSWORD_ENV],
+        "sslmode": os.environ.get(DB_SSLMODE_ENV, DEFAULT_DB_SSLMODE),
+    }
+
+
+def snowflake_output() -> dict:
+    """The connection-only Snowflake output: no ``path``, no schema (D1/D3).
+
+    ``OFFTAKE_DB_ACCOUNT``/``WAREHOUSE``/``NAME``/``USER``/``PASSWORD`` are
+    required — the error names every missing one; ``ROLE`` renders only when
+    set, and ``NAME`` maps to the profile's ``database``.
+    """
+    missing = [name for name in REQUIRED_SNOWFLAKE_ENV if not os.environ.get(name, "").strip()]
+    if missing:
+        raise ProfileError(f"snowflake warehouse requires {', '.join(missing)} to be set")
+    output = {
+        "type": SNOWFLAKE_TYPE,
+        "account": os.environ[DB_ACCOUNT_ENV],
+        "warehouse": os.environ[DB_WAREHOUSE_ENV],
+        "database": os.environ[DB_NAME_ENV],
+        "user": os.environ[DB_USER_ENV],
+        "password": os.environ[DB_PASSWORD_ENV],
+    }
+    role = os.environ.get(DB_ROLE_ENV, "").strip()
+    if role:
+        output["role"] = role
+    return output
+
+
 def server_output() -> dict:
-    """The active server warehouse's connection output (dispatch, D2)."""
-    if warehouse_type() == DATABRICKS_TYPE:
-        return databricks_output()
-    return postgres_output()
+    """The active server warehouse's connection output (type → builder, D2)."""
+    builders = {
+        POSTGRES_TYPE: postgres_output,
+        DATABRICKS_TYPE: databricks_output,
+        BIGQUERY_TYPE: bigquery_output,
+        REDSHIFT_TYPE: redshift_output,
+        SNOWFLAKE_TYPE: snowflake_output,
+    }
+    return builders[warehouse_type()]()
 
 
 def sanitize_identifier(user: str) -> str:

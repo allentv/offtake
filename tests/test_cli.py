@@ -75,6 +75,38 @@ def test_prepare_missing_dbt_is_config_error(monkeypatch):
     assert cli.main(["ci", "prepare", "--project", "p"]) == cli.EXIT_CONFIG
 
 
+@pytest.mark.parametrize(
+    ("kind", "required"),
+    [
+        ("bigquery", ["OFFTAKE_DB_PROJECT", "OFFTAKE_DB_DATASET", "OFFTAKE_DB_KEYFILE"]),
+        ("redshift", ["OFFTAKE_DB_HOST", "OFFTAKE_DB_NAME", "OFFTAKE_DB_USER", "OFFTAKE_DB_PASSWORD"]),
+        (
+            "snowflake",
+            [
+                "OFFTAKE_DB_ACCOUNT",
+                "OFFTAKE_DB_WAREHOUSE",
+                "OFFTAKE_DB_NAME",
+                "OFFTAKE_DB_USER",
+                "OFFTAKE_DB_PASSWORD",
+            ],
+        ),
+    ],
+)
+def test_incomplete_warehouse_config_is_exit_2_before_dbt(monkeypatch, capsys, kind, required):
+    """A dev-identified CLI run fails at render naming every missing variable."""
+    from offtake import profiles
+
+    monkeypatch.setenv(profiles.DEV_USER_ENV, "allen")
+    monkeypatch.setenv(profiles.WAREHOUSE_TYPE_ENV, kind)
+    for name in required:
+        monkeypatch.delenv(name, raising=False)
+    assert cli.main(["ci", "prepare", "--project", "p"]) == cli.EXIT_CONFIG
+    err = capsys.readouterr().err
+    assert err.startswith("offtake: ")
+    for name in required:
+        assert name in err
+
+
 def test_build_with_prod_manifest_uses_state(monkeypatch, tmp_path):
     (tmp_path / "manifest.json").write_text("{}")
     rec = _patch(monkeypatch)

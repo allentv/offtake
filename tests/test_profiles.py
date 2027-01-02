@@ -7,14 +7,20 @@ import pytest
 
 from offtake import profiles
 from offtake.profiles import (
+    DB_ACCOUNT_ENV,
+    DB_DATASET_ENV,
     DB_HOST_ENV,
     DB_HTTP_PATH_ENV,
+    DB_KEYFILE_ENV,
     DB_NAME_ENV,
     DB_PASSWORD_ENV,
     DB_PORT_ENV,
+    DB_PROJECT_ENV,
+    DB_ROLE_ENV,
     DB_SSLMODE_ENV,
     DB_TOKEN_ENV,
     DB_USER_ENV,
+    DB_WAREHOUSE_ENV,
     DEV_PATH_ENV,
     DEV_SCHEMA_ENV,
     DEV_USER_ENV,
@@ -45,6 +51,12 @@ def _clean_dev_env(monkeypatch):
         DB_SSLMODE_ENV,
         DB_TOKEN_ENV,
         DB_HTTP_PATH_ENV,
+        DB_PROJECT_ENV,
+        DB_DATASET_ENV,
+        DB_KEYFILE_ENV,
+        DB_ACCOUNT_ENV,
+        DB_WAREHOUSE_ENV,
+        DB_ROLE_ENV,
     )
     for var in wiped:
         monkeypatch.delenv(var, raising=False)
@@ -335,3 +347,131 @@ def test_databricks_missing_connection_var_names_it(monkeypatch, missing):
     monkeypatch.delenv(missing)
     with pytest.raises(ProfileError, match=missing):
         render_target("dev")
+
+
+# --- bigquery / redshift / snowflake (add-multi-warehouse-selection D1) ----
+
+
+_FULL_BIGQUERY = {
+    DB_PROJECT_ENV: "gcp-proj",
+    DB_DATASET_ENV: "analytics",
+    DB_KEYFILE_ENV: "/workspace/secrets/bigquery-key.json",
+}
+_FULL_SNOWFLAKE = {
+    DB_ACCOUNT_ENV: "xy12345.us-east-1",
+    DB_WAREHOUSE_ENV: "COMPUTE_WH",
+    DB_NAME_ENV: "analytics",
+    DB_USER_ENV: "bt",
+    DB_PASSWORD_ENV: "s3cret",
+}
+_FULL_SERVER = {
+    DB_HOST_ENV: "redshift.example.com",
+    DB_NAME_ENV: "analytics",
+    DB_USER_ENV: "bt",
+    DB_PASSWORD_ENV: "s3cret",
+}
+
+
+def _select(monkeypatch, kind: str, **overrides: str) -> None:
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, kind)
+    for name, value in overrides.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_bigquery_render_target_is_connection_only(monkeypatch):
+    _select(monkeypatch, "bigquery", **_FULL_BIGQUERY)
+    rendered = render_target("dev")
+    assert rendered == {
+        "type": "bigquery",
+        "method": "service-account",
+        "project": "gcp-proj",
+        "dataset": "analytics",
+        "keyfile": "/workspace/secrets/bigquery-key.json",
+    }
+    assert "path" not in rendered
+    assert "schema" not in rendered
+
+
+def test_redshift_render_target_is_connection_only_with_defaults(monkeypatch):
+    _select(monkeypatch, "redshift", **_FULL_SERVER)
+    rendered = render_target("dev")
+    assert rendered == {
+        "type": "redshift",
+        "host": "redshift.example.com",
+        "port": "5432",
+        "dbname": "analytics",
+        "user": "bt",
+        "password": "s3cret",
+        "sslmode": "prefer",
+    }
+    assert "path" not in rendered
+    assert "schema" not in rendered
+
+
+def test_redshift_reuses_the_shared_connection_overrides(monkeypatch):
+    _select(monkeypatch, "redshift", **_FULL_SERVER, **{DB_PORT_ENV: "6543", DB_SSLMODE_ENV: "verify-full"})
+    rendered = render_target("dev")
+    assert rendered["port"] == "6543"
+    assert rendered["sslmode"] == "verify-full"
+
+
+def test_snowflake_render_target_is_connection_only(monkeypatch):
+    _select(monkeypatch, "snowflake", **_FULL_SNOWFLAKE)
+    rendered = render_target("dev")
+    assert rendered == {
+        "type": "snowflake",
+        "account": "xy12345.us-east-1",
+        "warehouse": "COMPUTE_WH",
+        "database": "analytics",
+        "user": "bt",
+        "password": "s3cret",
+    }
+    assert "path" not in rendered
+    assert "schema" not in rendered
+
+
+def test_snowflake_role_renders_only_when_set(monkeypatch):
+    _select(monkeypatch, "snowflake", **_FULL_SNOWFLAKE, **{DB_ROLE_ENV: "ANALYST"})
+    assert render_target("dev")["role"] == "ANALYST"
+
+
+@pytest.mark.parametrize("kind", ["bigquery", "redshift", "snowflake"])
+def test_new_types_are_selectable_server_warehouses(monkeypatch, kind):
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, kind)
+    assert profiles.warehouse_type() == kind
+    assert profiles.is_server_warehouse() is True
+    assert profiles.warehouse_root() == ""
+    assert profiles.warehouse_root("/srv/wh/offtake.duckdb") == ""
+
+
+def test_unknown_type_error_names_every_accepted_value(monkeypatch):
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, "mongodb")
+    with pytest.raises(ProfileError) as exc:
+        profiles.warehouse_type()
+    for kind in profiles.WAREHOUSE_TYPES:
+        assert repr(kind) in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("kind", "required"),
+    [
+        ("bigquery", ["OFFTAKE_DB_PROJECT", "OFFTAKE_DB_DATASET", "OFFTAKE_DB_KEYFILE"]),
+        ("redshift", ["OFFTAKE_DB_HOST", "OFFTAKE_DB_NAME", "OFFTAKE_DB_USER", "OFFTAKE_DB_PASSWORD"]),
+        (
+            "snowflake",
+            [
+                "OFFTAKE_DB_ACCOUNT",
+                "OFFTAKE_DB_WAREHOUSE",
+                "OFFTAKE_DB_NAME",
+                "OFFTAKE_DB_USER",
+                "OFFTAKE_DB_PASSWORD",
+            ],
+        ),
+    ],
+)
+def test_incomplete_config_names_every_missing_variable_at_once(monkeypatch, kind, required):
+    """The single ProfileError carries the full ', '.join(missing) list (1.5)."""
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, kind)
+    with pytest.raises(ProfileError) as exc:
+        render_target("dev")
+    assert ", ".join(required) in str(exc.value)

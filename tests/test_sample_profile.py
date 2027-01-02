@@ -33,6 +33,12 @@ DB_VARS = (
     "OFFTAKE_DB_SSLMODE",
     "OFFTAKE_DB_TOKEN",
     "OFFTAKE_DB_HTTP_PATH",
+    "OFFTAKE_DB_PROJECT",
+    "OFFTAKE_DB_DATASET",
+    "OFFTAKE_DB_KEYFILE",
+    "OFFTAKE_DB_ACCOUNT",
+    "OFFTAKE_DB_WAREHOUSE",
+    "OFFTAKE_DB_ROLE",
 )
 CI_SCHEMA_ENV = "OFFTAKE_CI_SCHEMA"
 
@@ -50,7 +56,19 @@ _FULL_DATABRICKS = {
 }
 _POSTGRES_FIELDS = ("port", "dbname", "user", "password", "sslmode")
 _DATABRICKS_FIELDS = ("catalog", "token", "http_path")
-_INERT_FIELDS = ("host", "port", "dbname", "user", "password", "sslmode", *_DATABRICKS_FIELDS)
+_BIGQUERY_FIELDS = ("method", "project", "keyfile")  # dataset rides `schema` (dbt1005)
+_SNOWFLAKE_FIELDS = ("account", "warehouse", "role")  # database rides `dbname` (dbt1005)
+_INERT_FIELDS = (
+    "host",
+    "port",
+    "dbname",
+    "user",
+    "password",
+    "sslmode",
+    *_DATABRICKS_FIELDS,
+    *_BIGQUERY_FIELDS,
+    *_SNOWFLAKE_FIELDS,
+)
 
 
 class MissingEnvVar(Exception):
@@ -261,3 +279,118 @@ def test_stray_dev_path_never_leaks_into_databricks(monkeypatch):
     monkeypatch.setenv(DEV_PATH_ENV, "/srv/wh/dev/allen.duckdb")
     for name in ("dev", "prod"):
         assert render_profile()["offtake_sample"]["outputs"][name]["path"] == ""
+
+
+# --- redshift / bigquery / snowflake (add-multi-warehouse-selection D1/D7) -
+
+
+_FULL_REDSHIFT = _FULL_POSTGRES  # redshift reuses the shared connection vars
+_FULL_BIGQUERY = {
+    "OFFTAKE_DB_PROJECT": "gcp-proj",
+    "OFFTAKE_DB_DATASET": "analytics",
+    "OFFTAKE_DB_KEYFILE": "/workspace/secrets/bigquery-key.json",
+}
+_FULL_SNOWFLAKE = {
+    "OFFTAKE_DB_ACCOUNT": "xy12345.us-east-1",
+    "OFFTAKE_DB_WAREHOUSE": "COMPUTE_WH",
+    "OFFTAKE_DB_NAME": "analytics",
+    "OFFTAKE_DB_USER": "bt",
+    "OFFTAKE_DB_PASSWORD": "s3cret",
+}
+
+
+def _select(monkeypatch, kind: str, **overrides: str) -> None:
+    monkeypatch.setenv(WAREHOUSE_TYPE_ENV, kind)
+    for name, value in overrides.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_redshift_selected_renders_connection_for_dev_and_prod(monkeypatch):
+    _select(monkeypatch, "redshift", **_FULL_REDSHIFT)
+    outputs = render_profile()["offtake_sample"]["outputs"]
+    for out in (outputs["dev"], outputs["prod"]):
+        assert out["type"] == "redshift"
+        assert out["host"] == "db.internal"
+        assert out["port"] == "5432"
+        assert out["dbname"] == "analytics"
+        assert out["user"] == "bt"
+        assert out["password"] == "s3cret"
+        assert out["sslmode"] == "prefer"
+        assert out["path"] == ""  # server warehouse: no backing file
+        assert all(
+            out[k] == ""
+            for k in (*_DATABRICKS_FIELDS, *_BIGQUERY_FIELDS, *_SNOWFLAKE_FIELDS)
+        )
+
+
+def test_bigquery_selected_renders_connection_for_dev_and_prod(monkeypatch):
+    _select(monkeypatch, "bigquery", **_FULL_BIGQUERY)
+    outputs = render_profile()["offtake_sample"]["outputs"]
+    for out in (outputs["dev"], outputs["prod"]):
+        assert out["type"] == "bigquery"
+        assert out["method"] == "service-account"
+        assert out["project"] == "gcp-proj"
+        assert out["keyfile"] == "/workspace/secrets/bigquery-key.json"
+        # dbt normalizes `dataset` into `schema` (dbt1005 if both) — the
+        # template renders the dataset selector as `schema`, never as a key
+        assert out["schema"] == "analytics"
+        assert "dataset" not in out
+        assert out["path"] == ""  # server warehouse: no backing file
+        assert all(
+            out[k] == ""
+            for k in ("host", *_POSTGRES_FIELDS, *_DATABRICKS_FIELDS, *_SNOWFLAKE_FIELDS)
+        )
+
+
+def test_snowflake_selected_renders_connection_for_dev_and_prod(monkeypatch):
+    _select(monkeypatch, "snowflake", **_FULL_SNOWFLAKE)
+    outputs = render_profile()["offtake_sample"]["outputs"]
+    for out in (outputs["dev"], outputs["prod"]):
+        assert out["type"] == "snowflake"
+        assert out["account"] == "xy12345.us-east-1"
+        assert out["warehouse"] == "COMPUTE_WH"
+        # dbt normalizes `dbname` into `database` for snowflake (dbt1005 if
+        # a separate `database` key existed) — the selector rides dbname
+        assert out["dbname"] == "analytics"
+        assert "database" not in out
+        assert out["user"] == "bt"
+        assert out["password"] == "s3cret"
+        assert out["role"] == ""  # optional: inert when unset
+        assert out["path"] == ""  # server warehouse: no backing file
+        # user/password are shared with snowflake (live above); the rest inert
+        assert all(
+            out[k] == ""
+            for k in ("host", "port", "sslmode", *_DATABRICKS_FIELDS, *_BIGQUERY_FIELDS)
+        )
+
+
+def test_snowflake_role_renders_only_when_set(monkeypatch):
+    _select(monkeypatch, "snowflake", **_FULL_SNOWFLAKE, **{"OFFTAKE_DB_ROLE": "ANALYST"})
+    assert render_profile()["offtake_sample"]["outputs"]["dev"]["role"] == "ANALYST"
+    # and the role never leaks onto another type's output
+    _select(monkeypatch, "postgres", **_FULL_POSTGRES)
+    assert render_profile()["offtake_sample"]["outputs"]["dev"]["role"] == ""
+
+
+@pytest.mark.parametrize("missing", list(_FULL_BIGQUERY))
+def test_bigquery_missing_required_variable_names_it(monkeypatch, missing):
+    _select(monkeypatch, "bigquery", **_FULL_BIGQUERY)
+    monkeypatch.delenv(missing)
+    with pytest.raises(MissingEnvVar, match=missing):
+        render_profile()
+
+
+@pytest.mark.parametrize("missing", list(_FULL_POSTGRES))
+def test_redshift_missing_required_variable_names_it(monkeypatch, missing):
+    _select(monkeypatch, "redshift", **_FULL_REDSHIFT)
+    monkeypatch.delenv(missing)
+    with pytest.raises(MissingEnvVar, match=missing):
+        render_profile()
+
+
+@pytest.mark.parametrize("missing", list(_FULL_SNOWFLAKE))
+def test_snowflake_missing_required_variable_names_it(monkeypatch, missing):
+    _select(monkeypatch, "snowflake", **_FULL_SNOWFLAKE)
+    monkeypatch.delenv(missing)
+    with pytest.raises(MissingEnvVar, match=missing):
+        render_profile()
