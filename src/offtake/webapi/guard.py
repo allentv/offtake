@@ -71,9 +71,18 @@ async def guard(request: Request) -> None:
             store = state.get("credential_store") if state is not None else None
             identity = _authenticate_bearer(auth_header, request.method, path, store)
             machine = True
-        if needs_session and identity is None:
+        # add-probe-readiness-access: a kubelet HTTP probe cannot
+        # authenticate (its httpHeaders carry only literal strings), so an
+        # unauthenticated GET /api/health/ready is admitted with no
+        # identity — the handler then serves the probe's status-code
+        # contract (200/503, overall status only). Only that exact shape
+        # skips the checks: every credential branch above has already run
+        # (a present-but-failing one raised before reaching here), and any
+        # resolved identity still demands its permission as before.
+        probe_open = path == "/api/health/ready" and request.method == "GET"
+        if needs_session and identity is None and not probe_open:
             raise ApiError(401, "unauthorized", "authentication required")
-        if needs_session and not machine:
+        if needs_session and not machine and identity is not None:
             # needs_session excludes exactly the EXEMPT routes, so the
             # declared permission here is a real one or None (→ admin).
             # The machine path authorized above skips this: its delta scopes

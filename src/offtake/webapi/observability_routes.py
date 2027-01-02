@@ -20,6 +20,12 @@ module pattern as ``develop_routes.py``): the 500-line budget keeps the
 housekeeping models out of the shared file. The probes are module-level
 functions so tests can monkeypatch them where they are called (repo
 convention).
+
+``GET /api/health/ready`` also serves the orchestrator probe
+(add-probe-readiness-access): the guard admits an unauthenticated request
+of exactly that shape, and the handler then returns the probe status code
+with the overall status only — the per-dependency checks stay behind an
+identity the guard resolved.
 """
 
 from __future__ import annotations
@@ -29,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -37,6 +43,7 @@ from .. import approvals, artifacts, audit, develop, metrics
 from ..orchestrators import airflow_api
 from .models import ERROR_RESPONSES
 from .payloads import to_response
+from .seams import principal
 
 __all__ = ["router"]
 
@@ -122,7 +129,10 @@ class ReadinessChecks(BaseModel):
 
 class ReadinessStatus(BaseModel):
     status: Literal["ok", "degraded", "unavailable"]
-    checks: ReadinessChecks
+    # Optional because the body is tiered (add-probe-readiness-access): an
+    # authenticated caller gets every check; an unauthenticated probe gets
+    # the overall status alone, so the schema must not require checks.
+    checks: ReadinessChecks | None = None
 
 
 # --- routes --------------------------------------------------------------------
@@ -139,7 +149,7 @@ class ReadinessStatus(BaseModel):
         },
     },
 )
-def readiness() -> Response:
+def readiness(request: Request) -> Response:
     status, checks = _evaluate()
     # D5: cache the verdict for /api/metrics — 1 passed, 0 failed, per dependency.
     for key, result in checks.items():
@@ -149,6 +159,12 @@ def readiness() -> Response:
             dependency=key,
         )
     code = 503 if status == "unavailable" else 200
+    if principal(request) is None:
+        # add-probe-readiness-access: the guard admitted an unauthenticated
+        # probe — status code plus overall status only. Per-dependency
+        # detail (check error strings can carry internal endpoints) stays
+        # reserved for a caller whose identity the guard resolved.
+        return to_response(code, {"status": status})
     return to_response(code, {"status": status, "checks": checks})
 
 

@@ -9,7 +9,10 @@ Spec scenario -> test map (specs/control-plane-observability/spec.md):
   Artifact store unreachable                  -> test_artifact_store_down_is_503_unavailable_naming_the_store
   Audit store unreachable                     -> test_audit_store_down_is_503_unavailable_naming_the_audit_store
   Airflow unreachable                         -> test_airflow_down_is_200_degraded_naming_airflow
-  Unauthenticated readiness probe rejected    -> TestRealGuard.test_unauthenticated_readiness_is_rejected_with_no_dependency_detail
+  Unauthenticated readiness probe answered    -> TestRealGuard.test_unauthenticated_readiness_is_200_with_status_only_body
+                                               + TestRealGuard.test_unauthenticated_readiness_is_503_when_a_hard_dependency_fails
+                                               + TestRealGuard.test_unauthenticated_readiness_is_200_degraded_when_only_airflow_fails
+  Authenticated readiness keeps full detail   -> TestRealGuard.test_authenticated_readiness_keeps_the_full_dependency_body
   Unauthenticated metrics scrape rejected     -> TestRealGuard.test_unauthenticated_metrics_is_rejected_without_metric_text
   Authenticated scrape returns exposition     -> test_scrape_serves_prometheus_exposition_for_every_family
   Readiness results exposed as metrics        -> test_readiness_evaluation_lands_in_the_metrics_output
@@ -28,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from starlette.testclient import TestClient
 
-from offtake import approvals, artifacts, audit, credentials, documents, metrics
+from offtake import approvals, artifacts, audit, auth, credentials, documents, metrics
 from offtake.orchestrators import airflow_api
 from offtake.webapi import auth as webapi_auth
 from offtake.webapi import observability_routes
@@ -177,22 +180,63 @@ class TestRealGuard:
     def _authenticated_by_default(self, monkeypatch, tmp_path, _hermetic_artifacts_root) -> None:
         monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))  # store-backed auth state
 
-    def test_unauthenticated_readiness_is_rejected_with_no_dependency_detail(
-        self, monkeypatch, client
+    def test_unauthenticated_readiness_is_200_with_status_only_body(
+        self, monkeypatch, tmp_path, client
     ) -> None:
-        for name in PROBES:
-            monkeypatch.setattr(observability_routes, name, _raising(AssertionError("probed")))
+        # add-probe-readiness-access: the kubelet contract — no credentials,
+        # healthy dependencies (existing tmp root + hermetic audit store,
+        # Airflow stubbed healthy: no network) -> 200 with the overall
+        # status only, never per-dependency detail.
+        monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path))
+        monkeypatch.setattr(observability_routes, "_probe_airflow", lambda: None)
         response = client.get("/api/health/ready")
 
-        assert response.status_code == 401
-        payload = response.json()
-        assert set(payload) == {"error"}
-        assert payload["error"]["code"] == "unauthorized"
-        # No dependency or operational detail anywhere in the body...
-        for leaked in ("checks", "artifact_store", "audit_store", "airflow", "unavailable"):
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+        for leaked in ("checks", "artifact_store", "audit_store", "airflow"):
             assert leaked not in response.text
-        # ...and no evaluation happened to fill the registry either.
-        assert metrics.get("offtake_dependency_check", dependency="artifact_store") is None
+
+    def test_unauthenticated_readiness_is_503_when_a_hard_dependency_fails(
+        self, monkeypatch, tmp_path, client
+    ) -> None:
+        # The configured store root does not exist: a hard dependency
+        # failure still answers the probe with 503, still status-only.
+        monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "missing"))
+        monkeypatch.setattr(observability_routes, "_probe_airflow", lambda: None)
+        response = client.get("/api/health/ready")
+
+        assert response.status_code == 503
+        assert response.json() == {"status": "unavailable"}
+        assert "checks" not in response.text
+
+    def test_unauthenticated_readiness_is_200_degraded_when_only_airflow_fails(
+        self, monkeypatch, tmp_path, client
+    ) -> None:
+        monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path))
+        monkeypatch.setattr(
+            observability_routes,
+            "_probe_airflow",
+            _raising(urllib.error.URLError("connection refused")),
+        )
+        response = client.get("/api/health/ready")
+
+        assert response.status_code == 200
+        assert response.json() == {"status": "degraded"}
+        assert "checks" not in response.text
+
+    def test_authenticated_readiness_keeps_the_full_dependency_body(
+        self, monkeypatch, tmp_path, client
+    ) -> None:
+        monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path))
+        monkeypatch.setattr(observability_routes, "_probe_airflow", lambda: None)
+        cookie = f"{auth.COOKIE_NAME}={auth.create_session('test', 'password')}"  # bootstrap admin
+        response = client.get("/api/health/ready", headers={"Cookie": cookie})
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "ok"
+        assert set(payload) == {"status", "checks"}
+        assert set(payload["checks"]) == {"artifact_store", "audit_store", "airflow"}
 
     def test_unauthenticated_metrics_is_rejected_without_metric_text(self, client) -> None:
         response = client.get("/api/metrics")
