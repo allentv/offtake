@@ -123,9 +123,19 @@ runtime and the exporter are genuinely new.
 
 *What it costs:*
 - **Image size/wheels**: ~4.6 MB of additional downloaded wheels, dominated
-  by `protobuf` (3.8 MB wheel; sizes measured from PyPI this session);
-  installed footprint is larger and is measured in the Dockerfile.app
-  before/after task.
+  by `protobuf` (3.8 MB wheel; sizes measured from PyPI this session).
+  **Installed-in-image delta measured (task 3.2)**: `docker build -f
+  Dockerfile.app` goes from 532,310,110 B (before the pin) to
+  533,640,355 B (after) — **+1,330,245 B ≈ 1.3 MB** — and the base image
+  itself from 532,303,582 B to 533,633,828 B (+1,330,246 B), the same
+  layer. The installed delta is smaller than the download figure because
+  the Airflow base already ships `requests` and `protobuf`; only the
+  OpenTelemetry wheels are new to the image. Method: the base cannot
+  rebuild on this checkout for a pre-existing, unrelated reason (its
+  Python is 3.12 while `requires-python = ">=3.15"`), so the "after"
+  image was built by the unmodified `Dockerfile.app` against
+  `offtake-airflow:pinned-probe` — the exact base plus only the two
+  pinned packages — which is precisely the layer the pin contributes.
 - **Export configuration**: standard `OTEL_*` variables only (endpoint,
   protocol, headers, resource attributes), documented in
   `docs/opentelemetry.md` and the install env-var table.
