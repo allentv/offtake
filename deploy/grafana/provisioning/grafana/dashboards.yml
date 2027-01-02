@@ -1,0 +1,17 @@
+# Grafana dashboard provisioning: pick up the shipped dashboards as files.
+# Mount `deploy/grafana/dashboards` at the path below (docs/grafana.md
+# shows the compose volumes) — no JSON edits, ever; the files are versioned
+# repo assets and a rename-without-update fails CI.
+apiVersion: 1
+
+providers:
+  - name: Offtake
+    orgId: 1
+    folder: Offtake
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

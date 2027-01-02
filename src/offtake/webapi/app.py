@@ -22,7 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .. import artifacts, metrics
+from .. import artifacts, metrics, telemetry
 from ..jobspec import JobSpecError
 from . import (
     admin_routes,
@@ -214,6 +214,12 @@ def create_app() -> FastAPI:
         # api-docs spec: interactive page, served locally (no CDN) under
         # /api/ because the proxy reserves /docs/ for the dbt docs site.
         return Response(content=DOCS_PAGE, media_type="text/html; charset=utf-8")
+
+    # add-grafana-opentelemetry-integration task 4.5: telemetry setup runs
+    # once per app creation — added after the other middleware, so the span
+    # sees the final response status. Disabled (no OTEL_EXPORTER_OTLP_ENDPOINT)
+    # it adds nothing at all.
+    telemetry.setup(app)
 
     return app
 

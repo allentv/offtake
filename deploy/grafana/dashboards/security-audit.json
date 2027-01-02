@@ -1,0 +1,84 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "offtake-prometheus" },
+      "description": "Audit events dropped because the audit store write failed, per 5 minutes. Alert-worthy (`audit_write_failures` signal) — an append-only trail with gaps is an incident, not a blip.",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "options": {
+        "legend": { "calcs": [], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "offtake-prometheus" },
+          "editorMode": "code",
+          "expr": "increase(offtake_audit_write_failures_total[5m])",
+          "legendFormat": "dropped events",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Audit write failures (alert-worthy)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "offtake-prometheus" },
+      "description": "Login and device requests rejected with a 429 throttled envelope, per 5 minutes. Informational volume signal — never alert-marked.",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "id": 2,
+      "options": {
+        "legend": { "calcs": [], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "offtake-prometheus" },
+          "editorMode": "code",
+          "expr": "increase(offtake_login_throttle_trips_total[5m])",
+          "legendFormat": "throttled",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Login throttle trips",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["offtake"],
+  "templating": { "list": [] },
+  "time": { "from": "now-6h", "to": "now" },
+  "timezone": "browser",
+  "title": "Offtake · Audit & security",
+  "uid": "offtake-security-audit",
+  "version": 1,
+  "weekStart": ""
+}

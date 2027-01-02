@@ -18,6 +18,11 @@ dependencies = [
     "uvicorn>=0.58.0",
     "pydantic>=2.14.4",
     "fastmcp>=4.2.12",
+    # add-grafana-opentelemetry-integration task 3.1: OTLP trace export —
+    # flagged amendment to the closed list (AGENTS.md Conventions), pinned
+    # exact (design D3) to match the already-locked opentelemetry-api.
+    "opentelemetry-sdk==1.46.2",
+    "opentelemetry-exporter-otlp-proto-http==1.46.2",
 ]
 
 [project.scripts]

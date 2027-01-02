@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
+from offtake import telemetry
 from offtake.jobspec import SPEC_VERSION, Job, JobSpec, JobSpecError, parse_job_spec
 
 _LOG = logging.getLogger(__name__)
@@ -65,11 +66,15 @@ def _open(path: str, method: str, body: dict | None = None, headers: dict | None
     """
     base = os.environ.get(AIRFLOW_BASE_URL_ENV, AIRFLOW_BASE_URL_DEFAULT).rstrip("/")
     data = json.dumps(body).encode() if body is not None else None
+    request_headers = {"Content-Type": "application/json", **(headers or {})}
+    # add-grafana-opentelemetry-integration task 4.3: continue the active
+    # trace outbound — writes nothing when no span is active (telemetry off).
+    telemetry.inject(request_headers)
     request = urllib.request.Request(
         f"{base}/api/v1{path}",
         data=data,
         method=method,
-        headers={"Content-Type": "application/json", **(headers or {})},
+        headers=request_headers,
     )
     credentials = (
         f"{os.environ.get(API_USER_ENV, API_USER_DEFAULT)}:"

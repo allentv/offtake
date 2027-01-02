@@ -1,0 +1,15 @@
+# Grafana datasource provisioning: one Prometheus datasource for Offtake.
+# The fixed uid is part of the shipped dashboards' contract — renaming it
+# breaks every panel (docs/grafana.md).
+apiVersion: 1
+
+datasources:
+  - name: Offtake control plane
+    type: prometheus
+    uid: offtake-prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: false
+    editable: false
+    jsonData:
+      httpMethod: POST

@@ -117,9 +117,13 @@ openspec/                specs (current behavior) and changes (planned work)
   (`cryptography`) — OIDC ID-token signature verification (`add-login`
   D4) and device keypairs/request signing (`add-dev-proxy`, D2) —
   jsonschema (audit-event validation at emission, `add-audit-log` 1.1),
-  and fastapi, uvicorn, pydantic, fastmcp — the control-plane HTTP
+  fastapi, uvicorn, pydantic, fastmcp — the control-plane HTTP
   stack and MCP server (`adopt-fastapi-stack`, which also pins their
-  versions in `pyproject.toml`).
+  versions in `pyproject.toml`) — and opentelemetry-sdk with
+  opentelemetry-exporter-otlp-proto-http — OTLP trace export from the
+  control plane (`add-grafana-opentelemetry-integration` D3, which pins
+  their versions in `pyproject.toml` and records the new transitives
+  `protobuf` and `requests`).
 - Frontend (`web/`): follow
   [.agents/skills/react-conventions/SKILL.md](.agents/skills/react-conventions/SKILL.md)
   for React/TypeScript work. The repo also vendors UI skills under

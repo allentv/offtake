@@ -1,0 +1,84 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "offtake-prometheus" },
+      "description": "Apply runs currently parked at pending-approval. Informational count — the alert-worthy signal is the age gauge below, not this count.",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "options": {
+        "legend": { "calcs": [], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "offtake-prometheus" },
+          "editorMode": "code",
+          "expr": "offtake_approvals_pending",
+          "legendFormat": "pending approvals",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Pending approvals",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "offtake-prometheus" },
+      "description": "Age in seconds of the oldest pending approval. Alert-worthy (`approval_age` signal); the 3600s threshold shown is an example — the operative threshold is OFFTAKE_ALERT_APPROVAL_AGE_SECONDS (docs/alerting.md).",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 3600 }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "id": 2,
+      "options": {
+        "legend": { "calcs": [], "displayMode": "table", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "desc" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "offtake-prometheus" },
+          "editorMode": "code",
+          "expr": "offtake_approvals_oldest_pending_seconds",
+          "legendFormat": "oldest pending",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Oldest pending approval age (alert-worthy)",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["offtake"],
+  "templating": { "list": [] },
+  "time": { "from": "now-6h", "to": "now" },
+  "timezone": "browser",
+  "title": "Offtake · Approvals",
+  "uid": "offtake-approvals",
+  "version": 1,
+  "weekStart": ""
+}

@@ -294,6 +294,11 @@ services:
       OFFTAKE_ALERT_SUSTAINED_EVALS: ${OFFTAKE_ALERT_SUSTAINED_EVALS:-3}
       OFFTAKE_ALERT_BURST_COUNT: ${OFFTAKE_ALERT_BURST_COUNT:-5}
       OFFTAKE_ALERT_APPROVAL_AGE_SECONDS: ${OFFTAKE_ALERT_APPROVAL_AGE_SECONDS:-3600}
+      # OpenTelemetry trace export (add-grafana-opentelemetry-integration):
+      # unset = telemetry off, zero export path (docs/opentelemetry.md).
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
     volumes:
       # Not :ro (add-ci-event-ingress D6): merged-close cleanup runs dbt in
       # the project dir, which writes logs/ and target/.

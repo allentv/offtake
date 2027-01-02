@@ -1,0 +1,26 @@
+# Prometheus scrape configuration for Offtake's metrics endpoint.
+#
+# Complete and copyable: point Prometheus at this file (or merge
+# `scrape_configs` into yours). Auth is the admin machine-identity scrape
+# model from docs/observability.md#authenticating-a-scrape — issue the token
+# once and drop it in the credentials file; the token file path, job name,
+# and interval are the compatibility contract documented in
+# docs/grafana.md.
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+
+scrape_configs:
+  - job_name: offtake-control-plane
+    metrics_path: /api/metrics
+    scheme: http
+    authorization:
+      type: Bearer
+      # An otk_* token from `offtake credentials issue` whose subject holds
+      # the admin role and a read scope (artifacts:read or agent:read).
+      # Never commit the token itself — mount this file next to Prometheus.
+      credentials_file: /etc/prometheus/offtake_scrape_token
+    static_configs:
+      - targets: ["ui-api:8081"]
+        labels:
+          stack: compose

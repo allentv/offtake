@@ -128,6 +128,12 @@ pipelines/reference-ci.sh
 | `OFFTAKE_ALERT_SUSTAINED_EVALS` | `3` | consecutive failing evaluations before a control-plane gauge signal (readiness, approval age) fires |
 | `OFFTAKE_ALERT_BURST_COUNT` | `5` | counter events within one interval that fire a control-plane alert immediately, bypassing the window |
 | `OFFTAKE_ALERT_APPROVAL_AGE_SECONDS` | `3600` | age the oldest pending approval may reach before the approval-age signal starts failing |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | enables OTLP trace export to this collector endpoint ([opentelemetry.md](opentelemetry.md)) |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | standard sampler selection ([opentelemetry.md](opentelemetry.md#defaults-this-repo-ships)) |
+| `OTEL_TRACES_SAMPLER_ARG` | — | sampler argument, e.g. the ratio for `traceidratio` |
+| `OTEL_BSP_SCHEDULE_DELAY` | `5000` | trace export interval in milliseconds |
+| `OTEL_BSP_MAX_QUEUE_SIZE` | `2048` | bounded span queue; overflow is dropped, never blocking |
+| `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | `512` | spans per export batch (must not exceed the queue) |
 | `OFFTAKE_AIRFLOW_API_PASSWORD` | `offtake` | password of the fixed `offtake` Airflow REST API user (created at container start) — **server-side only**: the ui-api → Airflow proxy credential; never a client credential |
 | `OFFTAKE_CREDENTIALS_FILE` | `<root>/control-plane/credentials.json` | machine-credential store — derived from the store root (path or `s3://` prefix); set the variable to an explicit path or `s3://` URI to override |
 | `OFFTAKE_AUTH_USERS` | — (compose defaults to the `offtake`/`offtake` dev verifier) | verifier lines for local password accounts, `user:pbkdf2_sha256$…` — never plaintext ([authentication.md](authentication.md)) |
