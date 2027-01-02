@@ -45,12 +45,12 @@ class FakeClock:
         self.now += seconds
 
 
-@pytest.fixture()
+@pytest.fixture
 def clock() -> FakeClock:
     return FakeClock()
 
 
-@pytest.fixture()
+@pytest.fixture
 def store(tmp_path, clock) -> CredentialStore:
     return CredentialStore(tmp_path / "credentials.json", clock=clock)
 
@@ -237,8 +237,10 @@ def test_credentials_survive_process_replacement(
     reader = CredentialStore(location, clock=clock)
     assert reader.list() == [created]
     validated = reader.validate(token)
-    assert validated is not None and validated["id"] == created["id"]
-    assert validated["subject"] == "ci-bot" and validated["scopes"] == ["ci:run"]
+    assert validated is not None
+    assert validated["id"] == created["id"]
+    assert validated["subject"] == "ci-bot"
+    assert validated["scopes"] == ["ci:run"]
 
 
 # --- 5.1: legacy copy-up (D5) -----------------------------------------------
@@ -278,7 +280,8 @@ def test_import_legacy_copies_preexisting_local_data_into_an_empty_store(
     stored = json.loads((tmp_path / "state" / "control-plane" / "credentials.json").read_text())
     assert stored == {"abc1234": LEGACY_ENTRY}
     (entry,) = CredentialStore(store_location()).list()
-    assert entry["id"] == "abc1234" and entry["scopes"] == ["ci:run"]
+    assert entry["id"] == "abc1234"
+    assert entry["scopes"] == ["ci:run"]
     assert "token_hash" not in entry  # still metadata-only after the copy
 
 

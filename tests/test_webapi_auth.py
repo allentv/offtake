@@ -76,7 +76,7 @@ def session_records() -> list[str]:
     return documents.list_keys(artifacts.artifacts_root(), auth.SESSIONS_KEY)
 
 
-@pytest.fixture()
+@pytest.fixture
 def password_account(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(auth.AUTH_USERS_ENV, verifier())
 
@@ -186,7 +186,7 @@ def test_malformed_verifier_lines_are_rejected(monkeypatch: pytest.MonkeyPatch) 
     )
     accounts = auth.load_accounts()
     assert set(accounts) == {"bob"}  # malformed lines skipped, valid kept
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="expected <user>"):
         auth.parse_verifier_line("no-colon-line")
 
 

@@ -130,7 +130,9 @@ class TestIdentitySegmentContract:
         except ProfileError:
             return  # refusing an unusable identity is the safe outcome
         assert re.fullmatch(r"[A-Za-z0-9_]+", ident), ident
-        assert "/" not in ident and "\\" not in ident and "." not in ident
+        assert "/" not in ident
+        assert "\\" not in ident
+        assert "." not in ident
 
     @CONTRACT
     @given(user=st.text(max_size=30), default=st.sampled_from(["prod", "dev", "qa"]))
@@ -141,7 +143,8 @@ class TestIdentitySegmentContract:
         except ProfileError:
             return
         assert re.fullmatch(r"[A-Za-z0-9_-]+", key), key
-        assert "/" not in key and ".." not in key
+        assert "/" not in key
+        assert ".." not in key
         if user.strip() and re.search(r"[A-Za-z0-9]", user):
             assert key.startswith("dev-") or key == default
 

@@ -80,7 +80,7 @@ class _CleanupStub:
         return subprocess.CompletedProcess(command, self.exit_code, b"", b"cleanup stderr")
 
 
-@pytest.fixture()
+@pytest.fixture
 def store(tmp_path):
     return tmp_path
 
@@ -94,7 +94,7 @@ def _events_env(monkeypatch, store):
     events.set_audit_sink(None)
 
 
-@pytest.fixture()
+@pytest.fixture
 def cleanup(monkeypatch):
     stub = _CleanupStub()
     monkeypatch.setattr(events, "subprocess", SimpleNamespace(run=stub))
@@ -251,7 +251,8 @@ def test_cleanup_failure_is_surfaced_and_keeps_the_id_retryable(store, cleanup, 
     status, payload = _post(body, headers, store)
     _assert_rejected((status, payload), 500, "action_failed", store)
     message = payload["error"]["message"]
-    assert "PR 42" in message and f"exit code {exit_code}" in message, message
+    assert "PR 42" in message, message
+    assert f"exit code {exit_code}" in message, message
     assert len(cleanup.calls) == 1
 
 
@@ -366,7 +367,8 @@ def test_end_to_end_merged_close_then_replay(store, cleanup) -> None:
     assert status == 200, payload
     assert payload["action"]["exit_code"] == 0
     record = artifacts.read_event(store, PROJECT, "evt-e2e")
-    assert record is not None and record["envelope"] == envelope
+    assert record is not None
+    assert record["envelope"] == envelope
     assert record["action"] == {"kind": "schema_cleanup", "exit_code": 0}
     assert len(received) == 1
 

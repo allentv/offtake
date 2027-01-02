@@ -31,7 +31,7 @@ jobs:
 """
 
 
-@pytest.fixture()
+@pytest.fixture
 def exempt_jobs_file(tmp_path: Path) -> Path:
     path = tmp_path / "offtake.jobs.yml"
     path.write_text(EXEMPT_JOBS)
@@ -242,7 +242,8 @@ def test_deciding_an_already_decided_request_is_409(
     assert status == 409
     assert payload["error"]["code"] == "already_decided"
     record = approvals.read("ship__r1", root=tmp_path)
-    assert record is not None and record["status"] == "approved"  # unchanged
+    assert record is not None
+    assert record["status"] == "approved"
 
 
 def test_non_admin_decision_is_403_forbidden(
@@ -262,7 +263,8 @@ def test_non_admin_decision_is_403_forbidden(
     assert status == 403
     assert payload["error"]["code"] == "forbidden"
     record = approvals.read("ship__r1", root=tmp_path)
-    assert record is not None and record["status"] == "pending"  # unchanged
+    assert record is not None
+    assert record["status"] == "pending"
 
 
 def test_self_approval_is_refused_and_record_stays_pending(
@@ -278,7 +280,8 @@ def test_self_approval_is_refused_and_record_stays_pending(
     assert status == 403
     assert payload["error"]["code"] == "separation_of_duties"
     record = approvals.read("ship__r1", root=tmp_path)
-    assert record is not None and record["status"] == "pending"
+    assert record is not None
+    assert record["status"] == "pending"
 
 
 def test_a_distinct_admin_approves_successfully(
@@ -359,7 +362,8 @@ def test_approve_on_a_terminal_run_is_409_and_reject_closes_it(
     assert status == 409
     assert payload["error"]["code"] == "run_not_awaiting"
     record = approvals.read("ship__r1", root=tmp_path)
-    assert record is not None and record["status"] == "pending"  # stays pending until rejected
+    assert record is not None
+    assert record["status"] == "pending"
 
     status, payload = route_request(
         "POST",
@@ -369,7 +373,8 @@ def test_approve_on_a_terminal_run_is_409_and_reject_closes_it(
     )
     assert status == 200
     record = approvals.read("ship__r1", root=tmp_path)
-    assert record is not None and record["status"] == "rejected"  # closed
+    assert record is not None
+    assert record["status"] == "rejected"
 
 
 def test_decide_on_a_vanished_run_is_404(
@@ -384,7 +389,8 @@ def test_decide_on_a_vanished_run_is_404(
     assert status == 404
     assert payload["error"]["code"] == "not_found"
     record = approvals.read("ship__r1", root=tmp_path)
-    assert record is not None and record["status"] == "pending"
+    assert record is not None
+    assert record["status"] == "pending"
 
 
 # --- task 4.4: audit events --------------------------------------------------

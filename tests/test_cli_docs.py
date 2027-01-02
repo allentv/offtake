@@ -11,7 +11,7 @@ from offtake import cli
 @pytest.fixture(autouse=True)
 def _clean_docs_dir_env(monkeypatch):
     monkeypatch.delenv(cli.DOCS_DIR_ENV, raising=False)
-    yield
+    return
 
 
 def _patch_dbt(monkeypatch, results=(0,)) -> None:

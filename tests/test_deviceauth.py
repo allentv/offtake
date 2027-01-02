@@ -14,7 +14,7 @@ TARGET = "/api/jobs?limit=10"
 BODY = b'{"select": "tag:daily"}'
 
 
-@pytest.fixture()
+@pytest.fixture
 def keypair() -> tuple[str, str]:
     return deviceauth.generate_keypair()
 

@@ -15,7 +15,7 @@ def _isolated_store(tmp_path, monkeypatch):
     monkeypatch.setenv(credentials.STORE_ENV, str(tmp_path / "credentials.json"))
     monkeypatch.delenv(profiles.DEV_USER_ENV, raising=False)
     monkeypatch.delenv(cli.TOKEN_ENV, raising=False)
-    yield
+    return
 
 
 def _store() -> credentials.CredentialStore:
@@ -51,7 +51,8 @@ def test_list_never_prints_token_or_hash(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert token not in out
     assert "token_hash" not in out
-    assert "ci-bot" in out and "ci:run" in out  # metadata is there
+    assert "ci-bot" in out
+    assert "ci:run" in out
 
 
 def test_issue_unknown_scope_exits_2_and_lists_valid_scopes(monkeypatch, capsys):
@@ -144,7 +145,8 @@ def test_revoke_confirms_on_stdout_and_invalidates(monkeypatch, capsys):
 
     assert cli.main(["credentials", "revoke", cid]) == cli.EXIT_OK
     out = capsys.readouterr().out
-    assert cid in out and token not in out  # confirmation carries no secret
+    assert cid in out
+    assert token not in out
     assert _store().validate(token) is None
 
 
@@ -163,7 +165,8 @@ def test_rotate_prints_new_token_alone_and_old_one_dies(monkeypatch, capsys):
     assert store.validate(new) is not None
     assert store.validate(old) is None  # old secret no longer validates
     (entry,) = store.list()
-    assert entry["id"] == cid and entry["name"] == "ci-bot"  # identity survives rotation
+    assert entry["id"] == cid
+    assert entry["name"] == "ci-bot"
 
 
 def test_rotated_token_is_not_stored_in_plaintext(monkeypatch, capsys):
@@ -173,7 +176,8 @@ def test_rotated_token_is_not_stored_in_plaintext(monkeypatch, capsys):
     new = capsys.readouterr().out.strip()
     # neither secret lands on disk: only sha256 hashes are persisted
     raw_store = _path().read_text(encoding="utf-8")
-    assert old not in raw_store and new not in raw_store
+    assert old not in raw_store
+    assert new not in raw_store
     assert "otk_" not in raw_store
 
 

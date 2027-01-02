@@ -208,7 +208,8 @@ def test_build_with_s3_state_fetches_manifest(monkeypatch, tmp_path, capsys):
     assert rc == 0
     assert fetched["uri"] == "s3://store/root/proj/prod"
     (cmd,) = rec_calls
-    assert "--defer" in cmd and "state:modified+" in cmd
+    assert "--defer" in cmd
+    assert "state:modified+" in cmd
 
 
 def test_build_s3_cold_start_falls_back(monkeypatch, tmp_path, capsys):
@@ -367,7 +368,8 @@ def test_list_environments_local_populated(tmp_path):
     assert by_key["dev-allen"][:2] == (True, False)
     assert by_key["ci"][:2] == (False, False)
     for manifest, catalog, written in by_key.values():
-        assert written is not None and written.tzinfo is not None
+        assert written is not None
+        assert written.tzinfo is not None
 
 
 def test_list_environments_local_empty(tmp_path):

@@ -102,9 +102,11 @@ def test_registration_created_in_one_process_is_approved_in_another(shared_root)
     assert result["payload"]["subject"] == "alice"
 
     grant = grants.active(_DEVICE_ID)  # this process sees the completed grant
-    assert grant is not None and grant["subject"] == "alice"
+    assert grant is not None
+    assert grant["subject"] == "alice"
     polled = grants.pending_get(request_id)
-    assert polled is not None and polled["status"] == "approved"
+    assert polled is not None
+    assert polled["status"] == "approved"
 
 
 def test_denial_through_another_process_leaves_no_grant(shared_root) -> None:
@@ -112,12 +114,14 @@ def test_denial_through_another_process_leaves_no_grant(shared_root) -> None:
     request_id = created["request_id"]
 
     result = run_in_process(decide_request_script(request_id, "deny"))
-    assert result["poll_status"] == 200 and result["poll"]["status"] == "pending"
+    assert result["poll_status"] == 200
+    assert result["poll"]["status"] == "pending"
     assert result["status"] == 200
     assert result["payload"] == {"status": "denied", "device_id": _DEVICE_ID}
     assert grants.load() == {}  # denial leaves no grant
     polled = grants.pending_get(request_id)
-    assert polled is not None and polled["status"] == "denied"
+    assert polled is not None
+    assert polled["status"] == "denied"
 
 
 def test_expiry_is_enforced_through_either_process(shared_root) -> None:
@@ -126,7 +130,8 @@ def test_expiry_is_enforced_through_either_process(shared_root) -> None:
     age_pending(request_id, grants.PENDING_TTL_S + 1)  # TTL lapses
 
     result = run_in_process(decide_request_script(request_id, "approve"))
-    assert result["poll_status"] == 200 and result["poll"]["status"] == "expired"
+    assert result["poll_status"] == 200
+    assert result["poll"]["status"] == "expired"
     assert result["status"] == 409
     assert result["payload"]["error"]["code"] == "already_decided"
     # A late decision is refused in this process too, and no grant exists.
@@ -206,7 +211,8 @@ def test_concurrent_decisions_across_processes_have_exactly_one_winner(
     assert results[loser]["payload"]["error"]["code"] == "already_decided"
 
     record = approvals.read(run_id, root=shared_root)
-    assert record is not None and record["status"] == expected
+    assert record is not None
+    assert record["status"] == expected
     assert record["approver"] == "test"
 
     # Sequential double-decision through the other process: unchanged 409,
@@ -247,7 +253,8 @@ def test_error_envelopes_are_unchanged_through_the_other_process(shared_root) ->
     assert (terminal_status, terminal["error"]["code"]) == (409, "run_not_awaiting")
 
     record = approvals.read(run_id, root=shared_root)
-    assert record is not None and record["status"] == "pending"  # stays pending
+    assert record is not None
+    assert record["status"] == "pending"
 
 
 # --- children: grant mutations (task 7.2) -----------------------------------
@@ -339,7 +346,9 @@ def test_a_revoke_survives_a_concurrent_write_and_blocks_signatures(
 
     # Neither write was lost: the revoke stands and the concurrent put landed.
     revoked = grants.get(_DEVICE_ID)
-    assert revoked is not None and revoked["revoked"] is True
+    assert revoked is not None
+    assert revoked["revoked"] is True
     assert grants.active(_DEVICE_ID) is None
     other = grants.get(_OTHER_DEVICE_ID)
-    assert other is not None and other["subject"] == "bob"
+    assert other is not None
+    assert other["subject"] == "bob"

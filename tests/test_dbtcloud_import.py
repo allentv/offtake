@@ -269,7 +269,8 @@ def test_command_target_wins_over_settings_with_conflict_warning():
     out, warnings = map_one(job)
     assert out["target"] == "qa"
     assert warnings[0][1] == "settings.target_name"
-    assert "conflict" in warnings[0][2] and "--target 'qa'" in warnings[0][2]
+    assert "conflict" in warnings[0][2]
+    assert "--target 'qa'" in warnings[0][2]
 
 
 def test_command_target_equal_to_settings_does_not_warn():
@@ -289,7 +290,8 @@ def test_deps_and_parse_emit_notes():
     assert len(warnings) == 2
     for w in warnings:
         assert w[1] == "execute_steps"
-        assert w[2].startswith("note:") and "ignored" in w[2]
+        assert w[2].startswith("note:")
+        assert "ignored" in w[2]
 
 
 def test_custom_command_warns_naming_the_command():

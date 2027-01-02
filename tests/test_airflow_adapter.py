@@ -318,7 +318,8 @@ def test_freshness_tasks_present_only_when_opted_in():
     assert "--target dev" in freshness.bash_command
     assert freshness.upstream == ("build",)  # only after a successful build
     assert report.upstream == ("freshness",)
-    assert report.bash_command is None and callable(report.python_callable)
+    assert report.bash_command is None
+    assert callable(report.python_callable)
 
 
 def test_freshness_report_step_survives_a_missing_results_file(tmp_path, caplog):

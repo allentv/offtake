@@ -26,14 +26,14 @@ from offtake.mcp import handlers as handlers_module
 from offtake.mcp.registry import TOOL_NAMES
 
 
-@pytest.fixture()
+@pytest.fixture
 def store(jobs_file: Any, monkeypatch: pytest.MonkeyPatch) -> credentials.CredentialStore:
     """Isolated credential store wired like a launch, with no bearer in the environment."""
     launch_env(monkeypatch, jobs_file, with_token=False)
     return credentials.default_store()
 
 
-@pytest.fixture()
+@pytest.fixture
 def session() -> Iterator[HttpSession]:
     """A ready streamable-HTTP session (plain-JSON responses, initialize done)."""
     app = build_server().http_app(path="/mcp", transport="http", json_response=True)
@@ -43,7 +43,7 @@ def session() -> Iterator[HttpSession]:
         yield ready
 
 
-@pytest.fixture()
+@pytest.fixture
 def no_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail loudly if the facade reaches an endpoint contract before authorizing."""
 

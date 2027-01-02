@@ -29,7 +29,7 @@ class FakeClock:
         self.now += seconds
 
 
-@pytest.fixture()
+@pytest.fixture
 def clock() -> FakeClock:
     return FakeClock()
 

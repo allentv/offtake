@@ -50,13 +50,13 @@ def _backdate(seq: int, ts: str = "2020-01-01T00:00:00.000000Z") -> None:
     raise AssertionError(f"no stored event with seq {seq}")
 
 
-@pytest.fixture()
+@pytest.fixture
 def no_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the real guard without a session (add-login 401 path)."""
     monkeypatch.setattr(auth, "session_from_cookie", lambda cookie: None)
 
 
-@pytest.fixture()
+@pytest.fixture
 def triggered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Airflow-less dispatch: record triggered job names, return a fixed run id."""
     names: list[str] = []

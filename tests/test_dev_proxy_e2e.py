@@ -64,7 +64,7 @@ def _isolated_dev_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("OFFTAKE_DEV_STATE_DIR", str(tmp_path / "dev"))
 
 
-@pytest.fixture()
+@pytest.fixture
 def stack(jobs_file: Path) -> Iterator[str]:
     """A real uvicorn server on an ephemeral loopback port (adopt-fastapi-stack D5)."""
     app = get_app()
@@ -189,7 +189,8 @@ def test_grant_lifecycle_login_proxy_revoke_relogin(
         endpoint = "unix://" + urllib.parse.quote(str(sock), safe="")
         status, payload = cli._http_json("GET", f"{endpoint}/api/jobs")
         assert status == 200, payload
-        assert isinstance(payload, dict) and "jobs" in payload
+        assert isinstance(payload, dict)
+        assert "jobs" in payload
 
         # --- 5. the admin revokes the grant -------------------------------
         status, payload = _request("DELETE", f"{base}/api/auth/devices/{device_id}", cookie=admin)
@@ -229,7 +230,8 @@ def test_grant_lifecycle_login_proxy_revoke_relogin(
         assert json.loads((state_dir / "identity.json").read_text())["device_id"] == device_id
         status, payload = cli._http_json("GET", f"{endpoint}/api/jobs")
         assert status == 200, payload
-        assert isinstance(payload, dict) and "jobs" in payload
+        assert isinstance(payload, dict)
+        assert "jobs" in payload
 
         # --- clean shutdown: Ctrl-C exits 0 and unlinks the socket --------
         proc.send_signal(signal.SIGINT)

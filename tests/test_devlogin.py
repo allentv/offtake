@@ -25,7 +25,7 @@ SUBJECT = "alice@example.com"
 Http = Callable[..., tuple[int, Any]]
 
 
-@pytest.fixture()
+@pytest.fixture
 def state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "dev"
     monkeypatch.setenv(deviceauth.DEV_STATE_DIR_ENV, str(path))

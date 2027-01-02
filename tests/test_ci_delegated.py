@@ -51,7 +51,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch):
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cli, "CI_POLL_INTERVAL_S", 0)
-    yield
+    return
 
 
 class _Resp:
@@ -101,7 +101,7 @@ class _DbtRecorder:
         return self.results.pop(0) if self.results else 0
 
 
-@pytest.fixture()
+@pytest.fixture
 def project(tmp_path: Path) -> Path:
     proj = tmp_path / "proj"
     (proj / "models").mkdir(parents=True)
@@ -198,7 +198,7 @@ def test_pack_source_applies_exclusions_and_is_deterministic(tmp_path: Path):
 # --- exit-code parity across modes ------------------------------------------
 
 
-@pytest.mark.parametrize("outcome,expected", [("pass", 0), ("fail", 1), ("config", 2)])
+@pytest.mark.parametrize(("outcome", "expected"), [("pass", 0), ("fail", 1), ("config", 2)])
 def test_exit_code_parity_between_local_and_delegated(
     monkeypatch, project: Path, tmp_path: Path, outcome: str, expected: int
 ):
@@ -219,7 +219,7 @@ def test_exit_code_parity_between_local_and_delegated(
     assert rec.calls  # local half ran dbt; the delegated half is asserted by its exit code
 
 
-@pytest.mark.parametrize("status,exit_code", [("passed", 0), ("failed", 1), ("error", 2)])
+@pytest.mark.parametrize(("status", "exit_code"), [("passed", 0), ("failed", 1), ("error", 2)])
 def test_terminal_status_maps_to_exit_code(monkeypatch, project: Path, tmp_path: Path, status, exit_code):
     _recorder(monkeypatch)
     _install(monkeypatch, _ready_chain(terminal=_terminal(status, exit_code)))

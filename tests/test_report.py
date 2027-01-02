@@ -53,7 +53,7 @@ def _clean_env(monkeypatch):
         profiles.DEV_SCHEMA_ENV,
     ):
         monkeypatch.delenv(var, raising=False)
-    yield
+    return
 
 
 def _write_dir(path: Path, results=RESULTS, selection=SELECTION) -> Path:
@@ -324,7 +324,8 @@ def _parse_markdown(md: str) -> dict:
             current = header
         else:
             header, sep, value = line.partition(": ")
-            assert sep and header in allowed_scalars, f"unexpected line: {line!r}"
+            assert sep, f"unexpected line: {line!r}"
+            assert header in allowed_scalars, f"unexpected line: {line!r}"
             assert header not in sections, f"duplicate line: {line!r}"
             sections[header] = value
     return sections

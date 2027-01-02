@@ -37,7 +37,7 @@ def _authenticated_by_default(shared_root: Path) -> None:
     oidc._JWKS_CACHE.clear()
 
 
-@pytest.fixture()
+@pytest.fixture
 def password_account(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(auth.AUTH_USERS_ENV, verifier())
 
@@ -189,7 +189,8 @@ def test_session_is_honored_and_revoked_across_processes(shared_root, password_a
     # Logout here; the next request in either process is unauthenticated.
     status, cleared = route_request("POST", "/api/auth/logout", cookie=cookie)
     assert status == 200
-    assert isinstance(cleared, CookiePayload) and "Max-Age=0" in (cleared.cookie or "")
+    assert isinstance(cleared, CookiePayload)
+    assert "Max-Age=0" in (cleared.cookie or "")
     assert route_request("GET", "/api/auth/session", cookie=cookie)[0] == 401
     assert run_in_process(_session_probe(cookie))["status"] == 401
 
@@ -235,7 +236,8 @@ def test_attempt_limit_counts_across_control_plane_processes(shared_root, passwo
     assert (status, payload["error"]["code"]) == (429, "throttled")
 
     record = documents.get(shared_root, auth._failure_key(CLIENT, "dev"))
-    assert record is not None and record["blocked_until"] > time.time()
+    assert record is not None
+    assert record["blocked_until"] > time.time()
 
 
 def test_a_clean_sign_in_clears_the_attempt_key(shared_root, password_account) -> None:
@@ -243,7 +245,8 @@ def test_a_clean_sign_in_clears_the_attempt_key(shared_root, password_account) -
         assert login(password="wrong")[0] == 401
     key = auth._failure_key(CLIENT, "dev")
     record = documents.get(shared_root, key)
-    assert record is not None and record["failures"] == 3
+    assert record is not None
+    assert record["failures"] == 3
 
     # A clean sign-in forgets the key...
     assert login()[0] == 200
@@ -280,7 +283,8 @@ def test_consumed_state_fails_through_either_process(shared_root, monkeypatch) -
     state, nonce = _start_authorize()
 
     first, replay = run_in_process(_oidc_callback_script(state, nonce, repeats=2))
-    assert first["redirect"] == "/jobs" and first["token"]
+    assert first["redirect"] == "/jobs"
+    assert first["token"]
     assert (replay["redirect"], replay["token"]) == (oidc.LOGIN_ERROR_PATH, None)
 
     # Replaying through this process fails too: the store no longer has it.

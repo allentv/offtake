@@ -127,7 +127,7 @@ def _surface(tools: list[dict[str, Any]]) -> list[tuple[str, str, dict[str, Any]
     return sorted((tool["name"], tool["description"], tool["inputSchema"]) for tool in tools)
 
 
-@pytest.fixture()
+@pytest.fixture
 def launch(jobs_file: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, str], str]:
     """A launch environment carrying a live agent credential (stdio side)."""
     return launch_env(monkeypatch, jobs_file)

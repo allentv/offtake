@@ -36,7 +36,7 @@ def _rbac_default(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     rbac._SINKS.clear()
 
 
-@pytest.fixture()
+@pytest.fixture
 def triggered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record orchestrator triggers — a denial must leave this empty."""
     calls: list[str] = []

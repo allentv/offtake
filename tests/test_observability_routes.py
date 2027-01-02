@@ -47,7 +47,7 @@ def _fresh_registry():
     metrics.reset()
 
 
-@pytest.fixture()
+@pytest.fixture
 def client() -> TestClient:
     return TestClient(create_app())
 
@@ -148,7 +148,7 @@ def test_probe_store_stats_the_configured_root(monkeypatch, tmp_path) -> None:
     assert observability_routes._probe_store() is None  # healthy on an existing dir
 
     monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "missing"))
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="No such file or directory"):
         observability_routes._probe_store()
 
 
@@ -360,7 +360,8 @@ def test_approval_queue_gauges_are_computed_on_scrape(monkeypatch, client) -> No
     assert response.status_code == 200
     assert "offtake_approvals_pending 2" in response.text
     age = metrics.get("offtake_approvals_oldest_pending_seconds")
-    assert age is not None and age >= 119  # the 120 s-old record is the oldest
+    assert age is not None
+    assert age >= 119
 
 
 def test_unparsable_pending_timestamp_keeps_the_count_but_skips_the_age(

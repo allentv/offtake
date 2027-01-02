@@ -48,12 +48,12 @@ def _isolated_store_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(webapi.auth, "_credential_store_instance", None)
 
 
-@pytest.fixture()
+@pytest.fixture
 def store(tmp_path) -> credentials.CredentialStore:
     return credentials.CredentialStore(tmp_path / "credentials.json")
 
 
-@pytest.fixture()
+@pytest.fixture
 def admin_cookie() -> str:
     return as_role("root", "admin")
 
@@ -93,13 +93,13 @@ def assert_error(status: int, payload, code: str) -> None:
 # --- 4.2: the gate (guard composition, no gate code of our own) ---------------
 
 
-@pytest.mark.parametrize("method, path", ADMIN_ROUTES)
+@pytest.mark.parametrize(("method", "path"), ADMIN_ROUTES)
 def test_unauthenticated_requests_are_401(method: str, path: str, store) -> None:
     status, payload = route_request(method, path, store=store, body=issue_body())
     assert_error(status, payload, "unauthorized")
 
 
-@pytest.mark.parametrize("method, path", ADMIN_ROUTES)
+@pytest.mark.parametrize(("method", "path"), ADMIN_ROUTES)
 def test_non_admin_session_is_403_and_nothing_is_created(method: str, path: str, store) -> None:
     developer = as_role("sam", "developer")
 
@@ -109,7 +109,7 @@ def test_non_admin_session_is_403_and_nothing_is_created(method: str, path: str,
     assert store.list() == []  # denial happens before dispatch: no side effect
 
 
-@pytest.mark.parametrize("method, path", ADMIN_ROUTES)
+@pytest.mark.parametrize(("method", "path"), ADMIN_ROUTES)
 def test_bearer_with_an_admin_subject_is_session_only(method: str, path: str, store) -> None:
     # D5: remote admins use the API with their session — the registry maps
     # all four routes session-only, so no credential scope ever admits them.
@@ -189,8 +189,10 @@ def test_admin_issue_list_revoke_rotate_contract(jobs_file, store) -> None:
     # still no token value after an issue+rotate sequence
     _, listing = route_request("GET", "/api/credentials", cookie=admin, store=store)
     dumped = json.dumps(listing)
-    assert "token" not in dumped and "token_hash" not in dumped
-    assert token not in dumped and new_token not in dumped
+    assert "token" not in dumped
+    assert "token_hash" not in dumped
+    assert token not in dumped
+    assert new_token not in dumped
 
 
 def test_issue_honors_an_explicit_subject(admin_cookie, store) -> None:
@@ -203,7 +205,7 @@ def test_issue_honors_an_explicit_subject(admin_cookie, store) -> None:
 
 
 @pytest.mark.parametrize(
-    "body, code",
+    ("body", "code"),
     [
         (b"{not json", "invalid_request"),
         (b"{}", "bad_request"),  # missing name

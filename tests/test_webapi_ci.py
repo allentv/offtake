@@ -68,7 +68,7 @@ def _assert_envelope(status: int, payload, expected: int, code: str) -> None:
     assert payload["error"]["code"] == code
 
 
-@pytest.fixture()
+@pytest.fixture
 def mount(tmp_path: Path) -> Path:
     return tmp_path / "mount"
 

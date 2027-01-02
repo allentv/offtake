@@ -300,7 +300,8 @@ def test_positive_retention_filters_reads_then_sweeps_by_age(
     monkeypatch.setenv(audit.RETENTION_ENV, "30")
     assert audit.sweep() == 1  # age-only physical delete
     rows = _stored()
-    assert len(rows) == 1 and rows[0]["detail"] == {"run_id": "recent"}  # newest survives
+    assert len(rows) == 1
+    assert rows[0]["detail"] == {"run_id": "recent"}
     # the sweep never lowers the high-water mark: the trail still verifies
     assert audit_store.read_head(audit.store_location()) == {"seq": 2}
     assert audit.verify() == (1, [])
@@ -314,7 +315,8 @@ def test_sweep_runs_at_startup_and_every_interval(
     monkeypatch.setenv(audit.RETENTION_ENV, "30")
     audit.start_retention_sweep(interval_s=3600)
     assert _stored() == []  # startup sweep ran
-    assert audit._sweep_thread is not None and audit._sweep_thread.is_alive()
+    assert audit._sweep_thread is not None
+    assert audit._sweep_thread.is_alive()
     thread = audit._sweep_thread
     audit.start_retention_sweep(interval_s=3600)  # idempotent: no second thread
     assert audit._sweep_thread is thread
@@ -380,7 +382,7 @@ def test_query_pages_walk_every_event_exactly_once() -> None:
 )
 def test_malformed_filter_cursor_or_limit_raises_value_error(kwargs: dict[str, Any]) -> None:
     _emit()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="must"):
         audit.query(**kwargs)
 
 

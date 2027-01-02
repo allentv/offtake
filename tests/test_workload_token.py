@@ -79,7 +79,7 @@ class StubProvider:
         return mint(self.issuer, **kwargs)
 
 
-@pytest.fixture()
+@pytest.fixture
 def provider() -> Iterator[StubProvider]:
     base: dict[str, str] = {"issuer": ""}
 
@@ -152,7 +152,7 @@ def _isolated_store_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(webapi.auth, "_credential_store_instance", None)
 
 
-@pytest.fixture()
+@pytest.fixture
 def store(tmp_path) -> credentials.CredentialStore:
     return credentials.CredentialStore(tmp_path / "credentials.json")
 

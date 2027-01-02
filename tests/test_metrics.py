@@ -191,7 +191,8 @@ def test_route_label_is_stable_across_run_ids_so_one_series_counts_them() -> Non
     metrics.inc("offtake_http_requests_total", method="GET", status="502", route=first)
     metrics.inc("offtake_http_requests_total", method="GET", status="502", route=second)
     assert metrics.get("offtake_http_requests_total", method="GET", status="502", route=first) == 2.0
-    assert "run-a" not in metrics.render() and "run-b" not in metrics.render()
+    assert "run-a" not in metrics.render()
+    assert "run-b" not in metrics.render()
 
 
 def test_concurrent_increments_are_not_lost() -> None:

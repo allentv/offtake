@@ -17,7 +17,7 @@ import pytest
 from offtake import approvals, artifacts, documents
 
 
-@pytest.fixture()
+@pytest.fixture
 def root(tmp_path: Path) -> Path:
     return tmp_path
 
@@ -144,7 +144,7 @@ def test_list_skips_corrupt_files_without_raising(root: Path) -> None:
 # --- task 2.1: the same guarantees on an s3:// root --------------------------
 
 
-@pytest.fixture()
+@pytest.fixture
 def s3_root(fake_s3) -> str:
     return "s3://approvals-bucket/control-plane"
 

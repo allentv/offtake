@@ -42,7 +42,7 @@ PASS_THROUGH_CASES = [
 ]
 
 
-@pytest.fixture()
+@pytest.fixture
 def agent(monkeypatch: pytest.MonkeyPatch, jobs_file: Path) -> str:
     """A live ``agent:read`` credential wired like a stdio launch; viewer role."""
     project_dir = jobs_file.parent
@@ -54,7 +54,7 @@ def agent(monkeypatch: pytest.MonkeyPatch, jobs_file: Path) -> str:
     return token
 
 
-@pytest.fixture()
+@pytest.fixture
 def canned_contracts(monkeypatch: pytest.MonkeyPatch) -> None:
     """A distinct payload per mapped endpoint, through each handler module's
     own monkeypatch seam — a mis-built target then mismatches the payload."""

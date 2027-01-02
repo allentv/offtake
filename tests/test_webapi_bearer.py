@@ -40,7 +40,7 @@ def _no_airflow(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(webapi.runs, "list_runs", lambda job=None: [])
 
 
-@pytest.fixture()
+@pytest.fixture
 def triggered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record orchestrator triggers — a denial must leave this empty."""
     calls: list[str] = []
@@ -66,12 +66,12 @@ class FakeClock:
         self.now += seconds
 
 
-@pytest.fixture()
+@pytest.fixture
 def clock() -> FakeClock:
     return FakeClock()
 
 
-@pytest.fixture()
+@pytest.fixture
 def store(tmp_path, clock: FakeClock) -> credentials.CredentialStore:
     return credentials.CredentialStore(tmp_path / "credentials.json", clock=clock)
 

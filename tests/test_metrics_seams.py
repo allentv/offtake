@@ -211,7 +211,8 @@ def test_two_run_ids_on_one_route_produce_one_bounded_label(monkeypatch: pytest.
     assert first.status_code == second.status_code == 502
     rendered = metrics.render()
     assert 'offtake_http_requests_total{method="GET",status="502",route="/api/runs/{run_id}"} 2' in rendered
-    assert "run-a" not in rendered and "run-b" not in rendered
+    assert "run-a" not in rendered
+    assert "run-b" not in rendered
 
 
 def test_unmatched_raw_path_never_becomes_a_label_value() -> None:

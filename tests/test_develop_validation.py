@@ -30,7 +30,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
 
 
-@pytest.fixture()
+@pytest.fixture
 def spawns(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """Spy on the only execution seam; validation must never reach it."""
     calls: list[list[str]] = []
@@ -105,7 +105,7 @@ def test_limit_is_only_documented_for_preview(spawns: list) -> None:
 # --- selector shape ----------------------------------------------------------
 
 
-@pytest.mark.parametrize("action", ("compile", "preview"))
+@pytest.mark.parametrize("action", ["compile", "preview"])
 def test_missing_select_is_invalid_request(action: str, spawns: list) -> None:
     _reject(action, b"{}", 400, "invalid_request")
     assert spawns == []

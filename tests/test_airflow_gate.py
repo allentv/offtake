@@ -50,7 +50,8 @@ def test_gated_apply_renders_creation_then_sensor_then_fetch():
     tasks, _ = _gate_of(_apply_job())
     request = tasks[APPROVAL_REQUEST_TASK]
     assert request.upstream == ()  # root: the record is created first
-    assert request.sensor_mode is None and request.pool is None
+    assert request.sensor_mode is None
+    assert request.pool is None
     assert request.python_callable is not None
     gate = tasks[APPROVAL_GATE_TASK]
     assert gate.sensor_mode == "reschedule"
@@ -88,7 +89,7 @@ def test_non_apply_job_renders_no_sensor():
 # --- tasks 2.2/3.2: creation, then read-only pokes ---------------------------
 
 
-@pytest.fixture()
+@pytest.fixture
 def record_mount(tmp_path: Path) -> Path:
     return tmp_path
 
@@ -136,7 +137,8 @@ def test_pending_record_keeps_waiting(record_mount: Path):
     gate = _approval_gate_callable("ship", mount=record_mount)
     assert gate(run_id="ship__r1") is False
     record = approvals.read("ship__r1", root=record_mount)
-    assert record is not None and record["status"] == "pending"
+    assert record is not None
+    assert record["status"] == "pending"
 
 
 def test_approved_record_passes(record_mount: Path):
@@ -166,7 +168,8 @@ def test_rejected_record_fails_immediately_without_retries(
         gate(run_id="ship__r1")
     # The record stays rejected — a fail exception, not a wait.
     record = approvals.read("ship__r1", root=record_mount)
-    assert record is not None and record["status"] == "rejected"
+    assert record is not None
+    assert record["status"] == "rejected"
 
 
 def test_gate_failure_propagates_through_failed_chain_tasks():
@@ -215,7 +218,8 @@ def test_pending_gate_holds_fetch_and_approval_releases_it(
     gate_passed = gate(run_id="ship__r1")
     assert gate_passed is True
     # The gate is fetch's only upstream, so fetch's all_success is now met.
-    assert fetch_upstream == (APPROVAL_GATE_TASK,) and gate_passed
+    assert fetch_upstream == (APPROVAL_GATE_TASK,)
+    assert gate_passed
     assert tasks[APPROVAL_REQUEST_TASK].upstream == ()  # creation stays the root
 
 

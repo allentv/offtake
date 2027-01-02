@@ -221,7 +221,8 @@ def test_postgres_render_target_is_connection_only(monkeypatch):
         "password": "s3cret",
         "sslmode": "prefer",
     }
-    assert "path" not in rendered and "schema" not in rendered
+    assert "path" not in rendered
+    assert "schema" not in rendered
 
 
 def test_postgres_port_and_sslmode_override(monkeypatch):
@@ -301,7 +302,8 @@ def test_databricks_render_target_is_connection_only(monkeypatch):
         "token": "dapi0000-1111",
         "http_path": "/sql/1.0/warehouses/abc123",
     }
-    assert "path" not in rendered and "schema" not in rendered
+    assert "path" not in rendered
+    assert "schema" not in rendered
 
 
 def test_databricks_dev_workspace_is_schema_only(monkeypatch):

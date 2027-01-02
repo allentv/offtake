@@ -53,7 +53,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch):
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cli, "CI_POLL_INTERVAL_S", 0)
-    yield
+    return
 
 
 class _Resp:
@@ -109,7 +109,7 @@ class _DbtRecorder:
         return self.results.pop(0) if self.results else 0
 
 
-@pytest.fixture()
+@pytest.fixture
 def project(tmp_path: Path) -> Path:
     proj = tmp_path / "proj"
     (proj / "models").mkdir(parents=True)
@@ -182,7 +182,7 @@ def test_auto_probe_is_single_attempt_with_two_second_bound(monkeypatch, project
 
 
 @pytest.mark.parametrize(
-    "handler,expected",
+    ("handler", "expected"),
     [
         pytest.param(
             urllib.error.URLError(TimeoutError("timed out")),

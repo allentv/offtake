@@ -109,7 +109,7 @@ def test_corrupt_content_is_its_own_error_class(root) -> None:
 def test_filesystem_failure_raises_rather_than_reading_as_absent(tmp_path) -> None:
     root = tmp_path / "root"
     root.write_text("a regular file, not a directory")  # a misconfigured root
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="Not a directory"):
         documents.get(root, ROLES_KEY)
 
 
@@ -134,7 +134,8 @@ def test_pinned_boto3_models_the_conditional_put_headers() -> None:
         "s3", region_name="us-east-1", aws_access_key_id="a", aws_secret_access_key="b"
     )
     members = client.meta.service_model.operation_model("PutObject").input_shape.members
-    assert "IfNoneMatch" in members and "IfMatch" in members
+    assert "IfNoneMatch" in members
+    assert "IfMatch" in members
 
 
 def test_create_if_absent_is_refused_when_the_key_exists(root) -> None:

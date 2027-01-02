@@ -254,4 +254,5 @@ def test_parsed_defaults_route_to_the_command_functions() -> None:
     assert args.func is cli.cmd_develop_compile
     args = cli.build_parser().parse_args(["develop", "preview", "--select", "m", "--limit", "3"])
     assert args.func is cli.cmd_develop_preview
-    assert args.endpoint is None and args.limit == 3
+    assert args.endpoint is None
+    assert args.limit == 3

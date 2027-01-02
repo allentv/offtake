@@ -72,7 +72,7 @@ class _UpstreamHandler(BaseHTTPRequestHandler):
         pass
 
 
-@pytest.fixture()
+@pytest.fixture
 def upstream() -> Iterator[_Upstream]:
     server = _Upstream()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -125,7 +125,7 @@ def _upstream_url(upstream: _Upstream) -> str:
     return f"http://127.0.0.1:{upstream.server_port}"
 
 
-@pytest.fixture()
+@pytest.fixture
 def agent(tmp_path: Path, upstream: _Upstream) -> Iterator[SimpleNamespace]:
     sock_path = tmp_path / "dev" / "proxy.sock"
     sock_path.parent.mkdir(mode=0o700)

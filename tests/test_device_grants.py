@@ -75,7 +75,8 @@ def test_active_excludes_revoked_and_unknown() -> None:
     grants.put(record())
     assert grants.active("dev-1") == record()
     revoked = grants.revoke("dev-1")
-    assert revoked is not None and revoked["revoked"] is True
+    assert revoked is not None
+    assert revoked["revoked"] is True
     assert grants.get("dev-1") is not None  # still visible, marked revoked
     assert grants.active("dev-1") is None
     assert grants.active("dev-404") is None
@@ -212,7 +213,8 @@ def test_import_legacy_propagates_store_write_failures(
 
 def test_pending_create_then_get_reports_pending() -> None:
     request_id, created = grants.pending_create("dev-1", "pem", "laptop")
-    assert request_id and len(request_id) >= 32
+    assert request_id
+    assert len(request_id) >= 32
     assert created["device_id"] == "dev-1"
     polled = grants.pending_get(request_id)
     assert polled is not None

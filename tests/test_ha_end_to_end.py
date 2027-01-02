@@ -74,7 +74,7 @@ def _authenticated_by_default(shared_root: Path) -> None:
     oidc._JWKS_CACHE.clear()
 
 
-@pytest.fixture()
+@pytest.fixture
 def password_account(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(auth.AUTH_USERS_ENV, verifier())
 
@@ -133,7 +133,8 @@ def test_ha_end_to_end_walks_every_flow_across_processes(
     status, payload = login()
     assert (status, payload["error"]["code"]) == (429, "throttled")
     record = documents.get(shared_root, auth._failure_key(CLIENT, "dev"))
-    assert record is not None and record["blocked_until"] > time.time()
+    assert record is not None
+    assert record["blocked_until"] > time.time()
 
     # --- 3. authorize through A, provider callback through B, and A honors
     # the session B established (login delta: "Callback served by another
@@ -142,7 +143,8 @@ def test_ha_end_to_end_walks_every_flow_across_processes(
     _stub_discovery(monkeypatch)
     state, nonce = _start_authorize(next_url="%2Fruns%2F7")
     outcome = run_in_process(_oidc_callback_script(state, nonce))[0]
-    assert outcome["redirect"] == "/runs/7" and outcome["token"]
+    assert outcome["redirect"] == "/runs/7"
+    assert outcome["token"]
     oidc_cookie = f"{auth.COOKIE_NAME}={outcome['token']}"
     assert route_request("GET", "/api/auth/session", cookie=oidc_cookie) == (
         200,
@@ -162,10 +164,12 @@ def test_ha_end_to_end_walks_every_flow_across_processes(
     assert status == 200
     request_id = payload["request_id"]
     result = run_in_process(decide_request_script(request_id, "approve"))
-    assert result["poll_status"] == 200 and result["poll"]["status"] == "pending"
+    assert result["poll_status"] == 200
+    assert result["poll"]["status"] == "pending"
     assert (result["status"], result["payload"]["status"]) == (200, "approved")
     grant = grants.active(_DEVICE_ID)
-    assert grant is not None and (grant["subject"], grant["public_key"]) == ("alice", PUBLIC_PEM)
+    assert grant is not None
+    assert (grant["subject"], grant["public_key"]) == ("alice", PUBLIC_PEM)
     rbac.set_role("alice", "developer")  # GET /api/jobs declares `read`
     headers = deviceauth.sign_request("GET", "/api/jobs", None, _DEVICE_ID, _PRIVATE_PEM)
     status, _payload = route_request("GET", "/api/jobs", headers=headers, jobs_file=jobs_file)
@@ -185,7 +189,9 @@ def test_ha_end_to_end_walks_every_flow_across_processes(
     )
     assert (status, payload["error"]["code"]) == (409, "already_decided")
     record = approvals.read(run_id, root=shared_root)
-    assert record is not None and record["status"] == "approved" and record["approver"] == "test"
+    assert record is not None
+    assert record["status"] == "approved"
+    assert record["approver"] == "test"
 
     # --- 6. one append in each process, then `offtake audit verify` exits 0
     # (audit delta: "A trail appended by several processes verifies clean").

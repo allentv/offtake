@@ -244,7 +244,8 @@ def test_every_raise_site_carries_field_path_and_unchanged_message(raw, field, m
         parse_job_spec(raw)
     assert excinfo.value.field == field
     assert str(excinfo.value) == message
-    assert excinfo.value.line is None and excinfo.value.column is None
+    assert excinfo.value.line is None
+    assert excinfo.value.column is None
 
 
 def test_parse_text_parses_valid_yaml():
@@ -353,7 +354,8 @@ def test_single_problem_keeps_the_exact_pre_reconciliation_shape():
     assert len(error.problems) == 1
     assert str(error) == "'project' is required and must be a non-empty string"
     assert error.field == "project"
-    assert error.line is None and error.column is None
+    assert error.line is None
+    assert error.column is None
 
 
 # --- job templates (task 2.1) -----------------------------------------------

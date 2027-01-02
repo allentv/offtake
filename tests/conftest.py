@@ -26,7 +26,7 @@ jobs:
 """
 
 
-@pytest.fixture()
+@pytest.fixture
 def jobs_file(tmp_path: Path) -> Path:
     path = tmp_path / "offtake.jobs.yml"
     path.write_text(JOBS_YML)
@@ -73,7 +73,7 @@ def _isolated_audit_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     monkeypatch.setenv(audit.DB_ENV, str(tmp_path / "audit"))
 
 
-@pytest.fixture()
+@pytest.fixture
 def shared_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

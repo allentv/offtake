@@ -186,7 +186,8 @@ def test_seed_state_foreign_project_exits_2_naming_both(monkeypatch, tmp_path, c
 
     assert rc == cli.EXIT_CONFIG
     err = capsys.readouterr().err
-    assert "other_project" in err and "my_proj" in err
+    assert "other_project" in err
+    assert "my_proj" in err
     assert not (store / "my_proj").exists()
 
 

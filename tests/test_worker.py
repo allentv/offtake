@@ -55,17 +55,17 @@ def _fake_state_diff(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(lineage, "_dbt_ls", lambda *a, **k: ["model.demo.a"])
 
 
-@pytest.fixture()
+@pytest.fixture
 def mount(tmp_path: Path) -> Path:
     return tmp_path / "mount"
 
 
-@pytest.fixture()
+@pytest.fixture
 def workspace_root(tmp_path: Path) -> Path:
     return tmp_path / "workspaces"
 
 
-@pytest.fixture()
+@pytest.fixture
 def project(tmp_path: Path) -> Path:
     proj = tmp_path / "proj"
     (proj / "models").mkdir(parents=True)
@@ -74,7 +74,7 @@ def project(tmp_path: Path) -> Path:
     return proj
 
 
-@pytest.fixture()
+@pytest.fixture
 def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Prod manifest on OFFTAKE_STATE_DIR: what makes the run state-based."""
     state_dir = tmp_path / "state"
@@ -84,7 +84,7 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return state_dir
 
 
-@pytest.fixture()
+@pytest.fixture
 def profiles_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The stack-held profiles (D4): OFFTAKE_PROFILES_DIR, as compose sets it."""
     prof = tmp_path / "prof"
@@ -203,7 +203,8 @@ def test_ci_worker_subcommand_is_registered() -> None:
     assert args.func is cli.cmd_ci_worker
     assert args.once is False
     assert args.poll_interval == 2.0
-    assert args.mount is None and args.workspace_root is None
+    assert args.mount is None
+    assert args.workspace_root is None
 
 
 def test_main_applies_arg_and_env_mount_overrides(
@@ -298,7 +299,7 @@ def _normalize(calls: list[list[str]], project_dir: Path) -> list[list[str]]:
 
 
 @pytest.mark.parametrize(
-    "command,extra_cli,payload,expected_phases,expected_select,expect_full_refresh",
+    ("command", "extra_cli", "payload", "expected_phases", "expected_select", "expect_full_refresh"),
     [
         ("run", [], {}, ["lint", "deps", "parse", "build"], "state:modified+", False),
         (
@@ -385,8 +386,10 @@ def test_lifecycle_running_then_terminal_snapshot_logs_and_cleanup(
         "started_at": record["started_at"],
         "finished_at": record["finished_at"],
     }
-    assert seen and set(seen) == {"running"}  # queued -> running observed mid-run
-    assert record["started_at"] is not None and record["finished_at"] is not None
+    assert seen
+    assert set(seen) == {"running"}
+    assert record["started_at"] is not None
+    assert record["finished_at"] is not None
 
     run_dir = mount / "runs" / "ci" / RUN_ID
     assert (run_dir / "manifest.json").is_file()
@@ -395,7 +398,8 @@ def test_lifecycle_running_then_terminal_snapshot_logs_and_cleanup(
     assert selection == {"modified": ["model.demo.a"], "modified_downstream": ["model.demo.a"]}
     assert "dbt lint" in (run_dir / "logs" / "task_id=lint" / "attempt=0.log").read_text()
     prepare_log = (run_dir / "logs" / "task_id=prepare" / "attempt=0.log").read_text()
-    assert "dbt deps" in prepare_log and "dbt parse" in prepare_log
+    assert "dbt deps" in prepare_log
+    assert "dbt parse" in prepare_log
     assert "dbt build" in (run_dir / "logs" / "task_id=build" / "attempt=0.log").read_text()
 
     assert not (run_dir / "source.tar.gz").exists()  # staged source deleted after the run
@@ -416,7 +420,8 @@ def test_unexpected_exception_is_status_error_exit_2(
     record = _record(mount)
     assert record["status"] == "error"
     assert record["exit_code"] == cli.EXIT_CONFIG
-    assert record["started_at"] is not None and record["finished_at"] is not None
+    assert record["started_at"] is not None
+    assert record["finished_at"] is not None
     run_dir = mount / "runs" / "ci" / RUN_ID
     assert not (run_dir / "source.tar.gz").exists()
     assert not (workspace_root / RUN_ID).exists()
@@ -440,6 +445,7 @@ def test_source_with_path_traversal_entry_is_refused(
 
     assert rec.calls == []  # nothing executed from a hostile archive
     record = _record(mount)
-    assert record["status"] == "error" and record["exit_code"] == cli.EXIT_CONFIG
+    assert record["status"] == "error"
+    assert record["exit_code"] == cli.EXIT_CONFIG
     assert not (tmp_path / "evil.txt").exists()  # never escaped the workspace
     assert not (workspace_root / RUN_ID).exists()

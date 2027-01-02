@@ -22,7 +22,7 @@ MANIFEST = {
 ENVELOPE_KEYS = {"code", "message"}
 
 
-@pytest.fixture()
+@pytest.fixture
 def mount(tmp_path: Path) -> Path:
     return tmp_path / "mount"
 

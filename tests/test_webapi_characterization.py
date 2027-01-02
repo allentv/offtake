@@ -72,7 +72,7 @@ def _authenticated_by_default(monkeypatch, tmp_path, _hermetic_artifacts_root) -
     grants.reset()
 
 
-@pytest.fixture()
+@pytest.fixture
 def store(tmp_path) -> credentials.CredentialStore:
     return credentials.CredentialStore(tmp_path / "credentials.json")
 

@@ -38,7 +38,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch):
         profiles.DEV_SCHEMA_ENV,
     ):
         monkeypatch.delenv(var, raising=False)
-    yield
+    return
 
 
 class _Resp:
@@ -88,7 +88,7 @@ class _DbtRecorder:
         return self.results.pop(0) if self.results else 0
 
 
-@pytest.fixture()
+@pytest.fixture
 def project(tmp_path: Path) -> Path:
     proj = tmp_path / "proj"
     (proj / "target").mkdir(parents=True)
@@ -244,7 +244,8 @@ def test_build_via_api_fetches_prod_manifest(monkeypatch, project: Path, capsys)
     assert rc == cli.EXIT_OK
     build = rec.calls[-1]
     assert build[0] == "build"
-    assert "--defer" in build and "--state" in build
+    assert "--defer" in build
+    assert "--state" in build
     state_dir = Path(build[build.index("--state") + 1])
     assert json.loads((state_dir / "manifest.json").read_text()) == MANIFEST
 
@@ -256,7 +257,8 @@ def test_build_via_api_404_degrades_to_full_build(monkeypatch, project: Path, ca
                    "--via", "api", "--api-url", API])
     assert rc == cli.EXIT_OK
     build = rec.calls[-1]
-    assert "--defer" not in build and "--state" not in build  # existing full-build degradation
+    assert "--defer" not in build
+    assert "--state" not in build
     assert "no prod manifest" in capsys.readouterr().err
 
 
@@ -291,5 +293,6 @@ def test_ci_run_via_api_feeds_the_fetched_state_to_the_build(monkeypatch, projec
     assert rc == cli.EXIT_OK
     assert [call[0] for call in rec.calls] == ["lint", "deps", "parse", "build"]
     build = rec.calls[-1]
-    assert "--defer" in build and "--state" in build
+    assert "--defer" in build
+    assert "--state" in build
     assert [request.full_url for request in seen] == [MANIFEST_URL]

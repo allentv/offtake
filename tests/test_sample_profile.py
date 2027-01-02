@@ -228,7 +228,8 @@ def test_databricks_selected_renders_connection_for_dev_and_prod(monkeypatch):
 def test_postgres_fields_render_inert_on_databricks_and_back(monkeypatch):
     _select_databricks(monkeypatch)
     dev = render_profile()["offtake_sample"]["outputs"]["dev"]
-    assert dev["port"] == "" and dev["user"] == ""  # no 5432 default leaks in
+    assert dev["port"] == ""
+    assert dev["user"] == ""
     for key, value in _FULL_POSTGRES.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setenv(WAREHOUSE_TYPE_ENV, "postgres")

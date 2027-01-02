@@ -43,12 +43,12 @@ def _fake_state_diff(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(lineage, "_dbt_ls", lambda *a, **k: ["model.demo.a"])
 
 
-@pytest.fixture()
+@pytest.fixture
 def mount(tmp_path: Path) -> Path:
     return tmp_path / "mount"
 
 
-@pytest.fixture()
+@pytest.fixture
 def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -110,14 +110,17 @@ def test_end_to_end_create_execute_and_serve(
     assert status == 200
     assert record["status"] == "failed"
     assert record["exit_code"] == 1
-    assert record["pr"] == 42 and record["schema"] == "offtake_ci_42"
-    assert record["started_at"] is not None and record["finished_at"] is not None
+    assert record["pr"] == 42
+    assert record["schema"] == "offtake_ci_42"
+    assert record["started_at"] is not None
+    assert record["finished_at"] is not None
 
     # --- the existing snapshot readers serve the run ---
     status, results = route_request("GET", f"/api/runs/{run_id}/results", mount=mount)
     assert status == 200
     assert results["results"] == [{"unique_id": "model.demo.a", "status": "fail", "message": None}]
-    assert "lint" in results["logs"] and "dbt lint" in results["logs"]["lint"]
+    assert "lint" in results["logs"]
+    assert "dbt lint" in results["logs"]["lint"]
 
     status, manifest = route_request("GET", f"/api/runs/{run_id}/artifacts/manifest.json", mount=mount)
     assert status == 200, manifest
@@ -164,9 +167,11 @@ def test_staging_round_trips_both_backends_with_worker_read_back(
 
     # --- the worker reads both staged objects back through its own handle ---
     record = worker_store.read_record(root, run_id)
-    assert record is not None and record["status"] == "queued"
+    assert record is not None
+    assert record["status"] == "queued"
     source = worker_store.read_source(root, run_id)
-    assert source is not None and source == base64.b64decode(encoded)
+    assert source is not None
+    assert source == base64.b64decode(encoded)
 
     invoked: list[str] = []
 
@@ -190,7 +195,8 @@ def test_staging_round_trips_both_backends_with_worker_read_back(
     # --- status transition and cleanup landed through the store ---
     status, record = route_request("GET", f"/api/ci/runs/{run_id}")
     assert status == 200
-    assert record["status"] == "passed" and record["exit_code"] == 0
+    assert record["status"] == "passed"
+    assert record["exit_code"] == 0
     assert worker_store.read_source(root, run_id) is None  # deleted after the snapshot
 
     # --- the heartbeat went through the store too: topology serves it ---

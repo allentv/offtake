@@ -61,7 +61,8 @@ def test_profiles_dir_defaults_to_project_but_is_absolute(monkeypatch):
     project_dir = cmd[cmd.index("--project-dir") + 1]
     profiles_dir = cmd[cmd.index("--profiles-dir") + 1]
     assert project_dir == profiles_dir
-    assert project_dir.endswith("/p") and project_dir.startswith("/")  # no doubled path
+    assert project_dir.endswith("/p")
+    assert project_dir.startswith("/")
 
 
 def test_prepare_parse_failure_is_config_error(monkeypatch):
@@ -92,7 +93,9 @@ def test_build_without_state_falls_back_to_full_build(monkeypatch, tmp_path, cap
     rc = cli.main(["ci", "build", "--project", "p", "--state-dir", str(tmp_path / "missing")])
     assert rc == 0
     (cmd,) = rec.calls
-    assert "--state" not in cmd and "--defer" not in cmd and "--select" not in cmd
+    assert "--state" not in cmd
+    assert "--defer" not in cmd
+    assert "--select" not in cmd
     err = capsys.readouterr().err
     assert "state comparison" in err
     assert str(tmp_path / "missing") in err  # warning names the missing manifest location

@@ -112,7 +112,8 @@ class TestJobSpecProperties:
             target,
         )
         assert parsed.full_refresh is full_refresh
-        assert isinstance(parsed.freshness, bool) and isinstance(parsed.docs_refresh, bool)
+        assert isinstance(parsed.freshness, bool)
+        assert isinstance(parsed.docs_refresh, bool)
         assert parsed.apply is job["apply"]
 
     @given(value=_NOT_BOOL)

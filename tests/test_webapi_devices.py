@@ -113,7 +113,8 @@ def test_approve_without_a_session_is_the_standard_401_envelope() -> None:
         {"error": {"code": "unauthorized", "message": "not authenticated"}},
     )
     status, payload = decide(created["request_id"], "deny")
-    assert status == 401 and error_code(payload) == "unauthorized"
+    assert status == 401
+    assert error_code(payload) == "unauthorized"
     assert grants.load() == {}  # no grant from a session-less attempt
 
 
@@ -149,26 +150,34 @@ def test_expired_request_creates_no_grant() -> None:
 
 def test_unknown_request_id_is_404_and_wrong_method_is_405() -> None:
     status, payload = poll("no-such-request")
-    assert status == 404 and error_code(payload) == "not_found"
+    assert status == 404
+    assert error_code(payload) == "not_found"
     status, payload = decide("no-such-request", "approve", session_cookie("alice"))
-    assert status == 404 and error_code(payload) == "not_found"
+    assert status == 404
+    assert error_code(payload) == "not_found"
     status, payload = route_request("GET", "/api/auth/device-requests")
-    assert status == 405 and error_code(payload) == "method_not_allowed"
+    assert status == 405
+    assert error_code(payload) == "method_not_allowed"
     status, payload = route_request("POST", "/api/auth/devices")
-    assert status == 405 and error_code(payload) == "method_not_allowed"
+    assert status == 405
+    assert error_code(payload) == "method_not_allowed"
 
 
 def test_invalid_payloads_are_400() -> None:
     status, payload = create_request({"device_id": "", "public_key": PUBLIC_PEM})
-    assert status == 400 and error_code(payload) == "invalid_request"
+    assert status == 400
+    assert error_code(payload) == "invalid_request"
     status, payload = create_request({"device_id": DEVICE_ID, "public_key": "not-a-pem"})
-    assert status == 400 and error_code(payload) == "invalid_request"
+    assert status == 400
+    assert error_code(payload) == "invalid_request"
     status, payload = create_request(
         {"device_id": DEVICE_ID, "public_key": PUBLIC_PEM, "label": 7}
     )
-    assert status == 400 and error_code(payload) == "invalid_request"
+    assert status == 400
+    assert error_code(payload) == "invalid_request"
     status, payload = route_request("POST", "/api/auth/device-requests", body=b"{nope", client=CLIENT)
-    assert status == 400 and error_code(payload) == "invalid_request"
+    assert status == 400
+    assert error_code(payload) == "invalid_request"
     assert grants.load() == {}
 
 
@@ -177,7 +186,8 @@ def test_repeated_failures_throttle_the_create_like_login() -> None:
         status, _ = create_request({"device_id": "", "public_key": PUBLIC_PEM})
         assert status == 400
     status, payload = create_request(client=CLIENT)  # blocked, even with a valid payload
-    assert status == 429 and error_code(payload) == "throttled"
+    assert status == 429
+    assert error_code(payload) == "throttled"
     status, _ = create_request(client="192.0.2.9")  # throttle keys per client
     assert status == 200
 
@@ -231,7 +241,8 @@ def test_self_revoke_works_and_revoked_grant_stays_listed() -> None:
     status, payload = route_request(
         "DELETE", "/api/auth/devices/dev-a", cookie=session_cookie("alice")
     )
-    assert status == 200 and payload["revoked"] is True
+    assert status == 200
+    assert payload["revoked"] is True
 
 
 def test_admin_revokes_another_subjects_grant() -> None:
@@ -259,7 +270,8 @@ def test_revoking_an_unknown_device_is_404() -> None:
     status, payload = route_request(
         "DELETE", "/api/auth/devices/dev-404", cookie=session_cookie("alice")
     )
-    assert status == 404 and error_code(payload) == "not_found"
+    assert status == 404
+    assert error_code(payload) == "not_found"
 
 
 def test_reapproval_of_an_existing_device_replaces_key_and_clears_revocation() -> None:

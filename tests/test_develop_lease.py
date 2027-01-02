@@ -143,7 +143,8 @@ def test_unexpired_foreign_lease_still_times_out_in_the_window(
     assert elapsed < 2.0  # gave up at its own deadline, leaving the foreign lease untouched
     assert develop.inflight() == 0
     held = documents.get(root, key)
-    assert held is not None and held["owner"] == "other-process"
+    assert held is not None
+    assert held["owner"] == "other-process"
 
 
 def test_expired_foreign_lease_is_stolen_then_released(

@@ -106,7 +106,8 @@ def test_document_matches_live_validation() -> None:
     login = document["paths"]["/api/auth/login"]["post"]
     schema = login["requestBody"]["content"]["application/json"]["schema"]
     required = schema.get("required", [])
-    assert "username" in required and "password" in required
+    assert "username" in required
+    assert "password" in required
 
     status, payload = route_request("POST", "/api/auth/login", body=b"{}")
 
@@ -122,7 +123,8 @@ def test_docs_page_renders_locally() -> None:
     html = payload["html"]
     assert "<html" in html
     assert 'fetch("/api/openapi.json")' in html  # renders the live document
-    assert "<script" in html and "try it" in html.lower()  # interactive
+    assert "<script" in html
+    assert "try it" in html.lower()
     assert "https://" not in html, "page must not fetch anything off-site"
     assert 'src="http' not in html, "no external script/style assets"
 

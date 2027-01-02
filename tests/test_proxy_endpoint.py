@@ -28,7 +28,7 @@ def _listening(path: Path) -> socket.socket:
     return sock
 
 
-@pytest.fixture()
+@pytest.fixture
 def live_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A live listener at the default socket location — the third precedence tier."""
     path = tmp_path / "dev" / "proxy.sock"
@@ -40,7 +40,7 @@ def live_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path
         sock.close()
 
 
-@pytest.fixture()
+@pytest.fixture
 def no_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Nothing configured: the default state dir holds no socket."""
     dev_dir = tmp_path / "absent"

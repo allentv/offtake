@@ -126,7 +126,7 @@ class HttpSession:
         return self.request("tools/call", {"name": tool, "arguments": arguments or {}}, headers=headers)
 
 
-@pytest.fixture()
+@pytest.fixture
 def http_session() -> Iterator[HttpSession]:
     """A ready streamable-HTTP session (initialize already done) with plain-JSON responses."""
     app = build_server().http_app(path="/mcp", transport="http", json_response=True)

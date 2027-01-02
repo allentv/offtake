@@ -198,7 +198,7 @@ def test_stack_headers_empty_without_identity_and_token(
 
 
 @pytest.mark.parametrize(
-    "argv,needle",
+    ("argv", "needle"),
     [
         (["dev", "--help"], "login"),
         (["dev", "login", "--help"], "--endpoint"),

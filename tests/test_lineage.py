@@ -338,7 +338,8 @@ def test_manifest_parse_cache_is_mtime_keyed(tmp_path):
     # mtime moves forward -> invalidation
     os.utime(manifest, ns=(mtime_ns + 1_000_000_000, mtime_ns + 1_000_000_000))
     fresh = lineage._load_manifest(manifest)
-    assert fresh is not None and fresh is not first
+    assert fresh is not None
+    assert fresh is not first
     assert fresh["child_map"] == {}
     payload = lineage.graph_payload(manifest)
     assert payload is not None

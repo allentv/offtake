@@ -108,7 +108,8 @@ def test_dbt_version_run_failure_is_config(monkeypatch, tmp_path):
     kw = _env(monkeypatch, tmp_path)
     kw["run_cmd"] = _run_cmd_returning("boom on stderr", returncode=2)
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "dbt present")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "exited 2" in check.detail
 
     def exploding_run(argv: list[str], timeout: float):
@@ -116,7 +117,8 @@ def test_dbt_version_run_failure_is_config(monkeypatch, tmp_path):
 
     kw["run_cmd"] = exploding_run
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "dbt present")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "dbt crashed" in check.detail
 
 
@@ -124,7 +126,8 @@ def test_dbt_version_unparsable_is_config(monkeypatch, tmp_path):
     kw = _env(monkeypatch, tmp_path)
     kw["run_cmd"] = _run_cmd_returning("dbt does not understand --output")
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "dbt present")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "version" in check.detail
 
 
@@ -150,7 +153,8 @@ def test_stack_pin_null_is_config_fail(monkeypatch, tmp_path):
         (200, {"dbt_version": None}) if u.endswith("/api/version") else _http_ok(m, u, p)
     )
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "dbt version matches the stack pin")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "no dbt version pin" in check.detail
     assert doctor.exit_code(doctor.run_checks(ENDPOINT, **kw)) == 2
 
@@ -178,7 +182,8 @@ def test_version_endpoint_transport_error_is_runtime(monkeypatch, tmp_path):
 
     kw["http"] = http
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "dbt version matches the stack pin")
-    assert not check.ok and check.category == "runtime"
+    assert not check.ok
+    assert check.category == "runtime"
     assert "connection refused" in check.detail
     assert doctor.exit_code(doctor.run_checks(ENDPOINT, **kw)) == 1
 
@@ -189,7 +194,8 @@ def test_version_endpoint_non_json_body_is_runtime(monkeypatch, tmp_path):
         (200, "not an object") if u.endswith("/api/version") else _http_ok(m, u, p)
     )
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "dbt version matches the stack pin")
-    assert not check.ok and check.category == "runtime"
+    assert not check.ok
+    assert check.category == "runtime"
 
 
 # --- 3. profiles render ----------------------------------------------------
@@ -199,7 +205,8 @@ def test_profiles_render_failure_is_config(monkeypatch, tmp_path):
     kw = _env(monkeypatch, tmp_path)
     monkeypatch.setenv(doctor.profiles.DEV_USER_ENV, "***")  # unusable identity
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "profiles render")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "unusable developer identity" in check.detail
 
 
@@ -222,7 +229,8 @@ def test_profiles_render_passes_and_restores_ci_schema_env(monkeypatch, tmp_path
 def test_job_spec_missing_names_the_file(monkeypatch, tmp_path):
     kw = _env(monkeypatch, tmp_path, with_jobs=False)
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "job spec parses")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "offtake.jobs.yml" in check.detail
 
 
@@ -230,7 +238,8 @@ def test_job_spec_invalid_names_the_file_and_reason(monkeypatch, tmp_path):
     kw = _env(monkeypatch, tmp_path, with_jobs=False)
     (tmp_path / "offtake.jobs.yml").write_text("version: 99\nproject: x\njobs: []\n")
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "job spec parses")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "offtake.jobs.yml" in check.detail
     assert "unsupported job spec version" in check.detail
 
@@ -287,14 +296,16 @@ def test_grant_no_identity_is_config(monkeypatch, tmp_path):
     kw = _env(monkeypatch, tmp_path)
     monkeypatch.setattr(doctor.devstate, "load_identity", lambda: None)
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "device grant")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "run offtake dev login" in check.detail
 
 
 def test_grant_no_endpoint_is_config(monkeypatch, tmp_path):
     kw = _env(monkeypatch, tmp_path)
     check = _by_name(doctor.run_checks(None, **kw), "device grant")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "no stack endpoint could be resolved" in check.detail
 
 
@@ -302,7 +313,8 @@ def test_grant_401_is_config_mentioning_relogin(monkeypatch, tmp_path):
     kw = _env(monkeypatch, tmp_path)
     kw["http"] = _grant_http(401, {"error": "unauthorized"})
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "device grant")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "run offtake dev login again" in check.detail
 
 
@@ -327,7 +339,8 @@ def test_grant_500_is_runtime(monkeypatch, tmp_path):
     kw["http"] = _grant_http(500, {"error": "boom"})
     checks = doctor.run_checks(ENDPOINT, **kw)
     check = _by_name(checks, "device grant")
-    assert not check.ok and check.category == "runtime"
+    assert not check.ok
+    assert check.category == "runtime"
     assert "HTTP 500" in check.detail
     assert doctor.exit_code(checks) == 1  # config-free run: runtime maps to 1
 
@@ -342,7 +355,8 @@ def test_grant_transport_error_is_runtime(monkeypatch, tmp_path):
 
     kw["http"] = http
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "device grant")
-    assert not check.ok and check.category == "runtime"
+    assert not check.ok
+    assert check.category == "runtime"
     assert "stack down" in check.detail
 
 
@@ -369,7 +383,8 @@ def test_artifact_store_local_unwritable_is_config(monkeypatch, tmp_path):
     kw = _env(monkeypatch, tmp_path)
     monkeypatch.setenv(doctor.artifacts.ARTIFACTS_ROOT_ENV, str(root))
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "artifact store reachable")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert str(root) in check.detail
 
 
@@ -381,7 +396,8 @@ def test_artifact_store_s3_client_failure_is_config(monkeypatch, tmp_path):
     monkeypatch.setattr(doctor.artifacts, "_s3_client", failing_client)
     monkeypatch.setenv(doctor.artifacts.ARTIFACTS_ROOT_ENV, "s3://doctor-bucket/prefix")
     check = _by_name(doctor.run_checks(ENDPOINT, **kw), "artifact store reachable")
-    assert not check.ok and check.category == "config"
+    assert not check.ok
+    assert check.category == "config"
     assert "artifact store unreachable" in check.detail
     assert "endpoint down" in check.detail
 

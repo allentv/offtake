@@ -98,7 +98,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(develop, "DBT", _stub(tmp_path, BASE))
 
 
-@pytest.fixture()
+@pytest.fixture
 def tmp(tmp_path: Path) -> Path:
     return tmp_path
 
