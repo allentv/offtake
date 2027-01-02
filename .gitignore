@@ -5,6 +5,7 @@ __pycache__/
 dist/
 .venv/
 .pytest_cache/
+.ruff_cache/
 # pytest-cov data file (report-only coverage in ci.yml)
 .coverage
 
