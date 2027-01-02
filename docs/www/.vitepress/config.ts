@@ -116,6 +116,7 @@ export default withMermaid({
         items: [
           { text: "Authentication", link: "/authentication" },
           { text: "Authorization", link: "/authorization" },
+          { text: "Observability", link: "/observability" },
           { text: "Alerting", link: "/alerting" },
           { text: "Kubernetes", link: "/kubernetes" },
           { text: "Verification", link: "/verification" },
@@ -147,6 +148,7 @@ export default withMermaid({
         items: [
           { text: "Authentication", link: "/authentication" },
           { text: "Authorization", link: "/authorization" },
+          { text: "Observability", link: "/observability" },
           { text: "Alerting", link: "/alerting" },
           { text: "Kubernetes", link: "/kubernetes" },
           { text: "Verification", link: "/verification" },

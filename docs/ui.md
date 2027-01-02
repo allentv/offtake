@@ -69,6 +69,7 @@ authentication routes that skip authorization. Unlisted routes default to
 | Endpoint | Permission | Purpose |
 |---|---|---|
 | `GET /api/health` | exempt (public) | liveness probe (no session needed) |
+| `GET /api/health/ready` | admin (fail-closed default) | readiness probe with per-dependency checks (artifact store, audit store, Airflow) → `ok` / `degraded` (200) or `unavailable` (503); admin-only, unlike the public liveness probe above ([observability.md](observability.md)) |
 | `GET /api/version` | exempt (public) | stack version pin `{"dbt_version": <x.y.z>\|null}` (public like health — a pre-grant `offtake doctor` compares local dbt against it) |
 | `GET /api/openapi.json` | exempt (public) | the generated OpenAPI contract — every route with request/response schemas and the shared error envelopes; structure only, never config values |
 | `GET /api/docs` | exempt (public) | interactive documentation over that contract (served from local assets; `/docs/` remains the dbt docs site) |
@@ -116,6 +117,7 @@ authentication routes that skip authorization. Unlisted routes default to
 | `PUT /api/roles/{subject}` | admin (`roles`) | set `{role: "viewer"\|"developer"\|"admin"}`; 400 `bad_request` for an unknown role, 409 `conflict` when it would remove the last admin |
 | `DELETE /api/roles/{subject}` | admin (`roles`) | revoke an assignment (404 when the subject holds none); 409 `conflict` for the last admin |
 | `GET /api/audit` | admin | the append-only audit trail — `{events, next_cursor}` newest first with `actor`, `action` (device lifecycle: `device.grant`, `device.revoke`), and `since` (RFC 3339, inclusive, AND-ed) filters, `limit` 1–500 (default 50), opaque `cursor` continuation; 400 `invalid_query` for a malformed filter/cursor/limit, 405 for a non-GET method, unknown parameters ignored; an empty trail → `{"events": [], "next_cursor": null}` |
+| `GET /api/metrics` | admin (fail-closed default) | Prometheus text exposition of the fixed metric set, `text/plain; version=0.0.4` ([observability.md](observability.md)) |
 
 Snapshot-backed reads (`results`, `artifacts/{name}`, `blast-radius`,
 `freshness`, `lineage`, `catalog`) resolve from `$OFFTAKE_ARTIFACTS_ROOT` —
