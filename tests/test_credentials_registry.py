@@ -118,6 +118,10 @@ def test_reserved_write_scope_maps_only_to_the_artifact_write_route(tmp_path, cl
 # --- 1.2: every route in webapi._route is exempt or mapped -------------------
 
 _ROUTE_SAMPLES = [
+    # add-control-plane-observability: operator readiness + scrape, admin-role
+    # at the guard and read-scoped for a machine identity (design D4)
+    ("GET", "/api/health/ready"),
+    ("GET", "/api/metrics"),
     # exempt: health, version pin, contract document, auth namespace
     ("GET", "/api/health"),
     ("GET", "/api/version"),

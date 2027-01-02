@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import artifacts, profiles
+from . import artifacts, metrics, profiles
 from .develop_adapters import (
     MAX_RESPONSE_BYTES,
     _cap_rows,
@@ -157,6 +157,7 @@ def _validate_limit(action: str, data: dict) -> int:
 _LOCKS: dict[str, threading.Lock] = {}
 _STATE_LOCK = threading.Lock()
 _SLOTS: threading.BoundedSemaphore | None = None
+_INFLIGHT = 0
 
 
 def _identity_lock(subject: str) -> threading.Lock:
@@ -182,15 +183,30 @@ def _slots() -> threading.BoundedSemaphore:
 
 def reset_bounds() -> None:
     """Re-initialize the slot semaphore and identity locks (test seam)."""
-    global _SLOTS
+    global _INFLIGHT, _SLOTS
     with _STATE_LOCK:
         _LOCKS.clear()
         _SLOTS = None
+        _INFLIGHT = 0
+
+
+def inflight() -> int:
+    """Develop slots currently occupied (metrics scrape seam; design D5)."""
+    with _STATE_LOCK:
+        return _INFLIGHT
+
+
+def _occupy(delta: int) -> None:
+    """Enter/leave one slot around its acquisition (in-flight gauge)."""
+    global _INFLIGHT
+    with _STATE_LOCK:
+        _INFLIGHT += delta
 
 
 def _acquire(primitive: threading.Lock | threading.BoundedSemaphore, deadline: float, action: str) -> None:
     remaining = deadline - time.monotonic()
     if remaining <= 0 or not primitive.acquire(timeout=remaining):
+        metrics.inc("offtake_develop_timeouts_total")
         raise ApiError(504, "execution_timeout", _timeout_message(action))
 
 
@@ -204,6 +220,7 @@ def _spawn(
     """Run one dbt child bounded by the request deadline; returns (code, stdout, stderr)."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
+        metrics.inc("offtake_develop_timeouts_total")
         raise ApiError(504, "execution_timeout", _timeout_message(action))
     try:
         proc = subprocess.Popen(
@@ -221,6 +238,7 @@ def _spawn(
         out, err = proc.communicate(timeout=remaining)
     except subprocess.TimeoutExpired:
         _kill_group(proc)
+        metrics.inc("offtake_develop_timeouts_total")
         raise ApiError(504, "execution_timeout", _timeout_message(action)) from None
     return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
@@ -296,6 +314,7 @@ def handle(action: str, body: bytes | None, subject: str) -> tuple[int, Json]:
     slots = _slots()
     try:
         _acquire(slots, deadline, action)
+        _occupy(1)
         try:
             try:
                 env = child_env(subject)
@@ -317,6 +336,7 @@ def handle(action: str, body: bytes | None, subject: str) -> tuple[int, Json]:
             finally:
                 shutil.rmtree(ctx.scratch, ignore_errors=True)
         finally:
+            _occupy(-1)
             slots.release()
     finally:
         lock.release()

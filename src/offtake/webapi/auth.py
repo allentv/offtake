@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import Any, NoReturn
 
-from .. import audit, auth, credentials, deviceauth, grants, rbac, workload
+from .. import audit, auth, credentials, deviceauth, grants, metrics, rbac, workload
 from .payloads import ApiError, CookiePayload, Json, _json_body
 
 log = logging.getLogger(__name__)
@@ -38,6 +38,7 @@ def _login(body: bytes | None, client: str | None) -> tuple[int, Json]:
         raise ApiError(400, "invalid_request", "username and password are required")
     retry_after = auth.throttle_retry_after(client, username)
     if retry_after is not None:
+        metrics.inc("offtake_login_throttle_trips_total")
         raise ApiError(429, "throttled", f"too many failed attempts; retry in {int(retry_after) + 1}s")
     if not auth.verify_password(username, password):
         auth.record_failure(client, username)
@@ -76,6 +77,7 @@ def _device_request_create(body: bytes | None, client: str | None) -> tuple[int,
     """
     retry_after = auth.throttle_retry_after(client, "device-request")
     if retry_after is not None:
+        metrics.inc("offtake_login_throttle_trips_total")
         raise ApiError(429, "throttled", f"too many failed attempts; retry in {int(retry_after) + 1}s")
     try:
         data = _json_body(body)
@@ -452,9 +454,13 @@ def _authenticate_bearer(
             f"credential scopes {sorted(scopes)} do not include any of {sorted(acceptable)} for {route}",
         )
     role_identity = rbac.Identity(subject)
-    if required is None or required not in rbac.effective_permissions(role_identity):
-        # Role reduction and undeclared routes surface as insufficient_scope for
-        # bearer: the token itself stays valid (401 would claim otherwise).
+    # `permission` is `required` for declared routes and the fail-closed admin
+    # default for undeclared ones, so the role gate is identical either way —
+    # an undeclared route that IS scope-mapped (the observability scrape reads)
+    # still demands the admin role from the bearer's subject (D4). Role
+    # reduction surfaces as insufficient_scope: the token stays valid (a 401
+    # would claim otherwise); unmapped routes never reach this line.
+    if permission not in rbac.effective_permissions(role_identity):
         rbac.emit_auth_event(
             "authorization.denied",
             subject=subject,

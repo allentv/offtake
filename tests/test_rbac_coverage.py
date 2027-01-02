@@ -51,6 +51,8 @@ def _segments(path: str) -> tuple[str, ...]:
 # spec-declared routes _route does not serve yet.
 ROUTE_PROBES: list[tuple[str, str]] = [
     ("GET", "/api/health"),
+    ("GET", "/api/health/ready"),  # add-control-plane-observability D1 readiness probe
+    ("GET", "/api/metrics"),  # add-control-plane-observability D3 exposition endpoint
     ("GET", "/api/version"),
     ("GET", "/api/openapi.json"),
     ("GET", "/api/docs"),
@@ -103,9 +105,21 @@ ROUTE_PROBES: list[tuple[str, str]] = [
 ]
 
 
+# Deliberately undeclared by design (None -> fail-closed admin): the
+# add-control-plane-observability design D4 leaves the permission map
+# untouched for these two reads; the guard's undeclared default already
+# demands admin, and credentials.acceptable_scopes maps both to _READ_SCOPES
+# so a machine credential can scrape. Declaring them later must fail here.
+_UNDECLARED_BY_DESIGN = {("GET", "/api/health/ready"), ("GET", "/api/metrics")}
+
+
 def test_every_route_branch_declares_a_permission() -> None:
     for method, path in ROUTE_PROBES:
-        assert webapi.declared_permission(method, path) is not None, (method, path)
+        declared = webapi.declared_permission(method, path)
+        if (method, path) in _UNDECLARED_BY_DESIGN:
+            assert declared is None, (method, path)  # a future declaration forces an explicit update here
+        else:
+            assert declared is not None, (method, path)
 
 
 def test_public_routes_are_exempt_and_undeclared_routes_default_to_admin() -> None:

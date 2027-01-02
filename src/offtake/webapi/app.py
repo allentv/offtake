@@ -22,7 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .. import artifacts
+from .. import artifacts, metrics
 from ..jobspec import JobSpecError
 from . import (
     admin_routes,
@@ -31,6 +31,7 @@ from . import (
     develop_routes,
     event_routes,
     jobs_routes,
+    observability_routes,
     read_routes,
     run_routes,
 )
@@ -92,6 +93,7 @@ def _job_spec_error(_request: Request, exc: JobSpecError) -> Response:
 
 
 def _store_error(_request: Request, exc: artifacts.ArtifactStoreError) -> Response:
+    metrics.inc("offtake_store_unavailable_total")
     log.warning("artifact store unavailable: %s", exc)
     return envelope(503, "store_unavailable", str(exc))
 
@@ -150,7 +152,16 @@ def create_app() -> FastAPI:
         # both the in-process facade and the real server path.
         segments = [segment for segment in request.scope.get("path", "/").split("/") if segment]
         request.scope["path"] = "/" + "/".join(segments)
-        return await call_next(request)
+        response = await call_next(request)
+        # Counted after routing so the label is the matched route TEMPLATE
+        # (metrics.route_label reads scope["route"], never the raw path).
+        metrics.inc(
+            "offtake_http_requests_total",
+            method=request.method,
+            status=str(response.status_code),
+            route=metrics.route_label(request.scope),
+        )
+        return response
 
     _on(app, ApiError, _api_error_handler)
     _on(app, StarletteHTTPException, _http_exception_handler)
@@ -171,6 +182,7 @@ def create_app() -> FastAPI:
     app.include_router(event_routes.router)
     app.include_router(admin_routes.router)
     app.include_router(develop_routes.router)
+    app.include_router(observability_routes.router)
 
     @app.get("/api/health", response_model=HealthStatus, responses=ERROR_RESPONSES)
     def health() -> Response:

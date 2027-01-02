@@ -314,6 +314,11 @@ _READ_PATHS = frozenset({"/api/jobs", "/api/freshness", "/api/lineage", "/api/ca
 # add-audit-log: the admin-class trail read joins the roles/settings reads —
 # mapped as session-only, so no bearer scope can ever satisfy it.
 _SESSION_ONLY_GET_PATHS = frozenset({"/api/environments", "/api/alerts/channels", "/api/audit"})
+# add-control-plane-observability D4: operator scrape/probe reads. The guard
+# still demands admin (undeclared -> admin); this only lets a machine
+# credential holding a read scope through the scope registry, so Prometheus
+# can scrape with an Authorization: Bearer header.
+_OBSERVABILITY_GET_PATHS = frozenset({"/api/metrics", "/api/health/ready"})
 
 
 def acceptable_scopes(method: str, path: str) -> frozenset[str] | None:
@@ -387,6 +392,8 @@ def acceptable_scopes(method: str, path: str) -> frozenset[str] | None:
         return _READ_SCOPES
     if path in _SESSION_ONLY_GET_PATHS:
         return _SESSION_ONLY
+    if path in _OBSERVABILITY_GET_PATHS:
+        return _READ_SCOPES
     if family == ["api", "runs"]:
         if len(segments) == 2 or len(segments) == 3:
             return _READ_SCOPES

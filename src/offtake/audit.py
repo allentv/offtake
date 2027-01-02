@@ -41,7 +41,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from . import artifacts, documents
+from . import artifacts, documents, metrics
 from .audit_store import (
     DB_ENV,
     GENESIS_HASH,
@@ -174,6 +174,7 @@ def emit(
     try:
         error = next(_validator().iter_errors(event), None)
     except Exception as exc:  # noqa: BLE001 — D3: an audit outage never masks an outcome
+        metrics.inc("offtake_audit_write_failures_total")
         log.error("audit schema unavailable; dropped event %s -> %s: %s", action, target, exc)
         return
     if error is not None:
@@ -183,6 +184,7 @@ def emit(
     try:
         append_event(event)
     except Exception as exc:  # noqa: BLE001 — D3: I/O failure logs, never raises
+        metrics.inc("offtake_audit_write_failures_total")
         log.error("audit event write failed (%s -> %s): %s", action, target, exc)
 
 
