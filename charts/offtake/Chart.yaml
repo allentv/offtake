@@ -4,7 +4,7 @@ description: Offtake control plane — stateless production deployment for Kuber
 type: application
 # Chart version: bump on any chart change. appVersion tags the images built
 # from this repo (Dockerfile.proxy / Dockerfile.app).
-version: 0.1.0
+version: 0.2.0
 appVersion: "0.1.0"
 home: https://github.com/allentv/offtake
 sources:

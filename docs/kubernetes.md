@@ -35,6 +35,7 @@ helm template charts/offtake -f charts/offtake/ci/fixture-values.yaml > /tmp/fix
 diff <(helm template charts/offtake -f charts/offtake/ci/fixture-values.yaml) /tmp/fixture.yaml
 diff dags/offtake_jobs.py charts/offtake/files/dags/offtake_jobs.py   # chart copies its DAG source
 kubeconform -strict -summary /tmp/default.yaml /tmp/fixture.yaml
+sh charts/offtake/ci/render-assert.sh   # HA assertions: replicas 2, PDB at >= 2, drain window
 ```
 
 ## Production prerequisites
@@ -250,14 +251,38 @@ helm template offtake charts/offtake -f my-values.yaml \
   `airflow.webserver.replicaCount`, `uiApi.replicaCount`, each with optional
   soft pod anti-affinity (`*.antiAffinity: true` — spread when the cluster
   can, never block scheduling). All state lives outside the pods.
+- **Control plane defaults to the HA minimum — two replicas**:
+  `uiApi.replicaCount` ships `2`. Correctness holds at any replica count
+  ≥ 1 (the shared-state store makes single-replica installs fully
+  supported: `--set uiApi.replicaCount=1`, documented as **not** highly
+  available), while *high availability* means N ≥ 2 — only then can one
+  replica be disrupted or rolled while another serves. `sh
+  charts/offtake/ci/render-assert.sh` asserts the default (and fails if
+  it regresses).
+- **PodDisruptionBudget (ui-api only)**: at ≥ 2 replicas the chart
+  renders a `PodDisruptionBudget` with `minAvailable: 1`, so a voluntary
+  disruption — node drain, cluster upgrade, eviction — can never take
+  the control plane to zero ready endpoints. At one replica (or with
+  `--set uiApi.pdb=false`) no budget renders: a lone replica claims no
+  HA and must never block cluster maintenance. Component budgets for the
+  proxy and Airflow, and HPA, remain recorded deferrals (MVP-SCOPE).
+- **Drain contract**: on SIGTERM a replica stops accepting new
+  requests, completes the requests already in flight — including their
+  synchronous audit appends — and exits within
+  `uiApi.terminationGracePeriodSeconds` (default **30 s**) while the
+  remaining replica keeps serving through the single entrypoint. A
+  develop execution outliving that window is not waited out: it
+  recovers through the cross-process identity lease (TTL-bound,
+  stealable once expired), so no workspace is ever driven by two
+  replicas concurrently.
 - **Scheduler is a singleton, not a value**: LocalExecutor executes tasks
   inside the scheduler process, so a second scheduler would double-execute
   work (design D2/D9). Scale via `airflow.scheduler.resources`.
 - **LocalExecutor ceiling**: task parallelism is bounded by the scheduler
   pod's CPU/memory. That is an honest production topology at this product's
-  scale; KubernetesExecutor ("remote execution"), scheduler HA,
-  PodDisruptionBudgets and HPA are recorded deferrals (MVP-SCOPE), not
-  hidden ones — the snapshot pipeline's log collection depends on
+  scale; KubernetesExecutor ("remote execution"), scheduler HA and HPA
+  are recorded deferrals (MVP-SCOPE), not hidden ones — the snapshot
+  pipeline's log collection depends on
   scheduler-local logs, which is the main reason they are not a value flip.
 - Every component ships non-zero default `resources`; override per
   component.

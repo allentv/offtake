@@ -79,7 +79,10 @@ steps:
       - '! grep -q PersistentVolumeClaim /tmp/default.yaml'
       - '! grep -q PersistentVolumeClaim /tmp/fixture.yaml'
       - '! grep -q "kind: Secret" /tmp/default.yaml'
-      - test "$(helm template charts/offtake --set uiApi.replicaCount=3 | grep -c '^  replicas: 3$')" = "1"
+      # HA render assertions (add-ha-phase2-deployment): safe-minimum default
+      # (replicas 2), PDB only at >= 2 replicas honoring the toggle, drain
+      # window — the script fails if any default regresses.
+      - sh charts/offtake/ci/render-assert.sh
       # Fixture values must agree with the fixture manifests they point at
       # (both password fields are the one fixture Postgres user's password —
       # drift here fails only at smoke time, so fail CI instead).

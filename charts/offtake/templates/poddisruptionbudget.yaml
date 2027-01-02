@@ -1,0 +1,23 @@
+{{- /*
+PodDisruptionBudget for the control plane (add-ha-phase2-deployment D2):
+renders only while uiApi.replicaCount >= 2 — minAvailable: 1 states the
+invariant "never zero ready control-plane pods" during voluntary
+disruptions. At replicas = 1 nothing renders: a single-replica install
+claims no HA and must never block a node drain. ui-api only; the proxy
+and Airflow component budgets stay recorded deferrals.
+*/}}
+{{- if and .Values.uiApi.pdb (ge (int .Values.uiApi.replicaCount) 2) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "offtake.fullname" . }}-ui-api
+  labels:
+    {{- include "offtake.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ui-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "offtake.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: ui-api
+{{- end }}

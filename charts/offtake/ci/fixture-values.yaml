@@ -43,9 +43,15 @@ airflow:
 
 uiApi:
   auth:
-    # Dev-default account line (same verifier the compose stack ships) so the
-    # smoke test can sign in; fixture-only, never a chart default.
-    users: "offtake:pbkdf2_sha256$600000$6f666674616b652d6465762d64656661756c74$b89afa01f953bcea1154e20924025e06dd9eba06c98b10fab07eff550dba4cf9"
+    # Two fixture identities (fixture-only, never a chart default): the
+    # dev-default account line (same verifier the compose stack ships) so
+    # the smoke test can sign in, plus `approver` (password
+    # `fixture-approver`) so an approval can be decided by an admin who
+    # did not request it — separation of duties (prod-apply), exercised by
+    # deploy/ha-acceptance.sh.
+    users: |
+      offtake:pbkdf2_sha256$600000$6f666674616b652d6465762d64656661756c74$b89afa01f953bcea1154e20924025e06dd9eba06c98b10fab07eff550dba4cf9
+      approver:pbkdf2_sha256$600000$cb8894a6e6e9fbb4162046cc4519bb70$bc57a7ffce4e38875349a34023ed2eb275a3763d61eebd9643c45670045a89b2
 
 # Render coverage for the Ingress path (spec: edge exposure with TLS). The
 # local cluster has no ingress controller by default; the smoke test reaches

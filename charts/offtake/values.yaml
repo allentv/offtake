@@ -157,8 +157,18 @@ airflow:
 # Control-plane API (ui-api) — the /api/* backend behind the proxy.
 # ---------------------------------------------------------------------------
 uiApi:
-  replicaCount: 1
+  # Safe minimum (add-ha-phase2-deployment D1): correctness holds at any
+  # N >= 1 — single-replica stays fully supported; high availability means
+  # N >= 2, so one replica can be disrupted or rolled while another serves.
+  replicaCount: 2
+  # PodDisruptionBudget (D2): renders only at replicaCount >= 2
+  # (minAvailable: 1), so a lone replica never blocks cluster maintenance.
+  pdb: true
   antiAffinity: true
+  # Drain window (D4): on SIGTERM in-flight requests (and their audit
+  # appends) finish within this budget; a longer interrupted develop
+  # execution recovers through the cross-process lease, never by waiting.
+  terminationGracePeriodSeconds: 30
   resources:
     requests:
       cpu: 100m

@@ -49,11 +49,16 @@ The engine itself is free and commoditized. Our product is the operational layer
 - ❌ Concrete GitHub Actions/GitLab/Buildkite integrations — only the CI contract + one reference invocation documented.
 - ❌ On-call paging integrations (PagerDuty) and Elementary.
 - ❌ Semantic Layer, dbt Mesh governance, hosted Explorer-grade UX.
-- ❌ HA, remote execution (KubernetesExecutor), autoscaling — the remaining
-  bundle after **k8s/Helm packaging was delivered**
+- ❌ HA beyond the control-plane API, remote execution
+  (KubernetesExecutor), autoscaling — the remaining bundle after
+  **k8s/Helm packaging was delivered**
   (`add-k8s-deployment` → [docs/kubernetes.md](docs/kubernetes.md); stateless
   components scale today, the scheduler stays a documented singleton —
   design D9 records why remote execution is its own change, not a value flip).
+  Control-plane HA shipped with **`add-ha-phase2-deployment`** — two ui-api
+  replicas by default, a PodDisruptionBudget, a readiness-gated rolling
+  update (same doc, *Scaling and limits*) — so the deferral now covers the
+  Airflow components and the proxy, not ui-api.
 - ❌ Remote dbt execution outside the bounded develop loop —
   `POST /api/develop/compile|preview|freshness` is the sole ratified
   exception (one manifest-allowlisted node per request, `limit` ≤ 1000,
