@@ -9,6 +9,8 @@ error class, and traversal keys never reach the store.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from botocore.exceptions import EndpointConnectionError
 
@@ -107,3 +109,124 @@ def test_filesystem_failure_raises_rather_than_reading_as_absent(tmp_path) -> No
 def test_unsafe_keys_never_reach_the_store(root, bad_key: str) -> None:
     with pytest.raises(ValueError, match="unsafe store key"):
         documents.location(root, bad_key)
+
+
+# --- add-ha-control-plane D1: conditional writes ----------------------------
+
+
+def test_pinned_boto3_models_the_conditional_put_headers() -> None:
+    # Task 1.1's version check: the approved pin must model both members.
+    import boto3
+
+    client = boto3.client(
+        "s3", region_name="us-east-1", aws_access_key_id="a", aws_secret_access_key="b"
+    )
+    members = client.meta.service_model.operation_model("PutObject").input_shape.members
+    assert "IfNoneMatch" in members and "IfMatch" in members
+
+
+def test_create_if_absent_is_refused_when_the_key_exists(root) -> None:
+    documents.create_if_absent(root, ROLES_KEY, {"amy": "admin"})  # first creator wins
+    with pytest.raises(documents.AlreadyExists, match="already exists"):
+        documents.create_if_absent(root, ROLES_KEY, {"eve": "admin"})  # second creator refused
+    assert documents.get(root, ROLES_KEY) == {"amy": "admin"}  # first creator's record intact
+
+
+def test_update_if_rejects_a_stale_version(root) -> None:
+    documents.put(root, ROLES_KEY, {"amy": "admin"})
+    found = documents.get_with_version(root, ROLES_KEY)
+    assert found is not None
+    _doc, version = found
+    documents.update_if(root, ROLES_KEY, {"amy": "viewer"}, version)  # the fresh version wins
+    with pytest.raises(documents.PreconditionFailed):
+        documents.update_if(root, ROLES_KEY, {"eve": "admin"}, version)  # stale now
+    assert documents.get(root, ROLES_KEY) == {"amy": "viewer"}  # only the winner persisted
+
+
+def test_losing_writer_observes_the_persisted_value(root) -> None:
+    # The control-plane-state atomicity scenario, both writers on one read version.
+    documents.put(root, ROLES_KEY, {"role": "viewer"})
+    found = documents.get_with_version(root, ROLES_KEY)
+    assert found is not None
+    _doc, shared = found
+    documents.update_if(root, ROLES_KEY, {"role": "admin"}, shared)  # writer A wins
+    with pytest.raises(documents.PreconditionFailed):
+        documents.update_if(root, ROLES_KEY, {"role": "none"}, shared)  # writer B's precondition
+
+    seen: list[dict[str, Any]] = []
+
+    def decide(current: dict[str, Any] | None) -> dict[str, Any]:
+        assert current is not None
+        seen.append(current)
+        return {**current, "decided-by": "B"}
+
+    result = documents.update(root, ROLES_KEY, decide)
+    assert seen == [{"role": "admin"}]  # B re-read the persisted winner before deciding
+    assert result == {"role": "admin", "decided-by": "B"}
+    assert documents.get(root, ROLES_KEY) == result  # and nothing acknowledged was lost
+
+
+def test_update_creates_when_absent_and_bounds_its_retries(root, monkeypatch) -> None:
+    assert documents.update(root, "control-plane/new.json", lambda _current: {"n": 1}) == {"n": 1}
+    assert documents.get(root, "control-plane/new.json") == {"n": 1}
+    documents.put(root, ROLES_KEY, {"n": 0})  # the record the conflicting writers fight over
+
+    calls = {"n": 0}
+
+    def always_conflict(current: dict[str, Any] | None) -> dict[str, Any]:
+        calls["n"] += 1
+        return {"n": calls["n"] or 1}
+
+    def refuse(*_args: object, **_kwargs: object) -> str:
+        raise documents.PreconditionFailed("stale")
+
+    monkeypatch.setattr(documents, "update_if", refuse)
+    with pytest.raises(documents.UpdateConflict, match="no clean write"):
+        documents.update(root, ROLES_KEY, always_conflict, retries=3)
+    assert calls["n"] == 3  # re-read each attempt, then a distinct conflict outcome
+
+
+def test_update_propagates_a_decision_outcome_without_retrying(root) -> None:
+    documents.put(root, ROLES_KEY, {"decided": True})
+    calls = {"n": 0}
+
+    def already_decided(current: dict[str, Any] | None) -> dict[str, Any]:
+        calls["n"] += 1
+        raise ValueError(f"already decided: {current}")
+
+    with pytest.raises(ValueError, match="already decided"):
+        documents.update(root, ROLES_KEY, already_decided)
+    assert calls["n"] == 1  # decision outcomes decide once, on the value read now
+
+
+def test_probe_passes_on_the_filesystem(tmp_path) -> None:
+    root = tmp_path / "store"
+    documents.verify_conditional_writes(root)  # link + content-hash CAS always hold
+    documents.verify_conditional_writes(root)  # restart re-proves against the existing key
+
+
+def test_probe_refuses_a_store_that_overwrites_the_create(tmp_path, monkeypatch) -> None:
+    def unconditional_create(root, key, document):  # a backend that ignores If-None-Match
+        documents.put(root, key, document)
+        return str(documents.location(root, key))
+
+    monkeypatch.setattr(documents, "create_if_absent", unconditional_create)
+    with pytest.raises(documents.ConditionalWriteUnsupported, match="create_if_absent"):
+        documents.verify_conditional_writes(tmp_path / "store")
+
+
+def test_probe_refuses_a_store_that_accepts_a_stale_update(tmp_path, monkeypatch) -> None:
+    def unconditional_update(root, key, document, **_kwargs):  # ignores If-Match
+        documents.put(root, key, document)
+        return str(documents.location(root, key))
+
+    monkeypatch.setattr(documents, "update_if", unconditional_update)
+    with pytest.raises(documents.ConditionalWriteUnsupported, match="update_if"):
+        documents.verify_conditional_writes(tmp_path / "store")
+
+
+def test_list_keys_ignores_conditional_write_lock_sidecars(root) -> None:
+    documents.put(root, ROLES_KEY, {"amy": "admin"})
+    documents.write_bytes(root, f"{ROLES_KEY}.lock", b"")  # the sidecar update_if leaves behind
+    assert documents.list_keys(root, "control-plane") == [ROLES_KEY]
+    assert documents.list_keys(root) == [ROLES_KEY]

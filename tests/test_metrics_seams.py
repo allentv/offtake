@@ -22,7 +22,7 @@ from botocore.exceptions import EndpointConnectionError
 from starlette.testclient import TestClient
 from test_develop_executor import _stub
 
-from offtake import audit, auth, credentials, develop, metrics, webapi
+from offtake import artifacts, audit, auth, credentials, develop, develop_lease, documents, metrics, webapi
 from offtake.webapi import route_request
 from offtake.webapi.app import create_app
 from offtake.webapi.payloads import ApiError
@@ -32,9 +32,9 @@ PASSWORD = "correct-horse"
 
 
 @pytest.fixture(autouse=True)
-def _fresh_state() -> Iterator[None]:
+def _fresh_state(monkeypatch: pytest.MonkeyPatch, tmp_path, _hermetic_artifacts_root: None) -> Iterator[None]:
     metrics.reset()
-    auth._FAILURES.clear()
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))  # fresh auth counters per test
     yield
     metrics.reset()
 
@@ -126,8 +126,9 @@ def test_audit_outage_bumps_the_counter_and_still_completes_the_request(
 # --- 2.4: develop in-flight + timeouts -----------------------------------------
 
 
-def test_inflight_is_one_during_execution_and_zero_after(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_inflight_is_one_during_execution_and_zero_after(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     develop.reset_bounds()
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     seen: dict[str, int] = {}
 
     def _fake_run(ctx: object) -> dict:
@@ -143,16 +144,17 @@ def test_inflight_is_one_during_execution_and_zero_after(monkeypatch: pytest.Mon
     assert metrics.get("offtake_develop_timeouts_total") is None
 
 
-def test_identity_lock_timeout_bumps_the_counter_and_holds_no_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lease_timeout_bumps_the_counter_and_holds_no_slot(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     develop.reset_bounds()
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     monkeypatch.setitem(develop.TIMEOUTS, "preview", 0.3)
-    lock = develop._identity_lock("dave")
-    lock.acquire()
-    try:
-        with pytest.raises(ApiError) as excinfo:
-            develop.handle("preview", b'{"select": "m1"}', "dave")
-    finally:
-        lock.release()
+    documents.create_if_absent(  # an unexpired foreign lease holds dave's identity
+        artifacts.artifacts_root(),
+        f"{develop_lease.LEASE_DIR}/dave.json",
+        {"owner": "foreign-holder", "expires_at": time.time() + develop_lease.LEASE_TTL},
+    )
+    with pytest.raises(ApiError) as excinfo:
+        develop.handle("preview", b'{"select": "m1"}', "dave")
 
     assert (excinfo.value.status, excinfo.value.code) == (504, "execution_timeout")
     assert metrics.get("offtake_develop_timeouts_total") == 1.0
@@ -174,6 +176,7 @@ def test_child_timeout_bumps_the_counter_and_releases_the_slot(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     develop.reset_bounds()
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     body = """
 if cmd == "parse":
     time.sleep(30)

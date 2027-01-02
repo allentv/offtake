@@ -1,5 +1,6 @@
 """Shared fixtures for the offtake test suite."""
 
+import hashlib
 import io
 from pathlib import Path
 
@@ -72,6 +73,20 @@ def _isolated_audit_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
     monkeypatch.setenv(audit.DB_ENV, str(tmp_path / "audit"))
 
 
+@pytest.fixture()
+def shared_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _hermetic_artifacts_root: None,  # ordered: hermetic deletes, this one sets
+) -> Path:
+    """One filesystem store root shared by this process and child processes
+    (add-ha-control-plane): overrides the hermetic posture deliberately —
+    two-process tests need a single root, still inside the test's tmp dir."""
+    root = tmp_path / "store"
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(root))
+    return root
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_artifacts_root(monkeypatch: pytest.MonkeyPatch) -> None:
     """Store-root resolution is env-driven (add-object-store-snapshots D2):
@@ -84,7 +99,9 @@ class FakeS3Store:
 
     ``objects`` maps key -> ``(text, LastModified)``; set ``exc`` to fail
     every call (the connectivity path). Contents-listing only — no sockets,
-    no credentials, no delimiter consumers among the read paths.
+    no credentials, no delimiter consumers among the read paths. Conditional
+    writes (``If-None-Match``/``If-Match``) are honored with content-derived
+    ETags, the way real S3 answers them (add-ha-control-plane D1).
     """
 
     def __init__(self) -> None:
@@ -115,7 +132,7 @@ class FakeS3Store:
             )
         text, _stamp = self.objects[Key]
         data = text.encode() if isinstance(text, str) else text
-        return {"Body": io.BytesIO(data)}
+        return {"Body": io.BytesIO(data), "ETag": self._etag(data)}
 
     def head_object(self, Bucket, Key):
         from botocore.exceptions import ClientError
@@ -125,8 +142,30 @@ class FakeS3Store:
             raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
         return {}
 
-    def put_object(self, Bucket, Key, Body):
+    @staticmethod
+    def _etag(data: str | bytes) -> str:
+        raw = data.encode() if isinstance(data, str) else data
+        return hashlib.md5(raw, usedforsecurity=False).hexdigest()
+
+    def put_object(self, Bucket, Key, Body, IfNoneMatch=None, IfMatch=None):
+        from botocore.exceptions import ClientError
+
         self._check()
+        exists = Key in self.objects
+        if IfNoneMatch == "*" and exists:
+            raise ClientError(
+                {"Error": {"Code": "PreconditionFailed", "Message": "precondition"}},
+                "PutObject",
+            )
+        if IfMatch is not None:
+            if not exists:
+                raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not Found"}}, "PutObject")
+            current, _stamp = self.objects[Key]
+            if IfMatch != self._etag(current):
+                raise ClientError(
+                    {"Error": {"Code": "PreconditionFailed", "Message": "precondition"}},
+                    "PutObject",
+                )
         if isinstance(Body, bytes):
             try:
                 stored = Body.decode("utf-8")  # text seeds stay text (existing assertions)

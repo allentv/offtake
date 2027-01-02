@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from offtake import alerts, auth, oidc
+from offtake import alerts, artifacts, auth, oidc
 from offtake.webapi import get_app, iter_routes, route_request
 
 OPERATIONS = {"get", "post", "put", "delete", "patch", "head", "options"}
@@ -25,11 +25,10 @@ SUCCESS_METHODS = {"get", "post", "put", "delete", "patch"}
 
 
 @pytest.fixture(autouse=True)
-def _authenticated_by_default(monkeypatch, tmp_path) -> None:
-    """Override the conftest auth bypass: the access scenarios need the real guard."""
-    auth._SESSIONS.clear()
-    auth._FAILURES.clear()
-    oidc._AUTH_REQUESTS.clear()
+def _authenticated_by_default(monkeypatch, tmp_path, _hermetic_artifacts_root) -> None:
+    """Override the conftest auth bypass: the access scenarios need the real
+    guard; auth state is store records, so each test gets its own root."""
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     monkeypatch.delenv("OFFTAKE_DBT_VERSION", raising=False)
 
 

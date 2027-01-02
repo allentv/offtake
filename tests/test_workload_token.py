@@ -22,7 +22,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
-from offtake import auth, credentials, rbac, webapi, workload
+from offtake import artifacts, auth, credentials, rbac, webapi, workload
 from offtake.webapi import Json, route_request
 
 KID = "workload-stub-1"
@@ -118,10 +118,10 @@ def provider() -> Iterator[StubProvider]:
 
 
 @pytest.fixture(autouse=True)
-def _authenticated_by_default() -> None:
-    """Override the shared conftest bypass: real guard, fresh auth state."""
-    auth._SESSIONS.clear()
-    auth._FAILURES.clear()
+def _authenticated_by_default(monkeypatch, tmp_path, _hermetic_artifacts_root) -> None:
+    """Override the shared conftest bypass: real guard, fresh store-backed
+    auth state — one isolated store root per test (add-ha D2)."""
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
 
 
 @pytest.fixture(autouse=True)

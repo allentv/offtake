@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from test_develop_executor import BASE, _stub
 
-from offtake import develop
+from offtake import artifacts, develop, develop_lease, documents
 from offtake.webapi.payloads import ApiError
 
 # parse writes the manifest; show records enter/exit in a dedicated log
@@ -71,6 +71,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("STUB_ENV", str(tmp_path / "child_env.json"))
     monkeypatch.setenv("STUB_SEQ", str(tmp_path / "seq.log"))
     monkeypatch.delenv("OFFTAKE_DEVELOP_SLOTS", raising=False)
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     monkeypatch.setattr(develop, "DBT", _stub(tmp_path, BASE))
 
 
@@ -134,16 +135,17 @@ if cmd == "parse":
     assert status == 200
 
 
-def test_lock_wait_is_bounded_by_the_same_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lease_wait_is_bounded_by_the_same_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(develop.TIMEOUTS, "preview", 0.3)
-    lock = develop._identity_lock("dave")  # the very lock handle() will take
-    lock.acquire()
+    root = artifacts.artifacts_root()  # an unexpired foreign lease, held the whole window
+    documents.create_if_absent(
+        root,
+        f"{develop_lease.LEASE_DIR}/dave.json",
+        {"owner": "foreign-holder", "expires_at": time.time() + develop_lease.LEASE_TTL},
+    )
     start = time.monotonic()
-    try:
-        with pytest.raises(ApiError) as excinfo:
-            develop.handle("preview", b'{"select": "m1"}', "dave")
-    finally:
-        lock.release()
+    with pytest.raises(ApiError) as excinfo:
+        develop.handle("preview", b'{"select": "m1"}', "dave")
     elapsed = time.monotonic() - start
     assert (excinfo.value.status, excinfo.value.code) == (504, "execution_timeout")
     assert elapsed < 2.0  # gave up at its own deadline instead of waiting forever

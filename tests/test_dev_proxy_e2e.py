@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 import uvicorn
 
-from offtake import auth, cli, devlogin, proxy, rbac
+from offtake import artifacts, auth, cli, devlogin, proxy, rbac
 from offtake.webapi import get_app
 
 # Loopback-only bounds: generous for a cold subprocess import, tight enough
@@ -39,12 +39,11 @@ LOGIN_TIMEOUT = 10.0
 
 
 @pytest.fixture(autouse=True)
-def _authenticated_by_default() -> None:
+def _authenticated_by_default(monkeypatch, tmp_path, _hermetic_artifacts_root) -> None:
     """Override the shared conftest bypass (pattern from
     tests/test_webapi_auth.py): this module runs the real guard, so
-    sessions here are real tokens in the real session table."""
-    auth._SESSIONS.clear()
-    auth._FAILURES.clear()
+    sessions are real store records under an isolated per-test root."""
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
 
 
 @pytest.fixture(autouse=True)

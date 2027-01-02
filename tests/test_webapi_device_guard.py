@@ -15,7 +15,7 @@ import time
 import jwt
 import pytest
 
-from offtake import auth, deviceauth, grants, rbac
+from offtake import artifacts, auth, deviceauth, grants, rbac
 from offtake.webapi import route_request
 
 DEVICE_ID = "dev-guard-1"
@@ -25,9 +25,9 @@ _OTHER_PRIVATE_PEM = deviceauth.generate_keypair()[0]  # (private, public)
 
 
 @pytest.fixture(autouse=True)
-def _authenticated_by_default(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _authenticated_by_default(tmp_path, monkeypatch: pytest.MonkeyPatch, _hermetic_artifacts_root) -> None:
     """Override the shared conftest bypass: the real guard runs, no fake session."""
-    auth._SESSIONS.clear()
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))  # store-backed auth state
     monkeypatch.setenv(grants.DEVICES_FILE_ENV, str(tmp_path / "devices.json"))
     grants.reset()
 

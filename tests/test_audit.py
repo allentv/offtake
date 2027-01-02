@@ -149,10 +149,11 @@ def test_emit_creates_the_store_and_appends_a_contiguous_chain(
         assert current["prev_hash"] == previous["hash"]
 
     keys = [key for key in documents.list_keys(nested) if key != audit_store.HEAD_KEY]
-    # Key scheme: zero-padded seq + id — lexicographic key order = seq order.
+    # Key scheme (add-ha-control-plane D4): zero-padded position — the key IS
+    # the seq, so a conditional create allocates it; key order = seq order.
     assert keys == sorted(keys)
     assert [audit_store.parse_event_key(key) for key in keys] == [1, 2, 3]
-    assert all(re.fullmatch(r"\d{12}-[0-9a-f-]{36}\.json", key) for key in keys)
+    assert all(re.fullmatch(r"\d{12}\.json", key) for key in keys)
     assert audit_store.read_head(nested) == {"seq": 3}
 
 

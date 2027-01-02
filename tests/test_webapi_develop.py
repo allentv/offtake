@@ -16,7 +16,7 @@ import pytest
 from fastapi import Request
 from test_develop_executor import BASE, _stub
 
-from offtake import auth, develop, rbac
+from offtake import artifacts, auth, develop, rbac
 from offtake.webapi import develop_routes, route_request
 from offtake.webapi.payloads import ApiError
 
@@ -40,6 +40,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("STUB_LOG", str(tmp_path / "spawn_log.jsonl"))
     monkeypatch.setenv("STUB_ENV", str(tmp_path / "child_env.json"))
     monkeypatch.delenv("OFFTAKE_DEVELOP_SLOTS", raising=False)
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     monkeypatch.setattr(develop, "DBT", _stub(tmp_path, BASE))
 
 

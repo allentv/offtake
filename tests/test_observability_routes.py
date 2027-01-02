@@ -28,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from starlette.testclient import TestClient
 
-from offtake import approvals, artifacts, audit, auth, credentials, documents, metrics
+from offtake import approvals, artifacts, audit, credentials, documents, metrics
 from offtake.orchestrators import airflow_api
 from offtake.webapi import auth as webapi_auth
 from offtake.webapi import observability_routes
@@ -174,9 +174,8 @@ def test_probe_airflow_lists_one_run_through_the_client(monkeypatch) -> None:
 
 class TestRealGuard:
     @pytest.fixture(autouse=True)
-    def _authenticated_by_default(self) -> None:
-        auth._SESSIONS.clear()
-        auth._FAILURES.clear()
+    def _authenticated_by_default(self, monkeypatch, tmp_path, _hermetic_artifacts_root) -> None:
+        monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))  # store-backed auth state
 
     def test_unauthenticated_readiness_is_rejected_with_no_dependency_detail(
         self, monkeypatch, client

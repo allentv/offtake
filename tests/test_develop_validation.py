@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from offtake import develop
+from offtake import artifacts, develop
 from offtake.webapi.payloads import ApiError
 
 ACTIONS = ("compile", "preview", "freshness")
@@ -27,6 +27,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     project = tmp_path / "project"
     project.mkdir()
     monkeypatch.setenv("OFFTAKE_PROJECT_DIR", str(project))
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
 
 
 @pytest.fixture()

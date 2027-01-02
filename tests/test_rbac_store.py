@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from two_process import run_in_process
 
 from offtake import artifacts, rbac
 
@@ -280,3 +281,89 @@ def test_import_legacy_propagates_store_write_failures(
     monkeypatch.setattr(os, "replace", boom)
     with pytest.raises(OSError, match="replace failed"):
         rbac.import_legacy()
+
+
+# --- 7.1: two-process conditional mutations (add-ha-control-plane) ----------
+
+
+def test_concurrent_role_changes_across_processes_lose_no_acknowledged_write(
+    shared_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both processes mutate the one roles record at once: every acknowledged
+    write lands — neither side's read-modify-write ever clobbers the other's."""
+    monkeypatch.delenv(rbac.ROLES_FILE_ENV, raising=False)  # root-derived: one shared record
+    rbac.load()
+    rbac.set_role("root", "admin")
+    rbac.set_role("sam", "viewer")
+
+    child_script = (
+        "import json\n"
+        "from offtake import rbac\n"
+        "done = []\n"
+        "for i in range(25):\n"
+        "    rbac.set_role(f'k{i}', 'developer')\n"
+        "    rbac.set_role('sam', 'developer' if i % 2 else 'viewer')\n"
+        "    done.append(f'k{i}')\n"
+        "print(json.dumps({'done': done}))\n"
+    )
+    parent_done: list[str] = []
+    errors: list[BaseException] = []
+
+    def flip() -> None:
+        try:
+            for i in range(25):
+                rbac.set_role(f"p{i}", "developer")
+                rbac.set_role("sam", "viewer" if i % 2 else "developer")
+                parent_done.append(f"p{i}")
+        except BaseException as exc:  # noqa: BLE001 — the assertion is the point
+            errors.append(exc)
+
+    thread = threading.Thread(target=flip)
+    thread.start()
+    child = run_in_process(child_script)
+    thread.join()
+
+    assert errors == []
+    roles = rbac.load()
+    for subject in [*child["done"], *parent_done]:
+        assert roles[subject] == "developer", subject  # every acknowledged write persisted
+    assert roles["root"] == "admin"  # the untouched subject never takes collateral damage
+    assert roles["sam"] in ("viewer", "developer")
+
+
+def test_last_admin_guard_refuses_from_both_processes(
+    shared_root, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With one admin in the store, the demote on A and the revoke on B each
+    refuse with LastAdminConflict, and neither attempt writes."""
+    monkeypatch.delenv(rbac.ROLES_FILE_ENV, raising=False)
+    rbac.load()
+    rbac.set_role("root", "admin")
+
+    child_script = (
+        "import json\n"
+        "from offtake import rbac\n"
+        "try:\n"
+        "    rbac.revoke_role('root')\n"
+        "    outcome = 'revoked'\n"
+        "except rbac.LastAdminConflict:\n"
+        "    outcome = 'refused'\n"
+        "print(json.dumps({'outcome': outcome}))\n"
+    )
+    outcomes: list[str] = []
+
+    def demote() -> None:
+        try:
+            rbac.set_role("root", "developer")
+            outcomes.append("demoted")
+        except rbac.LastAdminConflict:
+            outcomes.append("refused")
+
+    thread = threading.Thread(target=demote)
+    thread.start()
+    child = run_in_process(child_script)
+    thread.join()
+
+    assert child["outcome"] == "refused"
+    assert outcomes == ["refused"]
+    assert rbac.load() == {"root": "admin"}  # the store is untouched by either refusal

@@ -16,7 +16,7 @@ from datetime import datetime
 
 import pytest
 
-from offtake import audit, auth, deviceauth, grants
+from offtake import artifacts, audit, auth, deviceauth, documents, grants
 from offtake.webapi import route_request
 
 DEVICE_ID = "dev-abc123"
@@ -26,10 +26,9 @@ _OTHER_PUBLIC_PEM = deviceauth.generate_keypair()[1]
 
 
 @pytest.fixture(autouse=True)
-def _authenticated_by_default(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _authenticated_by_default(tmp_path, monkeypatch: pytest.MonkeyPatch, _hermetic_artifacts_root) -> None:
     """Override the shared conftest bypass: real sessions, isolated grants."""
-    auth._SESSIONS.clear()
-    auth._FAILURES.clear()
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))  # store-backed auth state
     monkeypatch.setenv(grants.DEVICES_FILE_ENV, str(tmp_path / "devices.json"))
     grants.reset()
 
@@ -132,7 +131,13 @@ def test_deny_creates_no_grant() -> None:
 def test_expired_request_creates_no_grant() -> None:
     _, created = create_request()
     request_id = created["request_id"]
-    grants._PENDING[request_id]["created_epoch"] = time.time() - (grants.PENDING_TTL_S + 1)
+    location = grants._pending_location(request_id)
+    assert location is not None
+    root, key = location
+    stored = documents.get(root, key)
+    assert stored is not None
+    stored["created_epoch"] = time.time() - (grants.PENDING_TTL_S + 1)
+    documents.put(root, key, stored)
 
     _, polled = poll(request_id)
     assert polled["status"] == "expired"

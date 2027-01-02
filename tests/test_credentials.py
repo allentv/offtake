@@ -12,9 +12,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
+from two_process import run_in_process
 
 from offtake import artifacts
 from offtake.credentials import (
@@ -330,5 +333,77 @@ def test_import_legacy_propagates_store_write_failures(
     monkeypatch.setattr(os, "replace", boom)
     with pytest.raises(OSError, match="replace failed"):
         import_legacy()
+
+
+# --- 7.3: two-process revoke vs. validate (add-ha-control-plane) ------------
+
+
+def test_revoke_survives_a_concurrent_validate_write_from_another_process(
+    shared_root, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: FakeClock
+) -> None:
+    """B's ``last_used_at`` write rides a precondition on the version it read:
+    a revoke landing on A can never be clobbered back to live, and the revoked
+    token fails validation through either process from the next call on."""
+    monkeypatch.delenv(STORE_ENV, raising=False)  # root-derived: one shared record
+    store = CredentialStore(store_location(), clock=clock)
+    created, token = store.issue("ci", ["ci:run"])
+
+    # B validates in a tight loop, signaling after its first validate-write so
+    # the revoke lands while it is mid-loop — the exact overlap under test.
+    sentinel = tmp_path / "validating"
+    child_script = (
+        "import json, time\n"
+        "from offtake.credentials import CredentialStore, store_location\n"
+        "store = CredentialStore(store_location())\n"
+        "armed = False\n"
+        "for _ in range(3000):\n"
+        "    if store.validate(" + repr(token) + ") is None:\n"
+        "        break\n"
+        "    if not armed:\n"
+        "        open(" + repr(str(sentinel)) + ", 'w').close()\n"
+        "        armed = True\n"
+        "    time.sleep(0.001)\n"
+        "print(json.dumps('done'))\n"
+    )
+    revoke_errors: list[BaseException] = []
+
+    def revoke() -> None:
+        try:
+            deadline = time.monotonic() + 30
+            while not sentinel.exists() and time.monotonic() < deadline:
+                time.sleep(0.001)
+            store.revoke(created["id"])
+        except BaseException as exc:  # noqa: BLE001 — the assertion is the point
+            revoke_errors.append(exc)
+
+    thread = threading.Thread(target=revoke)
+    thread.start()
+    run_in_process(child_script)
+    thread.join()
+
+    assert revoke_errors == []
+    (entry,) = store.list()
+    assert entry["revoked_at"] == clock()  # the revoke survived every validate-write on B
+    assert store.validate(token) is None  # immediate through process A
+    check_other = (
+        "import json\n"
+        "from offtake.credentials import CredentialStore, store_location\n"
+        "valid = CredentialStore(store_location()).validate(" + repr(token) + ") is not None\n"
+        "print(json.dumps({'valid': valid}))\n"
+    )
+    other_process = run_in_process(check_other)
+    assert other_process == {"valid": False}  # immediate through process B
+
+    # The other direction: B revokes, A sees it on its very next call.
+    created2, token2 = store.issue("bot", ["agent:read"])
+    revoke_on_b = (
+        "import json\n"
+        "from offtake.credentials import CredentialStore, store_location\n"
+        "entry = CredentialStore(store_location()).revoke(" + repr(created2["id"]) + ")\n"
+        "print(json.dumps({'revoked_at': entry['revoked_at']}))\n"
+    )
+    revoked_on_b = run_in_process(revoke_on_b)
+    assert revoked_on_b["revoked_at"] is not None
+    assert store.validate(token2) is None
 
 

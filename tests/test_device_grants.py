@@ -2,8 +2,8 @@
 
 File-backed grants: create/lookup/revoke, restart survival, and the atomic
 write that must leave the original intact when the rename fails. Pending
-registrations are in-memory with a TTL: create → poll → decide, expiry, and
-the 2×TTL prune that bounds memory.
+registrations are TTL-bound store records (add-ha-control-plane 3.1):
+create → poll → decide, expiry, and the 2×TTL prune that bounds storage.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from offtake import grants
+from offtake import documents, grants
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +33,18 @@ def record(device_id: str = "dev-1", subject: str = "alice", revoked: bool = Fal
         "created_at": "2026-12-31T10:00:00+00:00",
         "revoked": revoked,
     }
+
+
+def _age_pending(request_id: str, age_s: float, **updates) -> None:
+    """Rewrite one pending record's clock (the store-level stand-in for time passing)."""
+    location = grants._pending_location(request_id)
+    assert location is not None
+    root, key = location
+    stored = documents.get(root, key)
+    assert stored is not None
+    stored["created_epoch"] = time.time() - age_s
+    stored.update(updates)
+    documents.put(root, key, stored)
 
 
 # --- grants: file store ------------------------------------------------------
@@ -229,7 +241,7 @@ def test_pending_deny_reads_denied() -> None:
 
 def test_pending_expires_past_the_ttl_and_cannot_be_decided() -> None:
     request_id, _ = grants.pending_create("dev-1", "pem", "laptop")
-    grants._PENDING[request_id]["created_epoch"] = time.time() - (grants.PENDING_TTL_S + 1)
+    _age_pending(request_id, grants.PENDING_TTL_S + 1)
     polled = grants.pending_get(request_id)
     assert polled is not None
     assert polled["status"] == "expired"
@@ -251,9 +263,8 @@ def test_pending_prune_drops_records_past_two_ttls_only() -> None:
     old_id, _ = grants.pending_create("dev-old", "pem", "old")
     decided_id, _ = grants.pending_create("dev-decided", "pem", "decided")
     fresh_id, _ = grants.pending_create("dev-fresh", "pem", "fresh")
-    grants._PENDING[old_id]["created_epoch"] = time.time() - (2 * grants.PENDING_TTL_S + 1)
-    grants._PENDING[decided_id]["created_epoch"] = time.time() - (2 * grants.PENDING_TTL_S + 1)
-    grants._PENDING[decided_id]["decision"] = "approved"
+    _age_pending(old_id, 2 * grants.PENDING_TTL_S + 1)
+    _age_pending(decided_id, 2 * grants.PENDING_TTL_S + 1, decision="approved")
 
     grants.pending_create("dev-new", "pem", "new")  # prune runs on create
 

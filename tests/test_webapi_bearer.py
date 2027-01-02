@@ -12,16 +12,15 @@ from collections.abc import Mapping
 
 import pytest
 
-from offtake import auth, credentials, oidc, rbac, webapi
+from offtake import artifacts, auth, credentials, oidc, rbac, webapi
 from offtake.webapi import route_request
 
 
 @pytest.fixture(autouse=True)
-def _authenticated_by_default() -> None:
-    """Override the shared conftest bypass: real guard, fresh auth state."""
-    auth._SESSIONS.clear()
-    auth._FAILURES.clear()
-    oidc._AUTH_REQUESTS.clear()
+def _authenticated_by_default(monkeypatch, tmp_path, _hermetic_artifacts_root) -> None:
+    """Override the shared conftest bypass: real guard, fresh store-backed
+    auth state — one isolated store root per test (add-ha D2)."""
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     oidc._DISCOVERY_CACHE.clear()
     oidc._JWKS_CACHE.clear()
 

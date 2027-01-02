@@ -13,16 +13,15 @@ from typing import Any
 
 import pytest
 
-from offtake import auth, oidc
+from offtake import artifacts, auth
 from offtake.webapi import route_request
 
 
 @pytest.fixture(autouse=True)
-def _authenticated_by_default(monkeypatch, tmp_path) -> None:
-    """Override the shared conftest auth bypass: the REAL guard runs here."""
-    auth._SESSIONS.clear()
-    auth._FAILURES.clear()
-    oidc._AUTH_REQUESTS.clear()
+def _authenticated_by_default(monkeypatch, tmp_path, _hermetic_artifacts_root) -> None:
+    """Override the shared conftest auth bypass: the REAL guard runs here,
+    with store-backed auth state under an isolated per-test root."""
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     monkeypatch.delenv("OFFTAKE_DBT_VERSION", raising=False)
 
 

@@ -53,20 +53,18 @@ import json
 import pytest
 from botocore.exceptions import EndpointConnectionError
 
-from offtake import artifacts, auth, credentials, deviceauth, grants, oidc
+from offtake import artifacts, auth, credentials, deviceauth, grants
 from offtake.webapi import route_request
 
 CLIENT = "10.0.0.9"
 
 
 @pytest.fixture(autouse=True)
-def _authenticated_by_default(monkeypatch, tmp_path) -> None:
+def _authenticated_by_default(monkeypatch, tmp_path, _hermetic_artifacts_root) -> None:
     """Override the shared conftest auth bypass: the REAL guard runs here,
     with fully hermetic auth/device/version state (same override pattern as
     tests/test_webapi_auth.py — the fixture name must shadow conftest's)."""
-    auth._SESSIONS.clear()
-    auth._FAILURES.clear()
-    oidc._AUTH_REQUESTS.clear()
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))  # store-backed auth state
     # Unknown accounts always fail like wrong ones, whatever the shell exports.
     monkeypatch.setattr(auth, "load_accounts", dict)
     monkeypatch.delenv("OFFTAKE_DBT_VERSION", raising=False)
@@ -314,8 +312,9 @@ def test_login_throttled_429(jobs_file, store, monkeypatch) -> None:
 def test_catalog_store_unavailable_503(jobs_file, store, monkeypatch, fake_s3) -> None:
     """object-store spec: connectivity failure is the 503 envelope."""
     monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, "s3://store/root")
+    # Sessions are store records now (add-ha D2): mint while the store
+    # answers, then take the store down — the outage still maps to the envelope.
+    cookie = session("test")
     fake_s3.exc = EndpointConnectionError(endpoint_url="http://store")
-    status, payload = route_request(
-        "GET", "/api/catalog", jobs_file=jobs_file, store=store, cookie=session("test")
-    )
+    status, payload = route_request("GET", "/api/catalog", jobs_file=jobs_file, store=store, cookie=cookie)
     assert_failure(status, payload, 503, "store_unavailable")

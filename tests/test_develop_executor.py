@@ -4,7 +4,7 @@ The stub is an argv-list script standing in for the ``DBT`` seam: it logs
 every spawn (argv + cwd), dumps its inherited environment once, and writes
 the scratch artifacts dbt actually writes (manifest.json, run_results.json,
 sources.json), so these tests exercise the REAL ``handle`` flow — validate,
-locks, scratch, parse, allowlist, action spawn, adapters — with no dbt
+lease, scratch, parse, allowlist, action spawn, adapters — with no dbt
 binary, no network and no warehouse.
 """
 
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from offtake import develop
+from offtake import artifacts, develop
 from offtake.webapi.payloads import ApiError
 
 PRELUDE = """#!/usr/bin/env python3
@@ -94,6 +94,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("OFFTAKE_DEV_USER", raising=False)
     monkeypatch.delenv("OFFTAKE_DEV_PATH", raising=False)
     monkeypatch.delenv("OFFTAKE_DEV_SCHEMA", raising=False)
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     monkeypatch.setattr(develop, "DBT", _stub(tmp_path, BASE))
 
 

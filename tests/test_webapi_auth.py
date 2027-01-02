@@ -17,7 +17,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
-from offtake import auth, oidc
+from offtake import artifacts, auth, documents, oidc
 from offtake.webapi import CookiePayload, Json, RedirectPayload, route_request
 
 # Stubbed OIDC provider (design D4): a real RS256 key pair so signature
@@ -61,13 +61,19 @@ def login(username: str = "dev", password: str = PASSWORD) -> tuple[int, Json]:
 
 
 @pytest.fixture(autouse=True)
-def _authenticated_by_default() -> None:
-    """Override the shared conftest bypass: real guard, fresh auth state."""
-    auth._SESSIONS.clear()
-    auth._FAILURES.clear()
-    oidc._AUTH_REQUESTS.clear()
+def _authenticated_by_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, _hermetic_artifacts_root: None
+) -> None:
+    """Override the shared conftest bypass: real guard, fresh store-backed
+    auth state — one isolated store root per test (add-ha D2)."""
+    monkeypatch.setenv(artifacts.ARTIFACTS_ROOT_ENV, str(tmp_path / "store"))
     oidc._DISCOVERY_CACHE.clear()
     oidc._JWKS_CACHE.clear()
+
+
+def session_records() -> list[str]:
+    """Session records currently in the store under this test's root."""
+    return documents.list_keys(artifacts.artifacts_root(), auth.SESSIONS_KEY)
 
 
 @pytest.fixture()
@@ -114,9 +120,13 @@ def test_expired_session_is_unauthenticated(password_account: None) -> None:
     _, payload = login()
     cookie = cookie_of(payload)
     token = cookie.split("=", 1)[1]
-    auth._SESSIONS[token]["expires"] = time.time() - 1
+    root = artifacts.artifacts_root()
+    key = f"{auth.SESSIONS_KEY}/{token}.json"
+    record = documents.get(root, key)
+    assert record is not None
+    documents.put(root, key, {**record, "expires": time.time() - 1})
     assert route_request("GET", "/api/auth/session", cookie=cookie)[0] == 401
-    assert token not in auth._SESSIONS  # dropped with the lookup
+    assert session_records() == []  # dropped with the lookup (pruned)
 
 
 def test_repeated_failures_block_even_correct_credentials(password_account: None) -> None:
@@ -272,7 +282,7 @@ def test_oidc_error_callback_lands_without_session(monkeypatch: pytest.MonkeyPat
     assert status == 302
     assert redirect_of(landing).location == "/login?error=signin_failed"
     assert redirect_of(landing).cookie is None
-    assert auth._SESSIONS == {}
+    assert session_records() == []
     assert route_request("GET", "/api/auth/session")[0] == 401
 
 
@@ -296,7 +306,7 @@ def test_oidc_rejected_signature_lands_without_session(monkeypatch: pytest.Monke
     assert status == 302
     assert redirect_of(landing).location == "/login?error=signin_failed"
     assert redirect_of(landing).cookie is None
-    assert auth._SESSIONS == {}  # rejected before any session existed
+    assert session_records() == []  # rejected before any session existed
 
 
 def test_oidc_unsafe_next_falls_back_to_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
