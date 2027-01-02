@@ -95,6 +95,16 @@ snapshots, or catalog state.
 - **THEN** run history, run detail, and the catalog endpoint still
   serve previously persisted state
 
+#### Scenario: Operational state survives rescheduling
+
+- **WHEN** the control-plane pod restarts or is rescheduled while the
+  configured object store retains its data
+- **THEN** role assignments, machine credentials, device grants, audit
+  events, and approval records are all still present, served from the
+  configured object store
+- AND no component needs a shared volume for two of them to observe the
+  same record
+
 ### Requirement: Rendered output is validated before deployment
 
 The chart SHALL pass `helm lint` and SHALL render deterministically via

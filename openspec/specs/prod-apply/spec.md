@@ -138,6 +138,15 @@ hold no apply-pool slot. A run of an apply job declared
 - AND the pool serialization, last-writer-wins state comparison, and
   success-only manifest publish behave exactly as without the gate
 
+#### Scenario: The decision reaches the gate without a shared volume
+
+- **GIVEN** the control-plane API and the scheduler run in separate
+  processes with no shared filesystem, both configured with the same store
+  root
+- **WHEN** an admin approves a pending apply request
+- **THEN** the gate reads that run's record as approved and releases the run
+- AND the run does not wait on a path the two processes do not both reach
+
 #### Scenario: Rerun requests fresh approval
 
 - **WHEN** an apply run that was approved or rejected is rerun

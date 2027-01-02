@@ -32,10 +32,18 @@ one-way hash — no listing, logging, or later read SHALL reveal the token.
 
 #### Scenario: Storage holds no usable secret
 
-- **WHEN** the credential store on disk is examined
+- **WHEN** the credential store is examined at rest, whichever backend the
+  configured store root selects
 - **THEN** it contains only one-way hashes and metadata (id, name,
   scopes, timestamps)
 - AND no value that can be presented as a token
+
+#### Scenario: The stored credential survives a control-plane restart
+
+- **WHEN** the control-plane process restarts while the store retains its
+  data
+- **THEN** the previously issued credential still authenticates
+- AND it still carries the same id, name, and scopes
 
 ### Requirement: Credentials are individually revocable and rotatable
 
