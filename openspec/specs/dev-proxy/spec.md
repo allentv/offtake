@@ -40,6 +40,14 @@ leave no grant.
 - **THEN** no grant is created
 - AND the CLI reports the denial or expiry and exits 2
 
+#### Scenario: Approval served by another control-plane process
+
+- **WHEN** the pending registration was created through one control-plane
+  process and its poll and approval are served by another process sharing
+  the same store
+- **THEN** the approval registers the grant and the CLI completes within
+  the registration's time-to-live
+
 ### Requirement: The proxy holds identity only, never authorization material
 
 The proxy's local state SHALL contain only the device private key, the

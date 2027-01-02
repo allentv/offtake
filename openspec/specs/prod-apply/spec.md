@@ -187,6 +187,14 @@ uniform error envelope: unknown run → 404 `not_found`; already decided →
 - **THEN** the response is the 409 `run_not_awaiting` envelope
 - AND the record stays pending until rejected
 
+#### Scenario: Concurrent decisions across control-plane processes
+
+- **WHEN** two decision requests for the same pending approval are
+  processed concurrently on different control-plane processes sharing the
+  same store
+- **THEN** exactly one succeeds and records its decision
+- AND the other receives the 409 `already_decided` envelope
+
 ### Requirement: Approval records carry decision state
 
 An approval record SHALL carry run id, job, status

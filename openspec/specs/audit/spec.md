@@ -195,6 +195,13 @@ no gaps.
 - **WHEN** an operator looks for a way to remove a single recorded event
 - **THEN** no API, query parameter, or command offers one
 
+#### Scenario: Concurrent appends keep positions contiguous
+
+- **WHEN** two or more control-plane processes sharing the same store
+  append events concurrently
+- **THEN** the resulting sequence positions are strictly increasing with
+  no gaps and no duplicates
+
 ### Requirement: The trail is tamper-evident and verifiable from the CLI
 
 Each stored event SHALL carry a sha256 chain entry computed over the
@@ -218,6 +225,12 @@ cannot be opened or read.
 
 - **WHEN** the audit store is missing or cannot be read
 - **THEN** `offtake audit verify` exits `2`
+
+#### Scenario: A trail appended by several processes verifies clean
+
+- **WHEN** events appended concurrently by different control-plane
+  processes are checked with `offtake audit verify`
+- **THEN** it exits `0`
 
 ### Requirement: Admins query the audit trail over the JSON API
 

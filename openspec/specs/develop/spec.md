@@ -154,6 +154,13 @@ Each invocation SHALL be bounded: compile 60 seconds, preview 120 seconds, fresh
 - **WHEN** two developers send previews concurrently
 - **THEN** both execute against their own workspaces without waiting on each other
 
+#### Scenario: Same user, previews on different control-plane processes
+
+- **WHEN** one developer sends two preview requests concurrently and they
+  are handled by different control-plane processes sharing the same store
+- **THEN** both complete without a warehouse single-writer lock error,
+  serialized one after the other
+
 ### Requirement: Preview and freshness are read-only, with no build or run semantics
 
 Preview and freshness SHALL execute read-only operations only: no `dbt build`, `dbt run`, or equivalent SHALL be invocable through these endpoints, no warehouse relation SHALL be created, mutated, or dropped, and no run artifacts or snapshots SHALL be persisted for a preview. Compile SHALL write only its own scratch output, never project state or warehouse state.
